@@ -291,7 +291,7 @@ class TorrentEngine(
             val handle = findHandle(hash)
             if (handle == null) {
                 val topicId = rec.topicId
-                val coverModel: Any? = topicId?.let { catalogRepository.resolveLocalCover(it) } ?: rec.coverUrl
+                val coverModel: Any? = topicId?.let { catalogRepository.resolveLocalCoverModel(it) } ?: rec.coverUrl
                 TorrentDownloadItem(
                     infoHash = hash,
                     topicId = topicId,
@@ -361,7 +361,7 @@ class TorrentEngine(
         }
 
         val topicId = rec?.topicId
-        val coverModel: Any? = topicId?.let { catalogRepository.resolveLocalCover(it) } ?: rec?.coverUrl
+        val coverModel: Any? = topicId?.let { catalogRepository.resolveLocalCoverModel(it) } ?: rec?.coverUrl
 
         return TorrentDownloadItem(
             infoHash = hash,

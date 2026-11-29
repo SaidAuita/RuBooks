@@ -105,6 +105,8 @@ data class AppSettings(
     val smbAnonymous: Boolean = false,
     val smbCompletedPath: String = "",
     val homeSyncAutoCheck: Boolean = true,
+    val showCovers: Boolean = true,
+    val catalogReleaseTag: String = "",
     val playbackSpeed: Float = 1.0f,
     val rewindSec: Int = 10,
     val forwardSec: Int = 30,
@@ -140,6 +142,8 @@ class SettingsRepository(private val context: Context) {
         val SMB_ANONYMOUS = booleanPreferencesKey("smb_anonymous")
         val SMB_COMPLETED_PATH = stringPreferencesKey("smb_completed_path")
         val HOME_SYNC_AUTO_CHECK = booleanPreferencesKey("home_sync_auto_check")
+        val SHOW_COVERS = booleanPreferencesKey("show_covers")
+        val CATALOG_RELEASE_TAG = stringPreferencesKey("catalog_release_tag")
         val PLAYBACK_SPEED = floatPreferencesKey("playback_speed")
         val REWIND_SEC = intPreferencesKey("rewind_sec")
         val FORWARD_SEC = intPreferencesKey("forward_sec")
@@ -164,6 +168,8 @@ class SettingsRepository(private val context: Context) {
             smbAnonymous = prefs[Keys.SMB_ANONYMOUS] ?: false,
             smbCompletedPath = prefs[Keys.SMB_COMPLETED_PATH] ?: "",
             homeSyncAutoCheck = prefs[Keys.HOME_SYNC_AUTO_CHECK] ?: true,
+            showCovers = prefs[Keys.SHOW_COVERS] ?: true,
+            catalogReleaseTag = prefs[Keys.CATALOG_RELEASE_TAG] ?: "",
             playbackSpeed = prefs[Keys.PLAYBACK_SPEED] ?: 1.0f,
             rewindSec = prefs[Keys.REWIND_SEC] ?: 10,
             forwardSec = prefs[Keys.FORWARD_SEC] ?: 30,
@@ -246,6 +252,14 @@ class SettingsRepository(private val context: Context) {
 
     suspend fun setHomeSyncAutoCheck(enabled: Boolean) {
         context.dataStore.edit { it[Keys.HOME_SYNC_AUTO_CHECK] = enabled }
+    }
+
+    suspend fun setShowCovers(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.SHOW_COVERS] = enabled }
+    }
+
+    suspend fun setCatalogReleaseTag(tag: String) {
+        context.dataStore.edit { it[Keys.CATALOG_RELEASE_TAG] = tag }
     }
 
     suspend fun setPlaybackSpeed(speed: Float) {

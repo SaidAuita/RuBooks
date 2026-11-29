@@ -8,6 +8,8 @@ enum class SortOrder(val label: String) {
     RECENT("Сначала новые"),
 }
 
+data class CoversDbKey(val topicId: String)
+
 data class CatalogBook(
     val topicId: String,
     val title: String,
@@ -20,6 +22,7 @@ data class CatalogBook(
     val torrentUrl: String?,
     val coverUrl: String?,
     val localCoverFile: File? = null,
+    val hasCoversDbEntry: Boolean = false,
     val performer: String = "",
     val series: String = "",
     val genres: String = "",
@@ -32,7 +35,9 @@ data class CatalogBook(
     val releaseYear: String = "",
 ) {
     val coverModel: Any?
-        get() = localCoverFile?.takeIf { it.exists() && it.length() > 0 } ?: coverUrl?.takeIf { it.isNotBlank() }
+        get() = localCoverFile?.takeIf { it.exists() && it.length() > 0 }
+            ?: (if (hasCoversDbEntry) CoversDbKey(topicId) else null)
+            ?: coverUrl?.takeIf { it.isNotBlank() }
 
     val hasMagnet: Boolean
         get() = !magnetUrl.isNullOrBlank()
@@ -41,13 +46,39 @@ data class CatalogBook(
 data class CatalogStats(
     val dbPath: String? = null,
     val coversDirPath: String? = null,
+    val coversDbPath: String? = null,
     val totalBooks: Int = 0,
     val withMagnet: Int = 0,
     val withCoverUrl: Int = 0,
     val localCoversCount: Int = 0,
+    val coversDbCount: Int = 0,
+    val builtAt: String = "",
     val categories: List<String> = emptyList(),
     val lastError: String? = null,
 )
+
+data class RemoteCatalogReleaseInfo(
+    val tagName: String,
+    val catalogUrl: String,
+    val catalogSizeBytes: Long,
+    val coversUrl: String?,
+    val coversSizeBytes: Long,
+)
+
+data class CatalogDownloadState(
+    val isDownloading: Boolean = false,
+    val isCheckingUpdate: Boolean = false,
+    val stageLabel: String = "",
+    val downloadedBytes: Long = 0L,
+    val totalBytes: Long = 0L,
+    val speedBytesPerSec: Long = 0L,
+    val availableRelease: RemoteCatalogReleaseInfo? = null,
+    val statusMessage: String? = null,
+    val errorMessage: String? = null,
+) {
+    val progress: Float
+        get() = if (totalBytes > 0L) (downloadedBytes.toFloat() / totalBytes).coerceIn(0f, 1f) else 0f
+}
 
 data class LiveSeedersResult(
     val seeders: Int,

@@ -160,7 +160,7 @@ class HomeServerManager(
     suspend fun reloadTrackedFromDb() {
         val raw = userDatabase.getHomeBooks()
         _trackedBooks.value = raw.map { entry ->
-            val cover = catalogRepository.resolveLocalCover(entry.topicId) ?: entry.coverModel
+            val cover = catalogRepository.resolveLocalCoverModel(entry.topicId) ?: entry.coverModel
             entry.copy(coverModel = cover)
         }
     }
@@ -211,7 +211,7 @@ class HomeServerManager(
 
             _remoteBooks.value = scanned.map { remote ->
                 val linked = matchedMap[remote.relativePath]
-                val cover = linked?.topicId?.let { catalogRepository.resolveLocalCover(it) } ?: linked?.coverModel
+                val cover = linked?.topicId?.let { catalogRepository.resolveLocalCoverModel(it) } ?: linked?.coverModel
                 remote.copy(
                     matchedTopicId = linked?.topicId,
                     matchedTitle = linked?.title,

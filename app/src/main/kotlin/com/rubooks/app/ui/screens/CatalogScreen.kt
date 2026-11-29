@@ -64,6 +64,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.rubooks.app.data.model.CatalogBook
+import com.rubooks.app.data.model.CatalogDownloadState
 import com.rubooks.app.data.model.CatalogStats
 import com.rubooks.app.data.model.HomeBookStatus
 import com.rubooks.app.data.model.HomeTrackedBook
@@ -71,10 +72,12 @@ import com.rubooks.app.data.model.LiveSeedersResult
 import com.rubooks.app.data.model.SortOrder
 import com.rubooks.app.ui.components.BookCoverImage
 import com.rubooks.app.ui.components.SeedersBadge
+import com.rubooks.app.ui.components.formatBytes
 
 @Composable
 fun CatalogScreen(
     stats: CatalogStats,
+    downloadState: CatalogDownloadState,
     query: String,
     selectedCategory: String?,
     onlyWithMagnet: Boolean,
@@ -90,6 +93,8 @@ fun CatalogScreen(
     onSortChange: (SortOrder) -> Unit,
     onBookClick: (CatalogBook) -> Unit,
     onPickDatabase: () -> Unit,
+    onDownloadDatabaseWithCovers: () -> Unit,
+    onDownloadDatabaseWithoutCovers: () -> Unit,
 ) {
     var showCategoryMenu by remember { mutableStateOf(false) }
     var showSortMenu by remember { mutableStateOf(false) }
@@ -205,20 +210,65 @@ fun CatalogScreen(
                             fontWeight = FontWeight.Bold,
                         )
                         Text(
-                            text = "Поместите rubooks_catalog.db в Download/RuBooks/ или выберите файл базы вручную.",
+                            text = "Скачайте базу напрямую с GitHub (с обложками или облегчённый вариант без обложек) либо выберите файл .db вручную.",
                             style = MaterialTheme.typography.bodyMedium,
                         )
-                        if (!stats.lastError.isNullOrBlank()) {
-                            Text(
-                                text = stats.lastError,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.error,
-                            )
-                        }
-                        Button(onClick = onPickDatabase) {
-                            Icon(Icons.Rounded.FolderOpen, contentDescription = null)
-                            Spacer(Modifier.width(8.dp))
-                            Text("Выбрать файл базы (.db)")
+                        if (downloadState.isDownloading) {
+                            Column(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Text(
+                                    text = downloadState.stageLabel,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Medium,
+                                )
+                                LinearProgressIndicator(
+                                    progress = { downloadState.progress },
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                                val pct = (downloadState.progress * 100).toInt()
+                                Text(
+                                    text = "$pct% • ${formatBytes(downloadState.downloadedBytes)} / ${formatBytes(downloadState.totalBytes)} • ${formatBytes(downloadState.speedBytesPerSec)}/с",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        } else {
+                            if (!downloadState.errorMessage.isNullOrBlank()) {
+                                Text(
+                                    text = downloadState.errorMessage,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.error,
+                                )
+                            } else if (!stats.lastError.isNullOrBlank()) {
+                                Text(
+                                    text = stats.lastError,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            Button(
+                                onClick = onDownloadDatabaseWithCovers,
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Icon(Icons.Rounded.CloudDownload, contentDescription = null)
+                                Spacer(Modifier.width(8.dp))
+                                Text("Скачать базу + обложки")
+                            }
+                            OutlinedButton(
+                                onClick = onDownloadDatabaseWithoutCovers,
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Icon(Icons.Rounded.Download, contentDescription = null)
+                                Spacer(Modifier.width(8.dp))
+                                Text("Скачать только базу (без обложек)")
+                            }
+                            TextButton(onClick = onPickDatabase) {
+                                Icon(Icons.Rounded.FolderOpen, contentDescription = null)
+                                Spacer(Modifier.width(6.dp))
+                                Text("Выбрать файл базы (.db)")
+                            }
                         }
                     }
                 }

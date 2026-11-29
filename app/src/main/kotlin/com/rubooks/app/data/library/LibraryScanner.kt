@@ -105,7 +105,7 @@ class LibraryScanner(
 
             val catalogMatch = if (topicId != null) catalogRepository.getBookById(topicId) else null
             val coverFile = AudioFileFormats.findFolderCover(dir)
-                ?: topicId?.let { catalogRepository.resolveLocalCover(it) }
+                ?: topicId?.let { catalogRepository.resolveLocalCoverModel(it) }
 
             val bookId = topicId ?: dir.absolutePath
             val savedProgress = progressMap[bookId]

@@ -16,12 +16,20 @@ import java.io.File
 
 class CatalogRepository(private val context: Context) {
     private val dbMutex = Mutex()
+    private val coversMutex = Any()
     private var db: SQLiteDatabase? = null
+    private var coversDb: SQLiteDatabase? = null
     private var activeDbFile: File? = null
+    private var activeCoversDbFile: File? = null
     private var hasDetailsTable: Boolean = false
+    private var hasMetaTable: Boolean = false
     private var lastError: String? = null
+    @Volatile
+    private var coversDbIds: Set<String> = emptySet()
 
     private val coverExtensions = listOf("webp", "jpg", "jpeg", "png", "gif")
+
+    fun catalogDir(): File = File(context.filesDir, "catalog").apply { mkdirs() }
 
     fun findCoverDirs(): List<File> {
         val candidates = buildList {
@@ -30,6 +38,65 @@ class CatalogRepository(private val context: Context) {
             add(File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "RuBooks/covers"))
         }
         return candidates.filter { it.exists() && it.isDirectory }.distinctBy { it.absolutePath }
+    }
+
+    private fun discoverCoversDbFile(): File? {
+        val candidates = buildList {
+            add(File(context.filesDir, "catalog/covers.db"))
+            context.getExternalFilesDir(null)?.let { add(File(it, "catalog/covers.db")) }
+            add(File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "RuBooks/covers.db"))
+        }
+        return candidates.firstOrNull { it.exists() && it.isFile && it.length() > 0 && it.canRead() }
+    }
+
+    private fun ensureCoversOpenLocked(): SQLiteDatabase? = synchronized(coversMutex) {
+        val current = coversDb
+        if (current != null && current.isOpen) return current
+        val file = discoverCoversDbFile() ?: return null
+        return try {
+            val opened = SQLiteDatabase.openDatabase(
+                file.absolutePath,
+                null,
+                SQLiteDatabase.OPEN_READONLY or SQLiteDatabase.NO_LOCALIZED_COLLATORS,
+            )
+            if (!checkTableExists(opened, "covers")) {
+                opened.close()
+                return null
+            }
+            val idSet = HashSet<String>(32_000)
+            opened.rawQuery("SELECT topic_id FROM covers", null).use { c ->
+                while (c.moveToNext()) {
+                    idSet.add(c.getString(0))
+                }
+            }
+            coversDbIds = idSet
+            activeCoversDbFile = file
+            coversDb = opened
+            opened
+        } catch (e: Exception) {
+            Log.e("RuBooksCatalog", "Failed to open covers DB at ${file.absolutePath}", e)
+            null
+        }
+    }
+
+    fun getCoverBytes(topicId: String): ByteArray? = synchronized(coversMutex) {
+        val database = ensureCoversOpenLocked() ?: return null
+        return runCatching {
+            database.rawQuery(
+                "SELECT webp FROM covers WHERE topic_id = ? LIMIT 1",
+                arrayOf(topicId),
+            ).use { c ->
+                if (c.moveToFirst()) c.getBlob(0) else null
+            }
+        }.getOrNull()
+    }
+
+    fun hasCoversDbEntry(topicId: String): Boolean = coversDbIds.contains(topicId)
+
+    fun resolveLocalCoverModel(topicId: String): Any? {
+        resolveLocalCover(topicId)?.let { return it }
+        if (hasCoversDbEntry(topicId)) return com.rubooks.app.data.model.CoversDbKey(topicId)
+        return null
     }
 
     fun resolveLocalCover(topicId: String): File? {
@@ -58,13 +125,14 @@ class CatalogRepository(private val context: Context) {
     }
 
     private fun ensureOpenLocked(): SQLiteDatabase? {
+        ensureCoversOpenLocked()
         val current = db
         if (current != null && current.isOpen) {
             return current
         }
         val file = discoverDatabaseFile()
         if (file == null) {
-            lastError = "Файл rubooks_catalog.db не найден в стандартных папках"
+            lastError = "Файл rubooks_catalog.db не найден"
             return null
         }
         return try {
@@ -74,6 +142,7 @@ class CatalogRepository(private val context: Context) {
                 SQLiteDatabase.OPEN_READONLY or SQLiteDatabase.NO_LOCALIZED_COLLATORS,
             )
             hasDetailsTable = checkTableExists(opened, "topic_details")
+            hasMetaTable = checkTableExists(opened, "catalog_meta")
             activeDbFile = file
             lastError = null
             db = opened
@@ -97,23 +166,46 @@ class CatalogRepository(private val context: Context) {
             runCatching { db?.close() }
             db = null
             activeDbFile = null
+            synchronized(coversMutex) {
+                runCatching { coversDb?.close() }
+                coversDb = null
+                activeCoversDbFile = null
+                coversDbIds = emptySet()
+            }
             ensureOpenLocked()
         }
     }
 
     suspend fun importDatabaseFromUri(uri: Uri): Result<CatalogStats> = withContext(Dispatchers.IO) {
         runCatching {
-            val targetDir = File(context.filesDir, "catalog").apply { mkdirs() }
+            val targetDir = catalogDir()
             val tempFile = File(targetDir, "rubooks_catalog.tmp.db")
-            val destFile = File(targetDir, "rubooks_catalog.db")
-
             context.contentResolver.openInputStream(uri)?.use { input ->
                 tempFile.outputStream().use { output ->
                     input.copyTo(output, bufferSize = 64 * 1024)
                 }
             } ?: error("Не удалось открыть выбранный файл")
 
-            // Validate SQLite schema before replacing
+            installCatalogDbFile(tempFile).getOrThrow()
+        }
+    }
+
+    suspend fun importCoversDbFromUri(uri: Uri): Result<CatalogStats> = withContext(Dispatchers.IO) {
+        runCatching {
+            val targetDir = catalogDir()
+            val tempFile = File(targetDir, "covers.tmp.db")
+            context.contentResolver.openInputStream(uri)?.use { input ->
+                tempFile.outputStream().use { output ->
+                    input.copyTo(output, bufferSize = 64 * 1024)
+                }
+            } ?: error("Не удалось открыть файл обложек")
+
+            installCoversDbFile(tempFile).getOrThrow()
+        }
+    }
+
+    suspend fun installCatalogDbFile(tempFile: File): Result<CatalogStats> = withContext(Dispatchers.IO) {
+        runCatching {
             val testDb = SQLiteDatabase.openDatabase(
                 tempFile.absolutePath,
                 null,
@@ -126,6 +218,7 @@ class CatalogRepository(private val context: Context) {
             }
             require(valid) { "В файле нет таблицы cached_topics" }
 
+            val destFile = File(catalogDir(), "rubooks_catalog.db")
             dbMutex.withLock {
                 runCatching { db?.close() }
                 db = null
@@ -134,7 +227,47 @@ class CatalogRepository(private val context: Context) {
                 ensureOpenLocked()
             }
             getStats()
+        }.onFailure { runCatching { tempFile.delete() } }
+    }
+
+    suspend fun installCoversDbFile(tempFile: File): Result<CatalogStats> = withContext(Dispatchers.IO) {
+        runCatching {
+            val testDb = SQLiteDatabase.openDatabase(
+                tempFile.absolutePath,
+                null,
+                SQLiteDatabase.OPEN_READONLY or SQLiteDatabase.NO_LOCALIZED_COLLATORS,
+            )
+            val valid = try {
+                checkTableExists(testDb, "covers")
+            } finally {
+                testDb.close()
+            }
+            require(valid) { "В файле нет таблицы covers" }
+
+            val destFile = File(catalogDir(), "covers.db")
+            synchronized(coversMutex) {
+                runCatching { coversDb?.close() }
+                coversDb = null
+                coversDbIds = emptySet()
+                if (destFile.exists()) destFile.delete()
+                check(tempFile.renameTo(destFile)) { "Не удалось сохранить covers.db" }
+                ensureCoversOpenLocked()
+            }
+            getStats()
+        }.onFailure { runCatching { tempFile.delete() } }
+    }
+
+    suspend fun deleteCoversDb(): CatalogStats = withContext(Dispatchers.IO) {
+        synchronized(coversMutex) {
+            runCatching { coversDb?.close() }
+            coversDb = null
+            coversDbIds = emptySet()
+            activeCoversDbFile?.let { runCatching { it.delete() } }
+            val internal = File(catalogDir(), "covers.db")
+            if (internal.exists()) runCatching { internal.delete() }
+            activeCoversDbFile = null
         }
+        getStats()
     }
 
     suspend fun getStats(): CatalogStats = withContext(Dispatchers.IO) {
@@ -142,10 +275,13 @@ class CatalogRepository(private val context: Context) {
             val database = ensureOpenLocked()
             val coverDirs = findCoverDirs()
             val localCovers = coverDirs.firstOrNull()?.listFiles()?.count { it.isFile } ?: 0
+            val coversInDb = coversDbIds.size
             if (database == null) {
                 return@withContext CatalogStats(
                     coversDirPath = coverDirs.firstOrNull()?.absolutePath,
+                    coversDbPath = activeCoversDbFile?.absolutePath,
                     localCoversCount = localCovers,
+                    coversDbCount = coversInDb,
                     lastError = lastError,
                 )
             }
@@ -160,6 +296,15 @@ class CatalogRepository(private val context: Context) {
                 "SELECT COUNT(*) FROM cached_topics WHERE cover_url IS NOT NULL AND cover_url != ''",
                 null,
             ).use { c -> if (c.moveToFirst()) c.getInt(0) else 0 }
+            val builtAt = if (hasMetaTable) {
+                runCatching {
+                    database.rawQuery("SELECT value FROM catalog_meta WHERE key='built_at' LIMIT 1", null).use { c ->
+                        if (c.moveToFirst()) c.getString(0) else ""
+                    }
+                }.getOrDefault("")
+            } else {
+                ""
+            }
             val categories = mutableListOf<String>()
             database.rawQuery(
                 "SELECT DISTINCT category FROM cached_topics WHERE category != '' ORDER BY category ASC",
@@ -173,10 +318,13 @@ class CatalogRepository(private val context: Context) {
             CatalogStats(
                 dbPath = activeDbFile?.absolutePath,
                 coversDirPath = coverDirs.firstOrNull()?.absolutePath,
+                coversDbPath = activeCoversDbFile?.absolutePath,
                 totalBooks = total,
                 withMagnet = withMagnet,
                 withCoverUrl = withCoverUrl,
                 localCoversCount = localCovers,
+                coversDbCount = coversInDb,
+                builtAt = builtAt,
                 categories = categories,
             )
         }
@@ -278,6 +426,7 @@ class CatalogRepository(private val context: Context) {
                             torrentUrl = cursor.getString(8),
                             coverUrl = cursor.getString(9),
                             localCoverFile = resolveLocalCover(topicId),
+                            hasCoversDbEntry = hasCoversDbEntry(topicId),
                             performer = cursor.getString(10),
                             series = cursor.getString(11),
                             genres = cursor.getString(12),
@@ -340,6 +489,7 @@ class CatalogRepository(private val context: Context) {
                     torrentUrl = cursor.getString(8),
                     coverUrl = cursor.getString(9),
                     localCoverFile = resolveLocalCover(topicId),
+                    hasCoversDbEntry = hasCoversDbEntry(topicId),
                     performer = cursor.getString(10),
                     series = cursor.getString(11),
                     genres = cursor.getString(12),

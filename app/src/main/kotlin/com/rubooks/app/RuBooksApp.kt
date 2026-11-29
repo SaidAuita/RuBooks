@@ -1,7 +1,11 @@
 package com.rubooks.app
 
 import android.app.Application
+import coil3.ImageLoader
 import com.rubooks.app.data.catalog.CatalogRepository
+import com.rubooks.app.data.catalog.CatalogUpdater
+import com.rubooks.app.data.catalog.CoversDbFetcher
+import com.rubooks.app.data.catalog.CoversDbKeyer
 import com.rubooks.app.data.library.LibraryScanner
 import com.rubooks.app.data.library.UserDatabase
 import com.rubooks.app.data.settings.SettingsRepository
@@ -15,6 +19,13 @@ import com.rubooks.app.torrent.TorrentEngine
 class AppContainer(application: Application) {
     val settingsRepository = SettingsRepository(application)
     val catalogRepository = CatalogRepository(application)
+    val catalogUpdater = CatalogUpdater(catalogRepository)
+    val imageLoader = ImageLoader.Builder(application)
+        .components {
+            add(CoversDbKeyer())
+            add(CoversDbFetcher.Factory(catalogRepository))
+        }
+        .build()
     val userDatabase = UserDatabase(application)
     val seederChecker = SeederChecker()
     val smbWatchClient = SmbWatchClient()

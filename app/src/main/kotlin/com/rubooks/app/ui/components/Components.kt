@@ -12,15 +12,21 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import coil3.ImageLoader
 import coil3.compose.SubcomposeAsyncImage
+import com.rubooks.app.RuBooksApp
+
+val LocalShowCovers = compositionLocalOf { true }
 
 @Composable
 fun BookCoverImage(
@@ -30,12 +36,15 @@ fun BookCoverImage(
     cornerRadius: Dp = 10.dp,
 ) {
     val shape = RoundedCornerShape(cornerRadius)
-    if (model == null) {
+    val showCovers = LocalShowCovers.current
+    if (!showCovers || model == null) {
         CoverPlaceholder(modifier = modifier.clip(shape))
     } else {
+        val imageLoader: ImageLoader = (LocalContext.current.applicationContext as RuBooksApp).container.imageLoader
         SubcomposeAsyncImage(
             model = model,
             contentDescription = contentDescription,
+            imageLoader = imageLoader,
             contentScale = ContentScale.Crop,
             modifier = modifier.clip(shape),
             loading = { CoverPlaceholder(Modifier.fillMaxSize()) },

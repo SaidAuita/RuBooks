@@ -7,6 +7,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.rubooks.app.RuBooksApp
 import com.rubooks.app.data.model.CatalogBook
+import com.rubooks.app.data.model.CatalogDownloadState
 import com.rubooks.app.data.model.CatalogStats
 import com.rubooks.app.data.model.HomeBookStatus
 import com.rubooks.app.data.model.HomeTrackedBook
@@ -85,6 +86,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _sendingToHomeTopicIds = MutableStateFlow<Set<String>>(emptySet())
     val sendingToHomeTopicIds: StateFlow<Set<String>> = _sendingToHomeTopicIds.asStateFlow()
+
+    private val _catalogDownloadState = MutableStateFlow(CatalogDownloadState())
+    val catalogDownloadState: StateFlow<CatalogDownloadState> = _catalogDownloadState.asStateFlow()
 
     val homeTrackedBooks: StateFlow<List<HomeTrackedBook>> = container.homeServerManager.trackedBooks
     val remoteServerBooks: StateFlow<List<RemoteServerBook>> = container.homeServerManager.remoteBooks
@@ -318,6 +322,157 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 _messages.tryEmit("База импортирована: ${res.getOrThrow().totalBooks} книг")
             } else {
                 _messages.tryEmit("Ошибка импорта: ${res.exceptionOrNull()?.message}")
+            }
+        }
+    }
+
+    fun importCoversDb(uri: Uri) {
+        viewModelScope.launch {
+            _messages.tryEmit("Импортирую covers.db...")
+            val res = container.catalogRepository.importCoversDbFromUri(uri)
+            if (res.isSuccess) {
+                _catalogStats.value = res.getOrThrow()
+                container.settingsRepository.setShowCovers(true)
+                runSearch(immediate = true)
+                _messages.tryEmit("Обложки подключены: ${res.getOrThrow().coversDbCount} шт.")
+            } else {
+                _messages.tryEmit("Ошибка импорта обложек: ${res.exceptionOrNull()?.message}")
+            }
+        }
+    }
+
+    fun setShowCovers(enabled: Boolean) {
+        viewModelScope.launch { container.settingsRepository.setShowCovers(enabled) }
+    }
+
+    fun deleteCoversDb() {
+        viewModelScope.launch {
+            _catalogStats.value = container.catalogRepository.deleteCoversDb()
+            runSearch(immediate = true)
+            _messages.tryEmit("Локальная база обложек удалена")
+        }
+    }
+
+    fun checkCatalogReleaseUpdate() {
+        if (_catalogDownloadState.value.isCheckingUpdate || _catalogDownloadState.value.isDownloading) return
+        viewModelScope.launch {
+            _catalogDownloadState.value = _catalogDownloadState.value.copy(
+                isCheckingUpdate = true,
+                errorMessage = null,
+                statusMessage = "Проверяю релизы GitHub...",
+            )
+            val res = container.catalogUpdater.fetchLatestDatabaseRelease()
+            if (res.isSuccess) {
+                val rel = res.getOrThrow()
+                val installedTag = settings.value.catalogReleaseTag
+                val msg = if (installedTag == rel.tagName && _catalogStats.value.dbPath != null) {
+                    "Установлена актуальная база (${rel.tagName})"
+                } else {
+                    "Доступна база ${rel.tagName}"
+                }
+                _catalogDownloadState.value = _catalogDownloadState.value.copy(
+                    isCheckingUpdate = false,
+                    availableRelease = rel,
+                    statusMessage = msg,
+                )
+            } else {
+                _catalogDownloadState.value = _catalogDownloadState.value.copy(
+                    isCheckingUpdate = false,
+                    errorMessage = res.exceptionOrNull()?.message ?: "Не удалось проверить GitHub",
+                    statusMessage = null,
+                )
+            }
+        }
+    }
+
+    fun downloadCatalogFromGitHub(includeCovers: Boolean) {
+        if (_catalogDownloadState.value.isDownloading) return
+        viewModelScope.launch {
+            _catalogDownloadState.value = CatalogDownloadState(
+                isDownloading = true,
+                stageLabel = "Поиск релиза базы на GitHub...",
+                availableRelease = _catalogDownloadState.value.availableRelease,
+            )
+            val rel = _catalogDownloadState.value.availableRelease
+                ?: container.catalogUpdater.fetchLatestDatabaseRelease().getOrElse { err ->
+                    _catalogDownloadState.value = CatalogDownloadState(
+                        errorMessage = err.message ?: "Не удалось получить релиз с GitHub",
+                    )
+                    return@launch
+                }
+
+            val res = container.catalogUpdater.downloadAndInstallCatalog(rel, includeCovers) { stage, dl, total, speed ->
+                _catalogDownloadState.value = CatalogDownloadState(
+                    isDownloading = true,
+                    stageLabel = stage,
+                    downloadedBytes = dl,
+                    totalBytes = total,
+                    speedBytesPerSec = speed,
+                    availableRelease = rel,
+                )
+            }
+            if (res.isSuccess) {
+                val stats = res.getOrThrow()
+                _catalogStats.value = stats
+                container.settingsRepository.setCatalogReleaseTag(rel.tagName)
+                container.settingsRepository.setShowCovers(includeCovers)
+                runSearch(immediate = true)
+                _catalogDownloadState.value = CatalogDownloadState(
+                    availableRelease = rel,
+                    statusMessage = "База ${rel.tagName} установлена: ${stats.totalBooks} книг",
+                )
+                _messages.tryEmit("База установлена: ${stats.totalBooks} книг")
+            } else {
+                _catalogDownloadState.value = CatalogDownloadState(
+                    availableRelease = rel,
+                    errorMessage = res.exceptionOrNull()?.message ?: "Ошибка загрузки базы",
+                )
+            }
+        }
+    }
+
+    fun downloadCoversOnlyFromGitHub() {
+        if (_catalogDownloadState.value.isDownloading) return
+        viewModelScope.launch {
+            _catalogDownloadState.value = _catalogDownloadState.value.copy(
+                isDownloading = true,
+                stageLabel = "Поиск обложек на GitHub...",
+                errorMessage = null,
+            )
+            val rel = _catalogDownloadState.value.availableRelease
+                ?: container.catalogUpdater.fetchLatestDatabaseRelease().getOrElse { err ->
+                    _catalogDownloadState.value = _catalogDownloadState.value.copy(
+                        isDownloading = false,
+                        errorMessage = err.message ?: "Не удалось получить релиз с GitHub",
+                    )
+                    return@launch
+                }
+
+            val res = container.catalogUpdater.downloadAndInstallCoversOnly(rel) { stage, dl, total, speed ->
+                _catalogDownloadState.value = CatalogDownloadState(
+                    isDownloading = true,
+                    stageLabel = stage,
+                    downloadedBytes = dl,
+                    totalBytes = total,
+                    speedBytesPerSec = speed,
+                    availableRelease = rel,
+                )
+            }
+            if (res.isSuccess) {
+                val stats = res.getOrThrow()
+                _catalogStats.value = stats
+                container.settingsRepository.setShowCovers(true)
+                runSearch(immediate = true)
+                _catalogDownloadState.value = CatalogDownloadState(
+                    availableRelease = rel,
+                    statusMessage = "Обложки установлены: ${stats.coversDbCount} шт.",
+                )
+                _messages.tryEmit("Обложки подключены: ${stats.coversDbCount} шт.")
+            } else {
+                _catalogDownloadState.value = CatalogDownloadState(
+                    availableRelease = rel,
+                    errorMessage = res.exceptionOrNull()?.message ?: "Ошибка загрузки обложек",
+                )
             }
         }
     }

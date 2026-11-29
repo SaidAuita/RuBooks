@@ -35,6 +35,7 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -48,6 +49,7 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.rubooks.app.data.model.TorrentStateLabel
 import com.rubooks.app.ui.MainViewModel
+import com.rubooks.app.ui.components.LocalShowCovers
 import com.rubooks.app.ui.screens.BookDetailSheet
 import com.rubooks.app.ui.screens.CatalogScreen
 import com.rubooks.app.ui.screens.DownloadsScreen
@@ -104,6 +106,7 @@ private fun RuBooksRoot(viewModel: MainViewModel) {
     val isCheckingHomeServer by viewModel.isCheckingHomeServer.collectAsStateWithLifecycle()
     val homeServerError by viewModel.homeServerError.collectAsStateWithLifecycle()
     val sendingToHomeTopicIds by viewModel.sendingToHomeTopicIds.collectAsStateWithLifecycle()
+    val catalogDownloadState by viewModel.catalogDownloadState.collectAsStateWithLifecycle()
     val homeTrackedMap = remember(homeTrackedBooks) { homeTrackedBooks.associateBy { it.topicId } }
 
     var selectedTab by rememberSaveable { mutableIntStateOf(0) }
@@ -137,6 +140,10 @@ private fun RuBooksRoot(viewModel: MainViewModel) {
 
     val dbPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) viewModel.importCatalogDb(uri)
+    }
+
+    val coversDbPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) viewModel.importCoversDb(uri)
     }
 
     val downloadFolderPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
@@ -175,8 +182,9 @@ private fun RuBooksRoot(viewModel: MainViewModel) {
 
     val tabTitles = listOf("Каталог", "Загрузки", "Мои книги", "Настройки")
 
-    Scaffold(
-        topBar = {
+    CompositionLocalProvider(LocalShowCovers provides settings.showCovers) {
+        Scaffold(
+            topBar = {
             TopAppBar(
                 title = { Text(tabTitles[selectedTab]) },
             )
@@ -239,6 +247,7 @@ private fun RuBooksRoot(viewModel: MainViewModel) {
             when (selectedTab) {
                 0 -> CatalogScreen(
                     stats = stats,
+                    downloadState = catalogDownloadState,
                     query = query,
                     selectedCategory = selectedCategory,
                     onlyWithMagnet = onlyWithMagnet,
@@ -254,6 +263,8 @@ private fun RuBooksRoot(viewModel: MainViewModel) {
                     onSortChange = viewModel::setSortOrder,
                     onBookClick = viewModel::openBookDetails,
                     onPickDatabase = { dbPicker.launch(arrayOf("*/*")) },
+                    onDownloadDatabaseWithCovers = { viewModel.downloadCatalogFromGitHub(includeCovers = true) },
+                    onDownloadDatabaseWithoutCovers = { viewModel.downloadCatalogFromGitHub(includeCovers = false) },
                 )
                 1 -> DownloadsScreen(
                     downloads = downloads,
@@ -290,10 +301,18 @@ private fun RuBooksRoot(viewModel: MainViewModel) {
                 3 -> SettingsScreen(
                     stats = stats,
                     settings = settings,
+                    downloadState = catalogDownloadState,
                     smbTestStatus = smbTestStatus,
                     completedSmbTestStatus = completedSmbTestStatus,
                     hasAllFilesAccess = Environment.isExternalStorageManager(),
                     onImportDatabase = { dbPicker.launch(arrayOf("*/*")) },
+                    onImportCoversDb = { coversDbPicker.launch(arrayOf("*/*")) },
+                    onCheckCatalogUpdate = viewModel::checkCatalogReleaseUpdate,
+                    onDownloadCatalogWithCovers = { viewModel.downloadCatalogFromGitHub(includeCovers = true) },
+                    onDownloadCatalogOnly = { viewModel.downloadCatalogFromGitHub(includeCovers = false) },
+                    onDownloadCoversOnly = viewModel::downloadCoversOnlyFromGitHub,
+                    onDeleteCoversDb = viewModel::deleteCoversDb,
+                    onToggleShowCovers = viewModel::setShowCovers,
                     onReloadCatalog = viewModel::refreshAll,
                     onPickDownloadFolder = { downloadFolderPicker.launch(null) },
                     onAddLibraryFolder = { libraryFolderPicker.launch(null) },
@@ -347,5 +366,6 @@ private fun RuBooksRoot(viewModel: MainViewModel) {
             onSelectChapter = viewModel::selectChapter,
             onSetSpeed = viewModel::setPlaybackSpeed,
         )
+    }
     }
 }

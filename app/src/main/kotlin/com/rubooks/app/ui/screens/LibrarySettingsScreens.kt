@@ -38,6 +38,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -57,6 +58,7 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.rubooks.app.BuildConfig
+import com.rubooks.app.data.model.CatalogDownloadState
 import com.rubooks.app.data.model.CatalogStats
 import com.rubooks.app.data.model.LocalBook
 import com.rubooks.app.data.model.SmbTestState
@@ -64,6 +66,7 @@ import com.rubooks.app.data.settings.AppSettings
 import com.rubooks.app.data.settings.SmbWatchConfig
 import com.rubooks.app.data.settings.WatchTargetMode
 import com.rubooks.app.ui.components.BookCoverImage
+import com.rubooks.app.ui.components.formatBytes
 import com.rubooks.app.ui.components.formatDurationMs
 
 @Composable
@@ -186,10 +189,18 @@ fun LibraryScreen(
 fun SettingsScreen(
     stats: CatalogStats,
     settings: AppSettings,
+    downloadState: CatalogDownloadState,
     smbTestStatus: SmbTestState,
     completedSmbTestStatus: SmbTestState,
     hasAllFilesAccess: Boolean,
     onImportDatabase: () -> Unit,
+    onImportCoversDb: () -> Unit,
+    onCheckCatalogUpdate: () -> Unit,
+    onDownloadCatalogWithCovers: () -> Unit,
+    onDownloadCatalogOnly: () -> Unit,
+    onDownloadCoversOnly: () -> Unit,
+    onDeleteCoversDb: () -> Unit,
+    onToggleShowCovers: (Boolean) -> Unit,
     onReloadCatalog: () -> Unit,
     onPickDownloadFolder: () -> Unit,
     onAddLibraryFolder: () -> Unit,
@@ -242,8 +253,13 @@ fun SettingsScreen(
         Card(shape = RoundedCornerShape(14.dp)) {
             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("База каталога и обложки", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                val coversSummary = when {
+                    stats.coversDbCount > 0 -> "обложек в covers.db: ${stats.coversDbCount}"
+                    stats.localCoversCount > 0 -> "локальных обложек: ${stats.localCoversCount}"
+                    else -> "без локальных обложек"
+                }
                 Text(
-                    text = "Книг: ${stats.totalBooks} • с magnet: ${stats.withMagnet} • локальных обложек: ${stats.localCoversCount}",
+                    text = "Книг: ${stats.totalBooks} • с magnet: ${stats.withMagnet} • $coversSummary",
                     style = MaterialTheme.typography.bodySmall,
                 )
                 Text(
@@ -251,17 +267,91 @@ fun SettingsScreen(
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(onClick = onImportDatabase) {
-                        Icon(Icons.Rounded.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("Импорт .db")
+                if (stats.builtAt.isNotBlank()) {
+                    Text(
+                        text = "Сборка базы: ${stats.builtAt}${if (settings.catalogReleaseTag.isNotBlank()) " (${settings.catalogReleaseTag})" else ""}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+
+                if (downloadState.isDownloading) {
+                    Text(downloadState.stageLabel, style = MaterialTheme.typography.labelMedium)
+                    LinearProgressIndicator(progress = { downloadState.progress }, modifier = Modifier.fillMaxWidth())
+                    Text(
+                        text = "${(downloadState.progress * 100).toInt()}% • ${formatBytes(downloadState.downloadedBytes)} / ${formatBytes(downloadState.totalBytes)} • ${formatBytes(downloadState.speedBytesPerSec)}/с",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                } else {
+                    downloadState.statusMessage?.let { msg ->
+                        Text(msg, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
                     }
-                    OutlinedButton(onClick = onReloadCatalog) {
-                        Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("Обновить")
+                    downloadState.errorMessage?.let { err ->
+                        Text(err, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)
                     }
+                    downloadState.availableRelease?.let { rel ->
+                        val catSz = if (rel.catalogSizeBytes > 0) formatBytes(rel.catalogSizeBytes) else "?"
+                        val covSz = if (rel.coversSizeBytes > 0) formatBytes(rel.coversSizeBytes) else "—"
+                        Text(
+                            text = "Релиз ${rel.tagName}: база $catSz • обложки $covSz",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(
+                            onClick = onCheckCatalogUpdate,
+                            enabled = !downloadState.isCheckingUpdate,
+                        ) {
+                            Text(if (downloadState.isCheckingUpdate) "Проверка..." else "Проверить обновление")
+                        }
+                        OutlinedButton(onClick = onReloadCatalog) {
+                            Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Перечитать")
+                        }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(onClick = onDownloadCatalogWithCovers) {
+                            Text("Скачать базу + обложки")
+                        }
+                        OutlinedButton(onClick = onDownloadCatalogOnly) {
+                            Text("Только базу")
+                        }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(onClick = onImportDatabase) {
+                            Icon(Icons.Rounded.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Импорт .db")
+                        }
+                        OutlinedButton(onClick = onImportCoversDb) {
+                            Text("Импорт covers.db")
+                        }
+                    }
+                    if (stats.coversDbCount == 0 && downloadState.availableRelease?.coversUrl != null) {
+                        TextButton(onClick = onDownloadCoversOnly) {
+                            Text("Докачать только обложки (covers.db)")
+                        }
+                    } else if (stats.coversDbCount > 0) {
+                        TextButton(onClick = onDeleteCoversDb) {
+                            Text("Удалить covers.db (освободить место)")
+                        }
+                    }
+                }
+
+                HorizontalDivider()
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Показывать обложки", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                        Text("Если отключено, вместо картинок отображается компактная заглушка без трафика", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    Switch(checked = settings.showCovers, onCheckedChange = onToggleShowCovers)
                 }
             }
         }
