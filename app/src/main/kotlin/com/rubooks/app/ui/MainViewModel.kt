@@ -180,6 +180,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             if (!immediate) delay(220L)
             _isSearching.value = true
             try {
+                val hasActiveFilter = _searchQuery.value.isNotBlank() || !_selectedCategory.value.isNullOrBlank()
                 val res = container.catalogRepository.searchBooks(
                     query = _searchQuery.value,
                     category = _selectedCategory.value,
@@ -187,7 +188,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     onlyWithCover = _onlyWithCover.value,
                     sortOrder = _sortOrder.value,
                     sortAscending = _sortAscending.value,
-                    limit = 100,
+                    limit = if (hasActiveFilter) 500 else 100,
                 )
                 _catalogBooks.value = res.books
                 _filteredCatalogCount.value = res.totalCount

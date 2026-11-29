@@ -196,13 +196,23 @@ private fun RuBooksRoot(viewModel: MainViewModel) {
                     title = { Text(tabTitles[selectedTab]) },
                     actions = {
                         if (selectedTab == 0 && stats.dbPath != null) {
-                            val formatted = java.text.NumberFormat
-                                .getIntegerInstance(java.util.Locale("ru", "RU"))
-                                .format(filteredCatalogCount)
+                            val numFmt = java.text.NumberFormat.getIntegerInstance(java.util.Locale("ru", "RU"))
+                            val baseTotal = if (stats.withMagnet > 0) stats.withMagnet else stats.totalBooks
+                            val totalStr = numFmt.format(baseTotal)
+                            val hasFilter = query.isNotBlank() || !selectedCategory.isNullOrBlank()
+                            val countText = when {
+                                hasFilter && books.size < filteredCatalogCount ->
+                                    "$totalStr (${numFmt.format(books.size)}/${numFmt.format(filteredCatalogCount)})"
+                                hasFilter ->
+                                    "$totalStr (${numFmt.format(filteredCatalogCount)})"
+                                else ->
+                                    "$totalStr (${numFmt.format(books.size)})"
+                            }
                             Text(
-                                text = formatted,
-                                style = MaterialTheme.typography.titleMedium,
+                                text = countText,
+                                style = MaterialTheme.typography.titleSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
                                 modifier = Modifier.padding(end = 16.dp),
                             )
                         }
