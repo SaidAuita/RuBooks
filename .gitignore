@@ -19,6 +19,10 @@ Thumbs.db
 *.keystore
 releases/
 
+# Temp files & screenshots
+.tmp/
+tmp/
+
 # Local test databases, covers & snapshots (not for Git)
 test_data/
 *.db
