@@ -78,6 +78,8 @@ data class CatalogDownloadState(
     val totalBytes: Long = 0L,
     val speedBytesPerSec: Long = 0L,
     val availableRelease: RemoteCatalogReleaseInfo? = null,
+    val hasCatalogUpdate: Boolean = false,
+    val hasCoversUpdate: Boolean = false,
     val statusMessage: String? = null,
     val errorMessage: String? = null,
 ) {

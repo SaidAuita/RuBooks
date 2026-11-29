@@ -63,8 +63,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import com.rubooks.app.data.model.CatalogBook
 import com.rubooks.app.data.model.CatalogDownloadState
@@ -497,17 +500,62 @@ fun BookDetailSheet(
                             style = MaterialTheme.typography.labelMedium,
                             fontWeight = FontWeight.SemiBold,
                         )
-                        val infoText = when {
-                            liveSeeders == null -> "В базе: сидов ${book.seeders}, личей ${book.leechers}"
-                            liveSeeders.isChecking -> "Опрос трекеров и DHT..."
-                            liveSeeders.error != null -> liveSeeders.error
-                            liveSeeders.source == "DHT" -> "Сейчас онлайн (DHT): найдено пиров ${liveSeeders.seeders}"
-                            else -> "Сейчас онлайн: сидов ${liveSeeders.seeders}, личей ${liveSeeders.leechers} (${liveSeeders.source})"
+                        val greenSeedColor = Color(0xFF43A047)
+                        val redSeedColor = Color(0xFFE53935)
+                        val mutedColor = MaterialTheme.colorScheme.onSurfaceVariant
+                        val infoAnnotated = buildAnnotatedString {
+                            when {
+                                liveSeeders == null -> {
+                                    withStyle(SpanStyle(color = mutedColor)) {
+                                        append("В базе: сидов ${book.seeders}, личей ${book.leechers}")
+                                    }
+                                }
+                                liveSeeders.isChecking -> {
+                                    withStyle(SpanStyle(color = mutedColor)) {
+                                        append("Опрос трекеров и DHT...")
+                                    }
+                                }
+                                liveSeeders.error != null -> {
+                                    withStyle(SpanStyle(color = redSeedColor, fontWeight = FontWeight.Bold)) {
+                                        append("Сидов 0")
+                                    }
+                                    withStyle(SpanStyle(color = mutedColor)) {
+                                        append(" • ${liveSeeders.error}")
+                                    }
+                                }
+                                liveSeeders.source == "DHT" -> {
+                                    if (liveSeeders.seeders > 0) {
+                                        withStyle(SpanStyle(color = mutedColor)) { append("Сейчас онлайн (DHT): ") }
+                                        withStyle(SpanStyle(color = greenSeedColor, fontWeight = FontWeight.Bold)) {
+                                            append("пиров ${liveSeeders.seeders}")
+                                        }
+                                    } else {
+                                        withStyle(SpanStyle(color = redSeedColor, fontWeight = FontWeight.Bold)) {
+                                            append("Сидов 0")
+                                        }
+                                        withStyle(SpanStyle(color = mutedColor)) { append(" (DHT)") }
+                                    }
+                                }
+                                else -> {
+                                    withStyle(SpanStyle(color = mutedColor)) { append("Сейчас онлайн: ") }
+                                    if (liveSeeders.seeders > 0) {
+                                        withStyle(SpanStyle(color = greenSeedColor, fontWeight = FontWeight.Bold)) {
+                                            append("сидов ${liveSeeders.seeders}")
+                                        }
+                                    } else {
+                                        withStyle(SpanStyle(color = redSeedColor, fontWeight = FontWeight.Bold)) {
+                                            append("Сидов 0")
+                                        }
+                                    }
+                                    withStyle(SpanStyle(color = mutedColor)) {
+                                        append(", личей ${liveSeeders.leechers} (${liveSeeders.source})")
+                                    }
+                                }
+                            }
                         }
                         Text(
-                            text = infoText,
+                            text = infoAnnotated,
                             style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
                     if (liveSeeders?.isChecking == true) {

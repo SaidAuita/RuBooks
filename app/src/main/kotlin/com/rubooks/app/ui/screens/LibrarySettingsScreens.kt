@@ -1,5 +1,6 @@
 package com.rubooks.app.ui.screens
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -34,6 +35,7 @@ import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
@@ -586,8 +588,31 @@ fun SettingsScreen(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 } else {
-                    downloadState.statusMessage?.let { msg ->
-                        Text(msg, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                    val hasUpdate = downloadState.hasCatalogUpdate || downloadState.hasCoversUpdate
+                    val updateGreenBg = Color(0xFF1B5E20).copy(alpha = 0.22f)
+                    val updateGreenBorder = Color(0xFF4CAF50)
+                    val updateGreenText = Color(0xFF66BB6A)
+                    val updateBtnColor = Color(0xFF2E7D32)
+
+                    if (hasUpdate && !downloadState.statusMessage.isNullOrBlank()) {
+                        Surface(
+                            color = updateGreenBg,
+                            shape = RoundedCornerShape(10.dp),
+                            border = BorderStroke(1.dp, updateGreenBorder),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(
+                                text = downloadState.statusMessage,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = updateGreenText,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                            )
+                        }
+                    } else {
+                        downloadState.statusMessage?.let { msg ->
+                            Text(msg, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                        }
                     }
                     downloadState.errorMessage?.let { err ->
                         Text(err, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)
@@ -598,7 +623,8 @@ fun SettingsScreen(
                         Text(
                             text = "Релиз ${rel.tagName}: база $catSz • обложки $covSz",
                             style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            fontWeight = if (hasUpdate) FontWeight.SemiBold else FontWeight.Normal,
+                            color = if (hasUpdate) updateGreenText else MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -609,19 +635,51 @@ fun SettingsScreen(
                         ) {
                             Text(if (downloadState.isCheckingUpdate) "Проверка..." else "Проверить обновление")
                         }
-                        OutlinedButton(
-                            onClick = onDownloadCatalogWithCovers,
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Text("Скачать базу + обложки")
+                        if (downloadState.hasCatalogUpdate) {
+                            Button(
+                                onClick = onDownloadCatalogWithCovers,
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = updateBtnColor,
+                                    contentColor = Color.White,
+                                ),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text("Скачать базу + обложки (${downloadState.availableRelease?.tagName ?: "обновление"})")
+                            }
+                            OutlinedButton(
+                                onClick = onDownloadCatalogOnly,
+                                border = BorderStroke(1.5.dp, updateGreenBorder),
+                                colors = ButtonDefaults.outlinedButtonColors(contentColor = updateGreenText),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text("Скачать только базу (без обложек)")
+                            }
+                        } else {
+                            OutlinedButton(
+                                onClick = onDownloadCatalogWithCovers,
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text("Скачать базу + обложки")
+                            }
+                            OutlinedButton(
+                                onClick = onDownloadCatalogOnly,
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text("Скачать только базу (без обложек)")
+                            }
                         }
-                        OutlinedButton(
-                            onClick = onDownloadCatalogOnly,
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Text("Скачать только базу (без обложек)")
-                        }
-                        if (stats.coversDbCount == 0 && downloadState.availableRelease?.coversUrl != null) {
+                        if (downloadState.hasCoversUpdate && downloadState.availableRelease?.coversUrl != null) {
+                            Button(
+                                onClick = onDownloadCoversOnly,
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = updateBtnColor,
+                                    contentColor = Color.White,
+                                ),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text("Обновить / докачать обложки (covers.db)")
+                            }
+                        } else if (stats.coversDbCount == 0 && downloadState.availableRelease?.coversUrl != null) {
                             OutlinedButton(
                                 onClick = onDownloadCoversOnly,
                                 modifier = Modifier.fillMaxWidth(),

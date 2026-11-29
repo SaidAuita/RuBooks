@@ -77,6 +77,8 @@ class LibraryScanner(
 
     suspend fun scanBooks(extraFolders: List<String>): List<LocalBook> = withContext(Dispatchers.IO) {
         val progressMap = userDatabase.getAllProgress()
+        val savedTorrents = userDatabase.getSavedTorrents()
+        val homeBooks = userDatabase.getHomeBooks()
         val roots = buildList {
             add(defaultDownloadRoot())
             context.getExternalFilesDir("Books")?.let { add(it) }
@@ -99,16 +101,37 @@ class LibraryScanner(
             if (audioFiles.isEmpty()) continue
 
             val dirName = dir.name
-            val topicIdPrefix = Regex("^(\\d{4,9})_(.+)$").matchEntire(dirName)
-            val topicId = topicIdPrefix?.groupValues?.get(1)
-            val rawTitle = topicIdPrefix?.groupValues?.get(2)?.replace('_', ' ') ?: dirName
+            val topicRegex = Regex("^(\\d{4,9})_(.+)$")
+            val selfMatch = topicRegex.matchEntire(dirName)
+            val parentMatch = dir.parentFile?.name?.let { topicRegex.matchEntire(it) }
+            val savedMatch = savedTorrents.firstOrNull { rec ->
+                rec.savePath == dir.absolutePath ||
+                    dir.absolutePath.startsWith(rec.savePath.trimEnd(File.separatorChar) + File.separatorChar)
+            }
+            val homeMatch = homeBooks.firstOrNull { hb ->
+                !hb.localPath.isNullOrBlank() && (
+                    hb.localPath == dir.absolutePath ||
+                        dir.absolutePath.startsWith(hb.localPath.trimEnd(File.separatorChar) + File.separatorChar)
+                    )
+            }
+
+            val topicId = selfMatch?.groupValues?.get(1)
+                ?: parentMatch?.groupValues?.get(1)
+                ?: savedMatch?.topicId
+                ?: homeMatch?.topicId
+            val rawTitle = selfMatch?.groupValues?.get(2)?.replace('_', ' ')
+                ?: savedMatch?.title
+                ?: homeMatch?.title
+                ?: parentMatch?.groupValues?.get(2)?.replace('_', ' ')
+                ?: dirName
 
             val catalogMatch = if (topicId != null) catalogRepository.getBookById(topicId) else null
             val coverFile = AudioFileFormats.findFolderCover(dir)
+                ?: dir.parentFile?.let { AudioFileFormats.findFolderCover(it) }
                 ?: topicId?.let { catalogRepository.resolveLocalCoverModel(it) }
 
             val bookId = topicId ?: dir.absolutePath
-            val savedProgress = progressMap[bookId]
+            val savedProgress = progressMap[bookId] ?: progressMap[dir.absolutePath]
 
             val chapters = audioFiles.mapIndexed { idx, file ->
                 LocalChapter(

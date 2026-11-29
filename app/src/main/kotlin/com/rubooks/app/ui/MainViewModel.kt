@@ -404,6 +404,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             if (res.isSuccess) {
                 _catalogStats.value = res.getOrThrow()
                 runSearch(immediate = true)
+                refreshLibrary()
                 _messages.tryEmit("База импортирована: ${res.getOrThrow().totalBooks} книг")
             } else {
                 _messages.tryEmit("Ошибка импорта: ${res.exceptionOrNull()?.message}")
@@ -419,6 +420,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 _catalogStats.value = res.getOrThrow()
                 container.settingsRepository.setShowCovers(true)
                 runSearch(immediate = true)
+                refreshLibrary()
                 _messages.tryEmit("Обложки подключены: ${res.getOrThrow().coversDbCount} шт.")
             } else {
                 _messages.tryEmit("Ошибка импорта обложек: ${res.exceptionOrNull()?.message}")
@@ -450,14 +452,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             if (res.isSuccess) {
                 val rel = res.getOrThrow()
                 val installedTag = settings.value.catalogReleaseTag
-                val msg = if (installedTag == rel.tagName && _catalogStats.value.dbPath != null) {
-                    "Установлена актуальная база (${rel.tagName})"
-                } else {
-                    "Доступна база ${rel.tagName}"
+                val hasDb = _catalogStats.value.dbPath != null
+                val hasCatalogUpdate = !hasDb || (rel.tagName.isNotBlank() && installedTag != rel.tagName)
+                val hasCoversUpdate = rel.coversUrl != null && (hasCatalogUpdate || _catalogStats.value.coversDbCount == 0)
+                val msg = when {
+                    !hasCatalogUpdate && !hasCoversUpdate -> "Установлена актуальная база (${rel.tagName})"
+                    hasCatalogUpdate && hasCoversUpdate -> "Доступно обновление базы и обложек: ${rel.tagName}"
+                    hasCoversUpdate -> "Доступны обложки covers.db: ${rel.tagName}"
+                    else -> "Доступно обновление базы: ${rel.tagName}"
                 }
                 _catalogDownloadState.value = _catalogDownloadState.value.copy(
                     isCheckingUpdate = false,
                     availableRelease = rel,
+                    hasCatalogUpdate = hasCatalogUpdate,
+                    hasCoversUpdate = hasCoversUpdate,
                     statusMessage = msg,
                 )
             } else {
@@ -502,8 +510,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 container.settingsRepository.setCatalogReleaseTag(rel.tagName)
                 container.settingsRepository.setShowCovers(includeCovers)
                 runSearch(immediate = true)
+                refreshLibrary()
                 _catalogDownloadState.value = CatalogDownloadState(
                     availableRelease = rel,
+                    hasCatalogUpdate = false,
+                    hasCoversUpdate = !includeCovers && rel.coversUrl != null && stats.coversDbCount == 0,
                     statusMessage = "База ${rel.tagName} установлена: ${stats.totalBooks} книг",
                 )
                 _messages.tryEmit("База установлена: ${stats.totalBooks} книг")
@@ -548,8 +559,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 _catalogStats.value = stats
                 container.settingsRepository.setShowCovers(true)
                 runSearch(immediate = true)
+                refreshLibrary()
                 _catalogDownloadState.value = CatalogDownloadState(
                     availableRelease = rel,
+                    hasCatalogUpdate = false,
+                    hasCoversUpdate = false,
                     statusMessage = "Обложки установлены: ${stats.coversDbCount} шт.",
                 )
                 _messages.tryEmit("Обложки подключены: ${stats.coversDbCount} шт.")

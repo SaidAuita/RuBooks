@@ -28,6 +28,7 @@ import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.FastForward
 import androidx.compose.material.icons.rounded.FastRewind
 import androidx.compose.material.icons.rounded.Forward10
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Replay10
@@ -43,14 +44,12 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -164,7 +163,6 @@ fun FullPlayerSheet(
     onSetSleepEndOfChapter: (Boolean) -> Unit,
     onSetVolumePercent: (Int) -> Unit,
 ) {
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var showChaptersFullscreen by remember { mutableStateOf(false) }
     var showSleepDialog by remember { mutableStateOf(false) }
     var showVolumeDialog by remember { mutableStateOf(false) }
@@ -173,136 +171,156 @@ fun FullPlayerSheet(
         state.bookProgress()
     }
 
-    ModalBottomSheet(
+    Dialog(
         onDismissRequest = onDismiss,
-        sheetState = sheetState,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp)
-                .padding(bottom = 20.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            // 1. Compact single-row utility bar: Sleep Timer | Volume | Codec | Speed (tap-cycle)
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                val sleepActive = state.sleepRemainingSec > 0 || state.sleepEndOfChapter
-                Surface(
-                    color = if (sleepActive) MaterialTheme.colorScheme.primaryContainer else Color.Transparent,
-                    shape = RoundedCornerShape(10.dp),
-                    modifier = Modifier.clickable { showSleepDialog = true },
+        Scaffold(
+            modifier = Modifier.fillMaxSize(),
+            containerColor = MaterialTheme.colorScheme.background,
+            topBar = {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
+                    IconButton(onClick = onDismiss) {
                         Icon(
-                            imageVector = Icons.Rounded.Bedtime,
-                            contentDescription = "Таймер сна",
-                            tint = if (sleepActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(20.dp),
-                        )
-                        if (state.sleepRemainingSec > 0) {
-                            val m = state.sleepRemainingSec / 60
-                            val s = state.sleepRemainingSec % 60
-                            Text(
-                                text = String.format("%d:%02d", m, s),
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.primary,
-                                fontWeight = FontWeight.Bold,
-                            )
-                        } else if (state.sleepEndOfChapter) {
-                            Text(
-                                text = "До гл.",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.primary,
-                                fontWeight = FontWeight.Bold,
-                            )
-                        }
-                    }
-                }
-
-                Surface(
-                    color = Color.Transparent,
-                    shape = RoundedCornerShape(10.dp),
-                    modifier = Modifier.clickable { showVolumeDialog = true },
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        Icon(
-                            imageVector = if (state.volumePercent == 0) Icons.AutoMirrored.Rounded.VolumeOff else Icons.AutoMirrored.Rounded.VolumeUp,
-                            contentDescription = "Громкость",
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(20.dp),
-                        )
-                        Text(
-                            text = "${state.volumePercent}%",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            imageVector = Icons.Rounded.KeyboardArrowDown,
+                            contentDescription = "Свернуть плеер",
+                            modifier = Modifier.size(28.dp),
                         )
                     }
-                }
 
-                if (state.codecLabel.isNotBlank()) {
+                    val sleepActive = state.sleepRemainingSec > 0 || state.sleepEndOfChapter
                     Surface(
-                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
-                        shape = RoundedCornerShape(8.dp),
+                        color = if (sleepActive) MaterialTheme.colorScheme.primaryContainer else Color.Transparent,
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.clickable { showSleepDialog = true },
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
-                            if (state.isSmbStream) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Wifi,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(14.dp),
+                            Icon(
+                                imageVector = Icons.Rounded.Bedtime,
+                                contentDescription = "Таймер сна",
+                                tint = if (sleepActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(20.dp),
+                            )
+                            if (state.sleepRemainingSec > 0) {
+                                val m = state.sleepRemainingSec / 60
+                                val s = state.sleepRemainingSec % 60
+                                Text(
+                                    text = String.format("%d:%02d", m, s),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                            } else if (state.sleepEndOfChapter) {
+                                Text(
+                                    text = "До гл.",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    fontWeight = FontWeight.Bold,
                                 )
                             }
+                        }
+                    }
+
+                    Surface(
+                        color = Color.Transparent,
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.clickable { showVolumeDialog = true },
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Icon(
+                                imageVector = if (state.volumePercent == 0) Icons.AutoMirrored.Rounded.VolumeOff else Icons.AutoMirrored.Rounded.VolumeUp,
+                                contentDescription = "Громкость",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(20.dp),
+                            )
                             Text(
-                                text = state.codecLabel,
-                                style = MaterialTheme.typography.labelSmall,
+                                text = "${state.volumePercent}%",
+                                style = MaterialTheme.typography.labelMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                fontWeight = FontWeight.SemiBold,
                             )
                         }
                     }
-                }
 
-                // Single compact speed pill: tap to cycle cleanly through speeds
-                Surface(
-                    color = MaterialTheme.colorScheme.secondaryContainer,
-                    shape = RoundedCornerShape(10.dp),
-                    modifier = Modifier.clickable { onCycleSpeed() },
-                ) {
-                    val speedStr = if (state.playbackSpeed % 1f == 0f) {
-                        "${state.playbackSpeed.toInt()}.0x"
-                    } else {
-                        "${state.playbackSpeed}x"
+                    if (state.codecLabel.isNotBlank()) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
+                            shape = RoundedCornerShape(8.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                if (state.isSmbStream) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Wifi,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(14.dp),
+                                    )
+                                }
+                                Text(
+                                    text = state.codecLabel,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                            }
+                        }
                     }
-                    Text(
-                        text = speedStr,
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onSecondaryContainer,
-                        maxLines = 1,
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                    )
-                }
-            }
 
-            // 2. Title + Author + Чтец + Overall Book Progress
+                    // Single compact speed pill: tap to cycle cleanly through speeds
+                    Surface(
+                        color = MaterialTheme.colorScheme.secondaryContainer,
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.clickable { onCycleSpeed() },
+                    ) {
+                        val speedStr = if (state.playbackSpeed % 1f == 0f) {
+                            "${state.playbackSpeed.toInt()}.0x"
+                        } else {
+                            "${state.playbackSpeed}x"
+                        }
+                        Text(
+                            text = speedStr,
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                            maxLines = 1,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                        )
+                    }
+                }
+            },
+        ) { innerPadding ->
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding)
+                    .padding(horizontal = 20.dp)
+                    .padding(bottom = 24.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.SpaceBetween,
+            ) {
+                // Title + Author + Чтец + Overall Book Progress
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
             Text(
                 text = state.title,
                 style = MaterialTheme.typography.titleMedium,
@@ -338,40 +356,52 @@ fun FullPlayerSheet(
             } else {
                 "Глава ${state.currentChapterIndex + 1} из ${state.chapters.size} • ${bookStats.percent}%"
             }
-            Text(
-                text = bookMetaLine,
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                textAlign = TextAlign.Center,
-            )
-
-            // 3. Cover + Live Wi-Fi SMB Buffering Overlay
-            Box(
-                contentAlignment = Alignment.Center,
-                modifier = Modifier.padding(vertical = 4.dp),
-            ) {
-                BookCoverImage(
-                    model = state.coverModel,
-                    contentDescription = state.title,
-                    modifier = Modifier.size(172.dp),
-                    cornerRadius = 14.dp,
+                Text(
+                    text = bookMetaLine,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center,
                 )
-                if (state.isBuffering || state.smbTelemetry.isConnecting) {
-                    Surface(
-                        color = Color.Black.copy(alpha = 0.65f),
-                        shape = CircleShape,
-                        modifier = Modifier.size(64.dp),
+                } // end top title/progress Column
+
+                // 3. Cover + Live Wi-Fi SMB Buffering Overlay
+                Column(
+                    modifier = Modifier.weight(1f, fill = false),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center,
+                ) {
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier.padding(vertical = 8.dp),
                     ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            CircularProgressIndicator(
-                                color = Color.White,
-                                modifier = Modifier.size(34.dp),
-                                strokeWidth = 3.dp,
-                            )
+                        BookCoverImage(
+                            model = state.coverModel,
+                            contentDescription = state.title,
+                            modifier = Modifier.size(220.dp),
+                            cornerRadius = 16.dp,
+                        )
+                        if (state.isBuffering || state.smbTelemetry.isConnecting) {
+                            Surface(
+                                color = Color.Black.copy(alpha = 0.65f),
+                                shape = CircleShape,
+                                modifier = Modifier.size(64.dp),
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    CircularProgressIndicator(
+                                        color = Color.White,
+                                        modifier = Modifier.size(34.dp),
+                                        strokeWidth = 3.dp,
+                                    )
+                                }
+                            }
                         }
                     }
                 }
-            }
+
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
 
             // Wi-Fi / Streaming Telemetry or Error Banner
             if (!state.playerError.isNullOrBlank()) {
@@ -563,9 +593,11 @@ fun FullPlayerSheet(
                         .padding(horizontal = 8.dp, vertical = 4.dp),
                 ) {
                     Icon(Icons.Rounded.FastForward, contentDescription = "+1 мин", modifier = Modifier.size(28.dp))
-                    Text("1 м", style = MaterialTheme.typography.labelSmall)
+                Text("1 м", style = MaterialTheme.typography.labelSmall)
                 }
             }
+            } // end bottom controls Column
+        }
         }
     }
 
