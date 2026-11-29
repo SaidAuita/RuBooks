@@ -4,6 +4,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -60,10 +62,12 @@ import androidx.compose.ui.unit.dp
 import com.rubooks.app.BuildConfig
 import com.rubooks.app.data.model.CatalogDownloadState
 import com.rubooks.app.data.model.CatalogStats
+import com.rubooks.app.data.model.LlmConnectionState
 import com.rubooks.app.data.model.LocalBook
 import com.rubooks.app.data.model.SmbTestState
 import com.rubooks.app.data.settings.AppSettings
 import com.rubooks.app.data.settings.SmbWatchConfig
+import com.rubooks.app.data.settings.WatchExportFormat
 import com.rubooks.app.data.settings.WatchTargetMode
 import com.rubooks.app.ui.components.BookCoverImage
 import com.rubooks.app.ui.components.formatBytes
@@ -185,6 +189,7 @@ fun LibraryScreen(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SettingsScreen(
     stats: CatalogStats,
@@ -192,6 +197,7 @@ fun SettingsScreen(
     downloadState: CatalogDownloadState,
     smbTestStatus: SmbTestState,
     completedSmbTestStatus: SmbTestState,
+    llmConnectionState: LlmConnectionState,
     hasAllFilesAccess: Boolean,
     onImportDatabase: () -> Unit,
     onImportCoversDb: () -> Unit,
@@ -207,6 +213,7 @@ fun SettingsScreen(
     onRemoveLibraryFolder: (String) -> Unit,
     onPickWatchFolder: () -> Unit,
     onWatchModeChange: (WatchTargetMode) -> Unit,
+    onWatchFormatChange: (WatchExportFormat) -> Unit,
     onSaveSmbConfig: (SmbWatchConfig) -> Unit,
     onTestSmbConnection: (SmbWatchConfig) -> Unit,
     onClearSmbTestStatus: () -> Unit,
@@ -214,6 +221,9 @@ fun SettingsScreen(
     onTestCompletedSmbPath: (String) -> Unit,
     onClearCompletedSmbTestStatus: () -> Unit,
     onToggleHomeAutoCheck: (Boolean) -> Unit,
+    onSaveLmStudioConfig: (String, String) -> Unit,
+    onTestLmStudioModels: (String, String) -> Unit,
+    onToggleLmStudioAutoFormat: (Boolean) -> Unit,
     onRequestAllFilesAccess: () -> Unit,
     onToggleWifiOnly: (Boolean) -> Unit,
 ) {
@@ -299,44 +309,64 @@ fun SettingsScreen(
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Button(
                             onClick = onCheckCatalogUpdate,
                             enabled = !downloadState.isCheckingUpdate,
+                            modifier = Modifier.fillMaxWidth(),
                         ) {
                             Text(if (downloadState.isCheckingUpdate) "Проверка..." else "Проверить обновление")
                         }
-                        OutlinedButton(onClick = onReloadCatalog) {
-                            Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("Перечитать")
-                        }
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedButton(onClick = onDownloadCatalogWithCovers) {
+                        OutlinedButton(
+                            onClick = onDownloadCatalogWithCovers,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
                             Text("Скачать базу + обложки")
                         }
-                        OutlinedButton(onClick = onDownloadCatalogOnly) {
-                            Text("Только базу")
+                        OutlinedButton(
+                            onClick = onDownloadCatalogOnly,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text("Скачать только базу (без обложек)")
                         }
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedButton(onClick = onImportDatabase) {
+                        if (stats.coversDbCount == 0 && downloadState.availableRelease?.coversUrl != null) {
+                            OutlinedButton(
+                                onClick = onDownloadCoversOnly,
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text("Докачать только обложки (covers.db)")
+                            }
+                        } else if (stats.coversDbCount > 0) {
+                            OutlinedButton(
+                                onClick = onDeleteCoversDb,
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text("Удалить covers.db (освободить место)")
+                            }
+                        }
+                        OutlinedButton(
+                            onClick = onImportDatabase,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
                             Icon(Icons.Rounded.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(6.dp))
-                            Text("Импорт .db")
+                            Text("Импорт .db с устройства")
                         }
-                        OutlinedButton(onClick = onImportCoversDb) {
-                            Text("Импорт covers.db")
+                        OutlinedButton(
+                            onClick = onImportCoversDb,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Icon(Icons.Rounded.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Импорт covers.db с устройства")
                         }
-                    }
-                    if (stats.coversDbCount == 0 && downloadState.availableRelease?.coversUrl != null) {
-                        TextButton(onClick = onDownloadCoversOnly) {
-                            Text("Докачать только обложки (covers.db)")
-                        }
-                    } else if (stats.coversDbCount > 0) {
-                        TextButton(onClick = onDeleteCoversDb) {
-                            Text("Удалить covers.db (освободить место)")
+                        OutlinedButton(
+                            onClick = onReloadCatalog,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Перечитать локальную базу")
                         }
                     }
                 }
@@ -364,12 +394,18 @@ fun SettingsScreen(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(onClick = onPickDownloadFolder) {
-                        Text("Папка загрузок")
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(
+                        onClick = onPickDownloadFolder,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text("Выбрать папку загрузок")
                     }
-                    OutlinedButton(onClick = onAddLibraryFolder) {
-                        Text("+ Папка библиотеки")
+                    OutlinedButton(
+                        onClick = onAddLibraryFolder,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text("+ Добавить папку библиотеки")
                     }
                 }
                 if (settings.extraLibraryFolders.isNotEmpty()) {
@@ -398,7 +434,10 @@ fun SettingsScreen(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
                     FilterChip(
                         selected = settings.watchTargetMode == WatchTargetMode.SMB,
                         onClick = { onWatchModeChange(WatchTargetMode.SMB) },
@@ -409,6 +448,24 @@ fun SettingsScreen(
                         onClick = { onWatchModeChange(WatchTargetMode.LOCAL) },
                         label = { Text("Локальная папка") },
                     )
+                }
+
+                Text(
+                    text = "Формат файла раздачи:",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.Medium,
+                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    WatchExportFormat.entries.forEach { fmt ->
+                        FilterChip(
+                            selected = settings.watchExportFormat == fmt,
+                            onClick = { onWatchFormatChange(fmt) },
+                            label = { Text(fmt.title) },
+                        )
+                    }
                 }
 
                 if (settings.watchTargetMode == WatchTargetMode.SMB) {
@@ -440,12 +497,13 @@ fun SettingsScreen(
                             },
                         )
                     }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Button(
                             onClick = {
                                 onClearSmbTestStatus()
                                 showSmbDialog = true
                             },
+                            modifier = Modifier.fillMaxWidth(),
                         ) {
                             Icon(Icons.Rounded.Lan, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(6.dp))
@@ -454,16 +512,21 @@ fun SettingsScreen(
                         OutlinedButton(
                             onClick = { onTestSmbConnection(smbConfig) },
                             enabled = smbConfig.isValid && !smbTestStatus.isTesting,
+                            modifier = Modifier.fillMaxWidth(),
                         ) {
-                            Text(if (smbTestStatus.isTesting) "Проверка..." else "Проверить")
+                            Text(if (smbTestStatus.isTesting) "Проверка..." else "Проверить подключение SMB")
                         }
                     }
                 } else {
                     Text(
-                        text = "Текущая папка: ${settings.homeWatchFolderLabel.ifBlank { settings.homeWatchFolderUri.ifBlank { "Download/RuBooks/WatchFolder" } }}",
+                        text = "Текущая папка: ${settings.homeWatchFolderLabel.ifBlank { settings.homeWatchFolderUri.ifBlank { "Не выбрана" } }}",
                         style = MaterialTheme.typography.labelSmall,
+                        color = if (settings.homeWatchFolderUri.isBlank()) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
                     )
-                    OutlinedButton(onClick = onPickWatchFolder) {
+                    OutlinedButton(
+                        onClick = onPickWatchFolder,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
                         Icon(Icons.Rounded.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))
                         Text("Выбрать папку для раздачи")
@@ -498,20 +561,22 @@ fun SettingsScreen(
                         },
                     )
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedButton(
                         onClick = {
                             onClearCompletedSmbTestStatus()
                             showCompletedSmbDialog = true
                         },
+                        modifier = Modifier.fillMaxWidth(),
                     ) {
-                        Text("Задать папку")
+                        Text("Задать папку готовых книг")
                     }
                     OutlinedButton(
                         onClick = { onTestCompletedSmbPath(settings.smbCompletedPath) },
                         enabled = settings.smbCompletedPath.isNotBlank() && !completedSmbTestStatus.isTesting,
+                        modifier = Modifier.fillMaxWidth(),
                     ) {
-                        Text(if (completedSmbTestStatus.isTesting) "Проверка..." else "Проверить")
+                        Text(if (completedSmbTestStatus.isTesting) "Проверка..." else "Проверить папку готовых книг")
                     }
                 }
                 Row(
@@ -524,6 +589,84 @@ fun SettingsScreen(
                         Text("Проверять папку сервера и уведомлять о готовности", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                     Switch(checked = settings.homeSyncAutoCheck, onCheckedChange = onToggleHomeAutoCheck)
+                }
+            }
+        }
+
+        Card(shape = RoundedCornerShape(14.dp)) {
+            var lmUrlInput by remember(settings.lmStudioUrl) { mutableStateOf(settings.lmStudioUrl) }
+            var lmModelInput by remember(settings.lmStudioModel) { mutableStateOf(settings.lmStudioModel) }
+            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Оформление описаний (LM Studio)", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                Text(
+                    text = "Для красивого форматирования длинных описаний включите в LM Studio «Serve on Local Network» (порт 1234).",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                OutlinedTextField(
+                    value = lmUrlInput,
+                    onValueChange = { lmUrlInput = it },
+                    label = { Text("Адрес LM Studio") },
+                    placeholder = { Text("http://192.168.0.7:1234") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = lmModelInput,
+                    onValueChange = { lmModelInput = it },
+                    label = { Text("Модель") },
+                    placeholder = { Text("qwen/qwen3-4b-2507") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                if (llmConnectionState.models.isNotEmpty()) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        llmConnectionState.models.take(8).forEach { modelId ->
+                            FilterChip(
+                                selected = lmModelInput == modelId,
+                                onClick = {
+                                    lmModelInput = modelId
+                                    onSaveLmStudioConfig(lmUrlInput, modelId)
+                                },
+                                label = { Text(modelId, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                            )
+                        }
+                    }
+                }
+                llmConnectionState.statusMessage?.let { msg ->
+                    Text(msg, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                }
+                llmConnectionState.errorMessage?.let { err ->
+                    Text(err, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)
+                }
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(
+                        onClick = { onTestLmStudioModels(lmUrlInput, lmModelInput) },
+                        enabled = lmUrlInput.isNotBlank() && !llmConnectionState.isChecking,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(if (llmConnectionState.isChecking) "Подключение..." else "Проверить и загрузить модели")
+                    }
+                    Button(
+                        onClick = { onSaveLmStudioConfig(lmUrlInput, lmModelInput) },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text("Сохранить настройки LM Studio")
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Авто-оформление при открытии", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                        Text("Автоматически форматировать описание книги через LM Studio", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    Switch(checked = settings.lmStudioAutoFormat, onCheckedChange = onToggleLmStudioAutoFormat)
                 }
             }
         }

@@ -6,35 +6,62 @@ import android.provider.DocumentsContract
 import com.rubooks.app.data.library.UserDatabase
 import com.rubooks.app.data.model.CatalogBook
 import com.rubooks.app.data.settings.SettingsRepository
+import com.rubooks.app.data.settings.WatchExportFormat
 import com.rubooks.app.data.settings.WatchTargetMode
+import com.rubooks.app.torrent.TorrentEngine
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
 
 /**
- * Exports a book's magnet link as a `.magnet` file into either a home SMB share
- * (`\\server\torrent_inbox`), a SAF tree URI, or a local directory so a home torrent client
- * can pick it up automatically for seeding, and records the sent book in [UserDatabase].
+ * Exports a book to the user-configured home watch folder (`.magnet` or converted `.torrent`
+ * for Synology/Transmission/NAS) over SMB2/SMB3 or an explicitly selected local/SAF folder.
  */
 class WatchFolderExporter(
     private val context: Context,
     private val settingsRepository: SettingsRepository,
     private val smbWatchClient: SmbWatchClient,
     private val userDatabase: UserDatabase,
+    private val torrentEngine: TorrentEngine,
 ) {
     suspend fun exportToWatchFolder(book: CatalogBook): Result<String> = withContext(Dispatchers.IO) {
         val magnet = book.magnetUrl?.takeIf { it.isNotBlank() }
             ?: return@withContext Result.failure(IllegalStateException("У этой книги нет magnet-ссылки"))
 
         val settings = settingsRepository.getSnapshot()
-        val fileName = buildMagnetFileName(book.topicId, book.title)
-        val payloadText = magnet.trim() + "\n"
+
+        // Validate destination BEFORE doing expensive metadata conversion
+        if (settings.watchTargetMode == WatchTargetMode.SMB) {
+            if (!settings.toSmbConfig().isValid) {
+                return@withContext Result.failure(
+                    IllegalStateException("SMB не настроен: укажите сервер и папку в Настройках"),
+                )
+            }
+        } else if (settings.homeWatchFolderUri.isBlank()) {
+            return@withContext Result.failure(
+                IllegalStateException("Папка обмена не настроена — выберите её или настройте SMB в Настройках"),
+            )
+        }
+
+        val format = settings.watchExportFormat
+        val fileName = buildExportFileName(book.topicId, book.title, format.ext)
+        val payloadBytes: ByteArray = if (format == WatchExportFormat.TORRENT) {
+            val res = torrentEngine.fetchTorrentFileBytes(magnet, timeoutSec = 25)
+            if (res.isFailure) {
+                return@withContext Result.failure(
+                    res.exceptionOrNull() ?: IllegalStateException("Не удалось преобразовать magnet в .torrent"),
+                )
+            }
+            res.getOrThrow()
+        } else {
+            (magnet.trim() + "\n").toByteArray(Charsets.UTF_8)
+        }
 
         val exportRes: Result<String> = if (settings.watchTargetMode == WatchTargetMode.SMB) {
             smbWatchClient.writeMagnetFile(
                 config = settings.toSmbConfig(),
                 fileName = fileName,
-                payload = payloadText.toByteArray(Charsets.UTF_8),
+                payload = payloadBytes,
             )
         } else {
             runCatching {
@@ -43,25 +70,30 @@ class WatchFolderExporter(
                     val treeUri = Uri.parse(watchUri)
                     val treeDocId = DocumentsContract.getTreeDocumentId(treeUri)
                     val dirUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, treeDocId)
+                    val mime = if (format == WatchExportFormat.TORRENT) "application/x-bittorrent" else "application/x-magnet"
                     val docUri = DocumentsContract.createDocument(
                         context.contentResolver,
                         dirUri,
-                        "application/x-magnet",
+                        mime,
                         fileName,
-                    ) ?: error("Не удалось создать файл в выбранной папке")
+                    ) ?: error("Нет доступа к выбранной папке (возможно, она удалена)")
                     context.contentResolver.openOutputStream(docUri, "wt")?.use { out ->
-                        out.write(payloadText.toByteArray(Charsets.UTF_8))
-                    } ?: error("Не удалось записать в файл")
+                        out.write(payloadBytes)
+                        out.flush()
+                    } ?: error("Не удалось записать файл в выбранную папку")
                     return@runCatching "${settings.homeWatchFolderLabel.ifBlank { "Папка раздачи" }}/$fileName"
                 }
 
-                val dir = if (watchUri.isNotBlank()) {
-                    File(watchUri).apply { mkdirs() }
-                } else {
-                    settingsRepository.defaultWatchDir()
+                val dir = File(watchUri)
+                if (!dir.exists() && !dir.mkdirs()) {
+                    error("Папка «$watchUri» недоступна для создания")
+                }
+                if (!dir.canWrite()) {
+                    error("Нет прав на запись в папку «$watchUri»")
                 }
                 val target = File(dir, fileName)
-                target.writeText(payloadText, Charsets.UTF_8)
+                target.writeBytes(payloadBytes)
+                check(target.exists() && target.length() > 0) { "Файл не был записан" }
                 target.absolutePath
             }
         }
@@ -79,13 +111,13 @@ class WatchFolderExporter(
     }
 
     companion object {
-        fun buildMagnetFileName(topicId: String, title: String): String {
+        fun buildExportFileName(topicId: String, title: String, ext: String = "magnet"): String {
             val safeTitle = title
                 .replace(Regex("[<>:\"/\\\\|?*]"), "_")
                 .replace(Regex("\\s+"), "_")
                 .take(60)
                 .trim('_')
-            return "${topicId}_${safeTitle.ifEmpty { "book" }}.magnet"
+            return "${topicId}_${safeTitle.ifEmpty { "book" }}.$ext"
         }
     }
 }

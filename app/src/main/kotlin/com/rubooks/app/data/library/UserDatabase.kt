@@ -30,7 +30,7 @@ data class SavedTorrentRecord(
     val savePath: String,
 )
 
-class UserDatabase(context: Context) : SQLiteOpenHelper(context, "rubooks_user.db", null, 2) {
+class UserDatabase(context: Context) : SQLiteOpenHelper(context, "rubooks_user.db", null, 3) {
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL(
             """
@@ -75,6 +75,16 @@ class UserDatabase(context: Context) : SQLiteOpenHelper(context, "rubooks_user.d
                 remote_files_count INTEGER NOT NULL DEFAULT 0,
                 local_path TEXT,
                 sent_at INTEGER NOT NULL DEFAULT 0,
+                updated_at INTEGER NOT NULL DEFAULT 0
+            )
+            """.trimIndent(),
+        )
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS formatted_descriptions (
+                topic_id TEXT PRIMARY KEY NOT NULL,
+                formatted_text TEXT NOT NULL,
+                model_id TEXT NOT NULL DEFAULT '',
                 updated_at INTEGER NOT NULL DEFAULT 0
             )
             """.trimIndent(),
@@ -295,5 +305,30 @@ class UserDatabase(context: Context) : SQLiteOpenHelper(context, "rubooks_user.d
 
     suspend fun deleteHomeBook(topicId: String) = withContext(Dispatchers.IO) {
         writableDatabase.delete("home_books", "topic_id = ?", arrayOf(topicId))
+    }
+
+    suspend fun getFormattedDescription(topicId: String): String? = withContext(Dispatchers.IO) {
+        readableDatabase.rawQuery(
+            "SELECT formatted_text FROM formatted_descriptions WHERE topic_id = ? LIMIT 1",
+            arrayOf(topicId),
+        ).use { c -> if (c.moveToFirst()) c.getString(0) else null }
+    }
+
+    suspend fun saveFormattedDescription(
+        topicId: String,
+        formattedText: String,
+        modelId: String,
+    ) = withContext(Dispatchers.IO) {
+        writableDatabase.execSQL(
+            """
+            INSERT INTO formatted_descriptions(topic_id, formatted_text, model_id, updated_at)
+            VALUES (?, ?, ?, ?)
+            ON CONFLICT(topic_id) DO UPDATE SET
+                formatted_text = excluded.formatted_text,
+                model_id = excluded.model_id,
+                updated_at = excluded.updated_at
+            """.trimIndent(),
+            arrayOf<Any?>(topicId, formattedText, modelId, System.currentTimeMillis()),
+        )
     }
 }

@@ -21,12 +21,14 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Clear
 import androidx.compose.material.icons.rounded.CloudDownload
 import androidx.compose.material.icons.rounded.CloudUpload
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
@@ -407,11 +409,16 @@ fun BookDetailSheet(
     liveSeeders: LiveSeedersResult?,
     homeTracked: HomeTrackedBook?,
     isSendingToHome: Boolean,
+    sendingError: String?,
+    formattedDescription: String?,
+    isFormattingDescription: Boolean,
+    llmError: String?,
     onDismiss: () -> Unit,
     onCheckSeeders: (CatalogBook) -> Unit,
     onStartDownload: (CatalogBook) -> Unit,
     onSendToHomeSeedbox: (CatalogBook) -> Unit,
     onFetchFromHomeServer: (CatalogBook) -> Unit,
+    onFormatWithLlm: (CatalogBook) -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     ModalBottomSheet(
@@ -521,36 +528,59 @@ fun BookDetailSheet(
             }
 
             if (book.hasMagnet) {
-                Row(
+                Column(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Button(
                         onClick = {
                             onStartDownload(book)
                             onDismiss()
                         },
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier.fillMaxWidth(),
                     ) {
                         Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text("Скачать")
+                        Text("Скачать на телефон")
                     }
                     val sentGreenBg = Color(0xFFDFF5E3)
                     val sentGreenFg = Color(0xFF1B5E20)
                     val sentGreenBorder = Color(0xFF81C784)
+                    val errRedBg = Color(0xFFFFEBEE)
+                    val errRedFg = Color(0xFFB71C1C)
+                    val errRedBorder = Color(0xFFE57373)
 
                     when {
                         isSendingToHome -> {
                             OutlinedButton(
                                 onClick = {},
                                 enabled = false,
-                                modifier = Modifier.weight(1f),
+                                modifier = Modifier.fillMaxWidth(),
                             ) {
                                 CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
                                 Spacer(Modifier.width(6.dp))
                                 Text("Отправка...")
                             }
+                        }
+                        sendingError != null -> {
+                            OutlinedButton(
+                                onClick = { onSendToHomeSeedbox(book) },
+                                colors = ButtonDefaults.outlinedButtonColors(
+                                    containerColor = errRedBg,
+                                    contentColor = errRedFg,
+                                ),
+                                border = BorderStroke(1.dp, errRedBorder),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Icon(Icons.Rounded.ErrorOutline, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Ошибка отправки (повторить)")
+                            }
+                            Text(
+                                text = sendingError,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = errRedFg,
+                            )
                         }
                         homeTracked?.status == HomeBookStatus.READY_ON_SERVER -> {
                             Button(
@@ -559,7 +589,7 @@ fun BookDetailSheet(
                                     containerColor = Color(0xFFC8E6C9),
                                     contentColor = sentGreenFg,
                                 ),
-                                modifier = Modifier.weight(1f),
+                                modifier = Modifier.fillMaxWidth(),
                             ) {
                                 Icon(Icons.Rounded.CloudDownload, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.width(6.dp))
@@ -568,8 +598,8 @@ fun BookDetailSheet(
                         }
                         homeTracked != null -> {
                             val label = when (homeTracked.status) {
-                                HomeBookStatus.SENT -> "Отправлено"
-                                HomeBookStatus.COPYING -> "Копируется..."
+                                HomeBookStatus.SENT -> "Отправлено на домашнюю"
+                                HomeBookStatus.COPYING -> "Копируется на телефон..."
                                 HomeBookStatus.COPIED_TO_PHONE -> "На телефоне"
                                 HomeBookStatus.READY_ON_SERVER -> "Забрать с сервера"
                             }
@@ -580,7 +610,7 @@ fun BookDetailSheet(
                                     contentColor = sentGreenFg,
                                 ),
                                 border = BorderStroke(1.dp, sentGreenBorder),
-                                modifier = Modifier.weight(1f),
+                                modifier = Modifier.fillMaxWidth(),
                             ) {
                                 Icon(
                                     imageVector = if (homeTracked.status == HomeBookStatus.COPIED_TO_PHONE) {
@@ -598,7 +628,7 @@ fun BookDetailSheet(
                         else -> {
                             OutlinedButton(
                                 onClick = { onSendToHomeSeedbox(book) },
-                                modifier = Modifier.weight(1f),
+                                modifier = Modifier.fillMaxWidth(),
                             ) {
                                 Icon(Icons.Rounded.CloudUpload, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.width(6.dp))
@@ -633,13 +663,41 @@ fun BookDetailSheet(
 
             if (book.description.isNotBlank()) {
                 HorizontalDivider()
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        text = "Описание",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    if (isFormattingDescription) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                            Text("LM Studio...", style = MaterialTheme.typography.labelSmall)
+                        }
+                    } else {
+                        TextButton(onClick = { onFormatWithLlm(book) }) {
+                            Icon(Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text(if (formattedDescription != null) "Обновить LLM" else "Оформить LLM")
+                        }
+                    }
+                }
+                if (!llmError.isNullOrBlank()) {
+                    Text(
+                        text = llmError,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
                 Text(
-                    text = "Описание",
-                    style = MaterialTheme.typography.labelLarge,
-                    fontWeight = FontWeight.SemiBold,
-                )
-                Text(
-                    text = book.description,
+                    text = formattedDescription ?: book.description,
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

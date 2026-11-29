@@ -106,6 +106,11 @@ private fun RuBooksRoot(viewModel: MainViewModel) {
     val isCheckingHomeServer by viewModel.isCheckingHomeServer.collectAsStateWithLifecycle()
     val homeServerError by viewModel.homeServerError.collectAsStateWithLifecycle()
     val sendingToHomeTopicIds by viewModel.sendingToHomeTopicIds.collectAsStateWithLifecycle()
+    val sendingErrorsByTopic by viewModel.sendingErrorsByTopic.collectAsStateWithLifecycle()
+    val llmConnectionState by viewModel.llmConnectionState.collectAsStateWithLifecycle()
+    val formattedDescriptions by viewModel.formattedDescriptions.collectAsStateWithLifecycle()
+    val formattingTopicIds by viewModel.formattingTopicIds.collectAsStateWithLifecycle()
+    val llmErrorsByTopic by viewModel.llmErrorsByTopic.collectAsStateWithLifecycle()
     val catalogDownloadState by viewModel.catalogDownloadState.collectAsStateWithLifecycle()
     val homeTrackedMap = remember(homeTrackedBooks) { homeTrackedBooks.associateBy { it.topicId } }
 
@@ -304,6 +309,7 @@ private fun RuBooksRoot(viewModel: MainViewModel) {
                     downloadState = catalogDownloadState,
                     smbTestStatus = smbTestStatus,
                     completedSmbTestStatus = completedSmbTestStatus,
+                    llmConnectionState = llmConnectionState,
                     hasAllFilesAccess = Environment.isExternalStorageManager(),
                     onImportDatabase = { dbPicker.launch(arrayOf("*/*")) },
                     onImportCoversDb = { coversDbPicker.launch(arrayOf("*/*")) },
@@ -319,6 +325,7 @@ private fun RuBooksRoot(viewModel: MainViewModel) {
                     onRemoveLibraryFolder = viewModel::removeExtraLibraryFolder,
                     onPickWatchFolder = { watchFolderPicker.launch(null) },
                     onWatchModeChange = viewModel::setWatchTargetMode,
+                    onWatchFormatChange = viewModel::setWatchExportFormat,
                     onSaveSmbConfig = viewModel::saveSmbConfig,
                     onTestSmbConnection = viewModel::testSmbConnection,
                     onClearSmbTestStatus = viewModel::clearSmbTestStatus,
@@ -326,6 +333,9 @@ private fun RuBooksRoot(viewModel: MainViewModel) {
                     onTestCompletedSmbPath = viewModel::testCompletedSmbPath,
                     onClearCompletedSmbTestStatus = viewModel::clearCompletedSmbTestStatus,
                     onToggleHomeAutoCheck = viewModel::setHomeSyncAutoCheck,
+                    onSaveLmStudioConfig = viewModel::saveLmStudioConfig,
+                    onTestLmStudioModels = viewModel::testLmStudioModels,
+                    onToggleLmStudioAutoFormat = viewModel::setLmStudioAutoFormat,
                     onRequestAllFilesAccess = {
                         val intent = Intent(
                             Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
@@ -345,6 +355,10 @@ private fun RuBooksRoot(viewModel: MainViewModel) {
             liveSeeders = liveSeeders,
             homeTracked = homeTrackedMap[book.topicId],
             isSendingToHome = sendingToHomeTopicIds.contains(book.topicId),
+            sendingError = sendingErrorsByTopic[book.topicId],
+            formattedDescription = formattedDescriptions[book.topicId],
+            isFormattingDescription = formattingTopicIds.contains(book.topicId),
+            llmError = llmErrorsByTopic[book.topicId],
             onDismiss = viewModel::closeBookDetails,
             onCheckSeeders = viewModel::checkLiveSeeders,
             onStartDownload = {
@@ -353,6 +367,7 @@ private fun RuBooksRoot(viewModel: MainViewModel) {
             },
             onSendToHomeSeedbox = viewModel::sendToHomeWatchFolder,
             onFetchFromHomeServer = viewModel::fetchReadyBookFromServer,
+            onFormatWithLlm = viewModel::formatBookDescriptionWithLlm,
         )
     }
 

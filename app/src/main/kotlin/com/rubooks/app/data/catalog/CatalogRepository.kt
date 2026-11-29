@@ -433,7 +433,7 @@ class CatalogRepository(private val context: Context) {
                             duration = cleanDuration(rawDuration),
                             bitrate = cursor.getString(14),
                             audioCodec = cursor.getString(15),
-                            description = description,
+                            description = formatDescription(description),
                             downloadsCount = if (cursor.isNull(17)) null else cursor.getInt(17),
                             registered = formatRegistered(registered),
                             releaseYear = extractFourDigitYear(rawTitle, description, registered),
@@ -496,7 +496,7 @@ class CatalogRepository(private val context: Context) {
                     duration = cleanDuration(rawDuration),
                     bitrate = cursor.getString(14),
                     audioCodec = cursor.getString(15),
-                    description = description,
+                    description = formatDescription(description),
                     downloadsCount = if (cursor.isNull(17)) null else cursor.getInt(17),
                     registered = formatRegistered(registered),
                     releaseYear = extractFourDigitYear(rawTitle, description, registered),
@@ -561,6 +561,64 @@ class CatalogRepository(private val context: Context) {
                 if (approx in 1995..2035) return approx.toString()
             }
             return ""
+        }
+
+        /**
+         * Turns a flat RuTracker topic_details description into clean, readable sections:
+         * drops duplicate leading tech header and trailing tracker footer, and breaks out
+         * Описание / Содержание / Треклист / Доп. информация onto separate paragraphs.
+         */
+        internal fun formatDescription(raw: String): String {
+            var text = raw.replace("\r\n", "\n").trim()
+            if (text.isEmpty()) return ""
+
+            // Remove trailing RuTracker boilerplate
+            val footerMarkers = listOf(
+                "Набор в группу «Хранители»",
+                "Набор в группу \"Хранители\"",
+                "Помогите сохранить редкие раздачи",
+                "Альтернативные начитки",
+                "Помощь | Донаты",
+                "Скриншоты окна",
+                "Время звучания файла:",
+            )
+            for (marker in footerMarkers) {
+                val idx = text.indexOf(marker, ignoreCase = true)
+                if (idx > 0) {
+                    text = text.substring(0, idx).trim()
+                }
+            }
+
+            // If "Описание :" marker exists, extract optional издательство/переводчик/режиссер + main synopsis
+            val descMatch = Regex("(?:^|\\s)Описание\\s*[:\\-]\\s*", RegexOption.IGNORE_CASE).find(text)
+            if (descMatch != null) {
+                val beforeDesc = text.substring(0, descMatch.range.first).trim()
+                val afterDesc = text.substring(descMatch.range.last + 1).trim()
+                val extraLines = mutableListOf<String>()
+                for (label in listOf("Издательство", "Переводчик", "Перевод", "Режиссёр", "Режиссер", "В ролях")) {
+                    val m = Regex(
+                        "$label\\s*[:\\-]\\s*(.+?)(?=\\s+(?:Год|Автор|Фамилия|Имя|Исполнитель|Жанр|Цикл|Номер|Издательство|Аудиокодек|Битрейт|Вид|Частота|Количество|Время|Описание)(?:\\s|:|$)|$)",
+                        RegexOption.IGNORE_CASE,
+                    ).find(beforeDesc)
+                    val valText = m?.groupValues?.get(1)?.trim()
+                    if (!valText.isNullOrBlank()) {
+                        extraLines += "$label: $valText"
+                    }
+                }
+                text = buildString {
+                    if (afterDesc.isNotEmpty()) append(afterDesc)
+                    if (extraLines.isNotEmpty()) {
+                        if (isNotEmpty()) append("\n\n")
+                        append(extraLines.joinToString("\n"))
+                    }
+                }.ifBlank { text }
+            }
+
+            // Break major sections onto their own paragraphs cleanly
+            text = Regex("\\s+(Содержание|Треклист|Список произведений|Доп\\.? информация|Примечание)\\s*:?\\s+", RegexOption.IGNORE_CASE)
+                .replace(text) { m -> "\n\n${m.groupValues[1]}:\n" }
+
+            return text.replace(Regex("\\n{3,}"), "\n\n").trim()
         }
     }
 }

@@ -6,6 +6,7 @@ import com.rubooks.app.data.catalog.CatalogRepository
 import com.rubooks.app.data.catalog.CatalogUpdater
 import com.rubooks.app.data.catalog.CoversDbFetcher
 import com.rubooks.app.data.catalog.CoversDbKeyer
+import com.rubooks.app.data.catalog.LlmDescriptionFormatter
 import com.rubooks.app.data.library.LibraryScanner
 import com.rubooks.app.data.library.UserDatabase
 import com.rubooks.app.data.settings.SettingsRepository
@@ -27,9 +28,11 @@ class AppContainer(application: Application) {
         }
         .build()
     val userDatabase = UserDatabase(application)
+    val llmFormatter = LlmDescriptionFormatter()
     val seederChecker = SeederChecker()
     val smbWatchClient = SmbWatchClient()
-    val watchFolderExporter = WatchFolderExporter(application, settingsRepository, smbWatchClient, userDatabase)
+    val torrentEngine = TorrentEngine(application, catalogRepository, userDatabase, settingsRepository)
+    val watchFolderExporter = WatchFolderExporter(application, settingsRepository, smbWatchClient, userDatabase, torrentEngine)
     val homeServerManager = HomeServerManager(
         application,
         settingsRepository,
@@ -38,7 +41,6 @@ class AppContainer(application: Application) {
         smbWatchClient,
     )
     val libraryScanner = LibraryScanner(application, catalogRepository, userDatabase)
-    val torrentEngine = TorrentEngine(application, catalogRepository, userDatabase, settingsRepository)
     val playerController = AudioPlayerController(application, userDatabase)
 }
 

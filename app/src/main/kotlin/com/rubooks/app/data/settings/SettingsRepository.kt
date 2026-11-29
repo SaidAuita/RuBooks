@@ -21,6 +21,11 @@ enum class WatchTargetMode {
     SMB,
 }
 
+enum class WatchExportFormat(val title: String, val ext: String) {
+    MAGNET(".magnet (qBittorrent / Deluge)", "magnet"),
+    TORRENT(".torrent (Synology / NAS)", "torrent"),
+}
+
 data class SmbWatchConfig(
     val host: String = "",
     val share: String = "",
@@ -94,6 +99,7 @@ data class AppSettings(
     val downloadFolderPath: String = "",
     val extraLibraryFolders: Set<String> = emptySet(),
     val watchTargetMode: WatchTargetMode = WatchTargetMode.LOCAL,
+    val watchExportFormat: WatchExportFormat = WatchExportFormat.MAGNET,
     val homeWatchFolderUri: String = "",
     val homeWatchFolderLabel: String = "",
     val smbHost: String = "",
@@ -107,6 +113,9 @@ data class AppSettings(
     val homeSyncAutoCheck: Boolean = true,
     val showCovers: Boolean = true,
     val catalogReleaseTag: String = "",
+    val lmStudioUrl: String = "http://RyzenQuietPro:1234",
+    val lmStudioModel: String = "qwen/qwen3-4b-2507",
+    val lmStudioAutoFormat: Boolean = false,
     val playbackSpeed: Float = 1.0f,
     val rewindSec: Int = 10,
     val forwardSec: Int = 30,
@@ -131,6 +140,7 @@ class SettingsRepository(private val context: Context) {
         val DOWNLOAD_FOLDER = stringPreferencesKey("download_folder")
         val EXTRA_FOLDERS = stringSetPreferencesKey("extra_folders")
         val WATCH_TARGET_MODE = stringPreferencesKey("watch_target_mode")
+        val WATCH_EXPORT_FORMAT = stringPreferencesKey("watch_export_format")
         val WATCH_FOLDER_URI = stringPreferencesKey("watch_folder_uri")
         val WATCH_FOLDER_LABEL = stringPreferencesKey("watch_folder_label")
         val SMB_HOST = stringPreferencesKey("smb_host")
@@ -144,6 +154,9 @@ class SettingsRepository(private val context: Context) {
         val HOME_SYNC_AUTO_CHECK = booleanPreferencesKey("home_sync_auto_check")
         val SHOW_COVERS = booleanPreferencesKey("show_covers")
         val CATALOG_RELEASE_TAG = stringPreferencesKey("catalog_release_tag")
+        val LM_STUDIO_URL = stringPreferencesKey("lm_studio_url")
+        val LM_STUDIO_MODEL = stringPreferencesKey("lm_studio_model")
+        val LM_STUDIO_AUTO_FORMAT = booleanPreferencesKey("lm_studio_auto_format")
         val PLAYBACK_SPEED = floatPreferencesKey("playback_speed")
         val REWIND_SEC = intPreferencesKey("rewind_sec")
         val FORWARD_SEC = intPreferencesKey("forward_sec")
@@ -153,10 +166,13 @@ class SettingsRepository(private val context: Context) {
     val settingsFlow: Flow<AppSettings> = context.dataStore.data.map { prefs ->
         val rawMode = prefs[Keys.WATCH_TARGET_MODE] ?: WatchTargetMode.LOCAL.name
         val mode = runCatching { WatchTargetMode.valueOf(rawMode) }.getOrDefault(WatchTargetMode.LOCAL)
+        val rawFormat = prefs[Keys.WATCH_EXPORT_FORMAT] ?: WatchExportFormat.MAGNET.name
+        val exportFormat = runCatching { WatchExportFormat.valueOf(rawFormat) }.getOrDefault(WatchExportFormat.MAGNET)
         AppSettings(
             downloadFolderPath = prefs[Keys.DOWNLOAD_FOLDER] ?: defaultDownloadDir().absolutePath,
             extraLibraryFolders = prefs[Keys.EXTRA_FOLDERS] ?: emptySet(),
             watchTargetMode = mode,
+            watchExportFormat = exportFormat,
             homeWatchFolderUri = prefs[Keys.WATCH_FOLDER_URI] ?: "",
             homeWatchFolderLabel = prefs[Keys.WATCH_FOLDER_LABEL] ?: "",
             smbHost = prefs[Keys.SMB_HOST] ?: "",
@@ -170,6 +186,9 @@ class SettingsRepository(private val context: Context) {
             homeSyncAutoCheck = prefs[Keys.HOME_SYNC_AUTO_CHECK] ?: true,
             showCovers = prefs[Keys.SHOW_COVERS] ?: true,
             catalogReleaseTag = prefs[Keys.CATALOG_RELEASE_TAG] ?: "",
+            lmStudioUrl = prefs[Keys.LM_STUDIO_URL] ?: "http://RyzenQuietPro:1234",
+            lmStudioModel = prefs[Keys.LM_STUDIO_MODEL] ?: "qwen/qwen3-4b-2507",
+            lmStudioAutoFormat = prefs[Keys.LM_STUDIO_AUTO_FORMAT] ?: false,
             playbackSpeed = prefs[Keys.PLAYBACK_SPEED] ?: 1.0f,
             rewindSec = prefs[Keys.REWIND_SEC] ?: 10,
             forwardSec = prefs[Keys.FORWARD_SEC] ?: 30,
@@ -223,6 +242,10 @@ class SettingsRepository(private val context: Context) {
         context.dataStore.edit { it[Keys.WATCH_TARGET_MODE] = mode.name }
     }
 
+    suspend fun setWatchExportFormat(format: WatchExportFormat) {
+        context.dataStore.edit { it[Keys.WATCH_EXPORT_FORMAT] = format.name }
+    }
+
     suspend fun setWatchFolder(uri: String, label: String) {
         context.dataStore.edit {
             it[Keys.WATCH_TARGET_MODE] = WatchTargetMode.LOCAL.name
@@ -260,6 +283,17 @@ class SettingsRepository(private val context: Context) {
 
     suspend fun setCatalogReleaseTag(tag: String) {
         context.dataStore.edit { it[Keys.CATALOG_RELEASE_TAG] = tag }
+    }
+
+    suspend fun setLmStudioConfig(url: String, model: String) {
+        context.dataStore.edit {
+            it[Keys.LM_STUDIO_URL] = url.trim().trimEnd('/')
+            it[Keys.LM_STUDIO_MODEL] = model.trim()
+        }
+    }
+
+    suspend fun setLmStudioAutoFormat(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.LM_STUDIO_AUTO_FORMAT] = enabled }
     }
 
     suspend fun setPlaybackSpeed(speed: Float) {

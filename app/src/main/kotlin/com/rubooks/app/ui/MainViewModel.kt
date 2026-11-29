@@ -12,6 +12,7 @@ import com.rubooks.app.data.model.CatalogStats
 import com.rubooks.app.data.model.HomeBookStatus
 import com.rubooks.app.data.model.HomeTrackedBook
 import com.rubooks.app.data.model.LiveSeedersResult
+import com.rubooks.app.data.model.LlmConnectionState
 import com.rubooks.app.data.model.LocalBook
 import com.rubooks.app.data.model.RemoteServerBook
 import com.rubooks.app.data.model.SmbCopyProgress
@@ -20,6 +21,7 @@ import com.rubooks.app.data.model.SortOrder
 import com.rubooks.app.data.model.TorrentDownloadItem
 import com.rubooks.app.data.settings.AppSettings
 import com.rubooks.app.data.settings.SmbWatchConfig
+import com.rubooks.app.data.settings.WatchExportFormat
 import com.rubooks.app.data.settings.WatchTargetMode
 import com.rubooks.app.player.PlayerUiState
 import kotlinx.coroutines.Job
@@ -86,6 +88,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _sendingToHomeTopicIds = MutableStateFlow<Set<String>>(emptySet())
     val sendingToHomeTopicIds: StateFlow<Set<String>> = _sendingToHomeTopicIds.asStateFlow()
+
+    private val _sendingErrorsByTopic = MutableStateFlow<Map<String, String>>(emptyMap())
+    val sendingErrorsByTopic: StateFlow<Map<String, String>> = _sendingErrorsByTopic.asStateFlow()
+
+    private val _llmConnectionState = MutableStateFlow(LlmConnectionState())
+    val llmConnectionState: StateFlow<LlmConnectionState> = _llmConnectionState.asStateFlow()
+
+    private val _formattedDescriptions = MutableStateFlow<Map<String, String>>(emptyMap())
+    val formattedDescriptions: StateFlow<Map<String, String>> = _formattedDescriptions.asStateFlow()
+
+    private val _formattingTopicIds = MutableStateFlow<Set<String>>(emptySet())
+    val formattingTopicIds: StateFlow<Set<String>> = _formattingTopicIds.asStateFlow()
+
+    private val _llmErrorsByTopic = MutableStateFlow<Map<String, String>>(emptyMap())
+    val llmErrorsByTopic: StateFlow<Map<String, String>> = _llmErrorsByTopic.asStateFlow()
 
     private val _catalogDownloadState = MutableStateFlow(CatalogDownloadState())
     val catalogDownloadState: StateFlow<CatalogDownloadState> = _catalogDownloadState.asStateFlow()
@@ -178,6 +195,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun openBookDetails(book: CatalogBook) {
         _selectedBook.value = book
         _liveSeeders.value = null
+        _sendingErrorsByTopic.value = _sendingErrorsByTopic.value - book.topicId
+        _llmErrorsByTopic.value = _llmErrorsByTopic.value - book.topicId
+        viewModelScope.launch {
+            val cached = container.userDatabase.getFormattedDescription(book.topicId)
+            if (cached != null) {
+                _formattedDescriptions.value = _formattedDescriptions.value + (book.topicId to cached)
+            } else if (settings.value.lmStudioAutoFormat && book.description.isNotBlank()) {
+                formatBookDescriptionWithLlm(book)
+            }
+        }
     }
 
     fun closeBookDetails() {
@@ -210,6 +237,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun sendToHomeWatchFolder(book: CatalogBook) {
         viewModelScope.launch {
+            _sendingErrorsByTopic.value = _sendingErrorsByTopic.value - book.topicId
             _sendingToHomeTopicIds.value = _sendingToHomeTopicIds.value + book.topicId
             try {
                 val res = container.watchFolderExporter.exportToWatchFolder(book)
@@ -217,10 +245,86 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     container.homeServerManager.reloadTrackedFromDb()
                     _messages.tryEmit("Отправлено на домашнюю раздачу: ${res.getOrNull()}")
                 } else {
-                    _messages.tryEmit("Ошибка отправки: ${res.exceptionOrNull()?.message}")
+                    val err = res.exceptionOrNull()?.message ?: "Не удалось отправить в папку обмена"
+                    _sendingErrorsByTopic.value = _sendingErrorsByTopic.value + (book.topicId to err)
+                    _messages.tryEmit("Ошибка: $err")
                 }
             } finally {
                 _sendingToHomeTopicIds.value = _sendingToHomeTopicIds.value - book.topicId
+            }
+        }
+    }
+
+    fun setWatchExportFormat(format: WatchExportFormat) {
+        viewModelScope.launch { container.settingsRepository.setWatchExportFormat(format) }
+    }
+
+    fun saveLmStudioConfig(url: String, model: String) {
+        viewModelScope.launch {
+            container.settingsRepository.setLmStudioConfig(url, model)
+            _messages.tryEmit("Настройки LM Studio сохранены")
+        }
+    }
+
+    fun setLmStudioAutoFormat(enabled: Boolean) {
+        viewModelScope.launch { container.settingsRepository.setLmStudioAutoFormat(enabled) }
+    }
+
+    fun testLmStudioModels(url: String, currentModel: String) {
+        viewModelScope.launch {
+            _llmConnectionState.value = LlmConnectionState(
+                isChecking = true,
+                statusMessage = "Подключаюсь к $url...",
+            )
+            val res = container.llmFormatter.fetchModels(url)
+            if (res.isSuccess) {
+                val models = res.getOrThrow()
+                val chosenModel = if (currentModel in models) {
+                    currentModel
+                } else {
+                    models.firstOrNull { it.contains("qwen", ignoreCase = true) && it.contains("4b", ignoreCase = true) }
+                        ?: models.firstOrNull()
+                        ?: currentModel
+                }
+                container.settingsRepository.setLmStudioConfig(url, chosenModel)
+                _llmConnectionState.value = LlmConnectionState(
+                    isChecking = false,
+                    models = models,
+                    statusMessage = "Доступно моделей: ${models.size}. Выбрана: $chosenModel",
+                )
+            } else {
+                _llmConnectionState.value = LlmConnectionState(
+                    isChecking = false,
+                    errorMessage = res.exceptionOrNull()?.message ?: "Не удалось подключиться к LM Studio",
+                )
+            }
+        }
+    }
+
+    fun formatBookDescriptionWithLlm(book: CatalogBook) {
+        if (_formattingTopicIds.value.contains(book.topicId)) return
+        val sourceText = book.description
+        if (sourceText.isBlank()) return
+        viewModelScope.launch {
+            val snap = container.settingsRepository.getSnapshot()
+            _llmErrorsByTopic.value = _llmErrorsByTopic.value - book.topicId
+            _formattingTopicIds.value = _formattingTopicIds.value + book.topicId
+            try {
+                val res = container.llmFormatter.formatWithLlm(
+                    baseUrl = snap.lmStudioUrl,
+                    modelId = snap.lmStudioModel,
+                    rawDescription = sourceText,
+                )
+                if (res.isSuccess) {
+                    val formatted = res.getOrThrow()
+                    container.userDatabase.saveFormattedDescription(book.topicId, formatted, snap.lmStudioModel)
+                    _formattedDescriptions.value = _formattedDescriptions.value + (book.topicId to formatted)
+                } else {
+                    _llmErrorsByTopic.value = _llmErrorsByTopic.value +
+                        (book.topicId to (res.exceptionOrNull()?.message ?: "Ошибка LM Studio"))
+                }
+            } finally {
+                _formattingTopicIds.value = _formattingTopicIds.value - book.topicId
             }
         }
     }

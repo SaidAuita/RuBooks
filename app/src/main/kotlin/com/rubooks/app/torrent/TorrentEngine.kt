@@ -193,6 +193,26 @@ class TorrentEngine(
         return Result.success(hash)
     }
 
+    suspend fun fetchTorrentFileBytes(magnet: String, timeoutSec: Int = 25): Result<ByteArray> {
+        ensureStarted()
+        withContext(torrentDispatcher) { startSessionInternal() }
+        val mgr = session ?: return Result.failure(IllegalStateException("Торрент-сессия не запущена"))
+        return withContext(kotlinx.coroutines.Dispatchers.IO) {
+            runCatching {
+                val tmpDir = File(context.cacheDir, "magnet_meta_${System.currentTimeMillis()}").apply { mkdirs() }
+                try {
+                    val bytes = mgr.fetchMagnet(magnet, timeoutSec, tmpDir)
+                    if (bytes == null || bytes.isEmpty()) {
+                        error("Не удалось получить .torrent метаданные (нет пиров или таймаут)")
+                    }
+                    bytes
+                } finally {
+                    runCatching { tmpDir.deleteRecursively() }
+                }
+            }
+        }
+    }
+
     fun pause(hash: String) {
         val key = hash.lowercase()
         pausedHashes.add(key)

@@ -230,3 +230,10 @@ data class SmbCopyProgress(
     val progress: Float
         get() = if (totalBytes > 0L) (copiedBytes.toFloat() / totalBytes).coerceIn(0f, 1f) else 0f
 }
+
+data class LlmConnectionState(
+    val isChecking: Boolean = false,
+    val models: List<String> = emptyList(),
+    val statusMessage: String? = null,
+    val errorMessage: String? = null,
+)

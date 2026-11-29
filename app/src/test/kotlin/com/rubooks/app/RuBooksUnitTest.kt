@@ -100,4 +100,17 @@ class RuBooksUnitTest {
         val matched = BookFolderMatcher.findMatch(tracked, remotes)
         assertEquals("Ревизор возвращение в СССР 66 [Сергей Уделов, 2026, MP3]", matched?.name)
     }
+
+    @Test
+    fun `formatDescription removes tracker boilerplate and splits content`() {
+        val raw = "О пользе алкоголизма Год выпуска : 2026 Автор : Булгаков Исполнитель : Горевой " +
+            "Издательство : Литрес Время звучания : 02:09:03 Описание : Яркое созвездие сатиры. " +
+            "Содержание Бутон Караул Набор в группу «Хранители» - Помогите сохранить редкие раздачи"
+        val clean = CatalogRepository.formatDescription(raw)
+        assertTrue(clean.contains("Яркое созвездие сатиры."))
+        assertTrue(clean.contains("Содержание:\n"))
+        assertTrue(clean.contains("Издательство: Литрес"))
+        assertFalse(clean.contains("Время звучания"))
+        assertFalse(clean.contains("Хранители"))
+    }
 }
