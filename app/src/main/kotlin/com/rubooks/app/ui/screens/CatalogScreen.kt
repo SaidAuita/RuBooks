@@ -21,7 +21,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Clear
@@ -408,17 +407,14 @@ fun BookDetailSheet(
     book: CatalogBook,
     liveSeeders: LiveSeedersResult?,
     homeTracked: HomeTrackedBook?,
+    watchHostLabel: String,
     isSendingToHome: Boolean,
     sendingError: String?,
-    formattedDescription: String?,
-    isFormattingDescription: Boolean,
-    llmError: String?,
     onDismiss: () -> Unit,
     onCheckSeeders: (CatalogBook) -> Unit,
     onStartDownload: (CatalogBook) -> Unit,
     onSendToHomeSeedbox: (CatalogBook) -> Unit,
     onFetchFromHomeServer: (CatalogBook) -> Unit,
-    onFormatWithLlm: (CatalogBook) -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     ModalBottomSheet(
@@ -593,15 +589,15 @@ fun BookDetailSheet(
                             ) {
                                 Icon(Icons.Rounded.CloudDownload, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.width(6.dp))
-                                Text("Забрать с сервера")
+                                Text("Забрать с $watchHostLabel")
                             }
                         }
                         homeTracked != null -> {
                             val label = when (homeTracked.status) {
-                                HomeBookStatus.SENT -> "Отправлено на домашнюю"
+                                HomeBookStatus.SENT -> "Отправлено на $watchHostLabel"
                                 HomeBookStatus.COPYING -> "Копируется на телефон..."
                                 HomeBookStatus.COPIED_TO_PHONE -> "На телефоне"
-                                HomeBookStatus.READY_ON_SERVER -> "Забрать с сервера"
+                                HomeBookStatus.READY_ON_SERVER -> "Забрать с $watchHostLabel"
                             }
                             OutlinedButton(
                                 onClick = { onSendToHomeSeedbox(book) },
@@ -632,7 +628,7 @@ fun BookDetailSheet(
                             ) {
                                 Icon(Icons.Rounded.CloudUpload, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.width(6.dp))
-                                Text("На домашнюю")
+                                Text("На $watchHostLabel")
                             }
                         }
                     }
@@ -663,43 +659,13 @@ fun BookDetailSheet(
 
             if (book.description.isNotBlank()) {
                 HorizontalDivider()
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Text(
-                        text = "Описание",
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                    if (isFormattingDescription) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
-                            Text("LM Studio...", style = MaterialTheme.typography.labelSmall)
-                        }
-                    } else {
-                        TextButton(onClick = { onFormatWithLlm(book) }) {
-                            Icon(Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text(if (formattedDescription != null) "Обновить LLM" else "Оформить LLM")
-                        }
-                    }
-                }
-                if (!llmError.isNullOrBlank()) {
-                    Text(
-                        text = llmError,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.error,
-                    )
-                }
                 Text(
-                    text = formattedDescription ?: book.description,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    text = "Описание",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                com.rubooks.app.ui.components.FormattedDescriptionText(
+                    rawText = book.description,
                 )
             }
         }

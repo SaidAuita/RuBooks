@@ -572,6 +572,14 @@ class CatalogRepository(private val context: Context) {
             var text = raw.replace("\r\n", "\n").trim()
             if (text.isEmpty()) return ""
 
+            // Clean LM artifact "Метка: ..." if present from earlier cache batches
+            text = RichDescriptionParser.normalizeForDisplay(text)
+
+            // If description is already pre-formatted (contains Markdown or structured bullets), preserve layout.
+            if (text.contains("**") || text.contains("\n• ")) {
+                return text
+            }
+
             // Remove trailing RuTracker boilerplate
             val footerMarkers = listOf(
                 "Набор в группу «Хранители»",
@@ -602,7 +610,7 @@ class CatalogRepository(private val context: Context) {
                     ).find(beforeDesc)
                     val valText = m?.groupValues?.get(1)?.trim()
                     if (!valText.isNullOrBlank()) {
-                        extraLines += "$label: $valText"
+                        extraLines += "**$label:** $valText"
                     }
                 }
                 text = buildString {
@@ -616,7 +624,7 @@ class CatalogRepository(private val context: Context) {
 
             // Break major sections onto their own paragraphs cleanly
             text = Regex("\\s+(Содержание|Треклист|Список произведений|Доп\\.? информация|Примечание)\\s*:?\\s+", RegexOption.IGNORE_CASE)
-                .replace(text) { m -> "\n\n${m.groupValues[1]}:\n" }
+                .replace(text) { m -> "\n\n**${m.groupValues[1]}:**\n" }
 
             return text.replace(Regex("\\n{3,}"), "\n\n").trim()
         }

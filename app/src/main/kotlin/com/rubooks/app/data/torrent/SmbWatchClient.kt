@@ -1,5 +1,6 @@
 package com.rubooks.app.data.torrent
 
+import android.net.Uri
 import android.util.Log
 import com.hierynomus.msdtyp.AccessMask
 import com.hierynomus.mserref.NtStatus
@@ -12,13 +13,17 @@ import com.hierynomus.security.bc.BCSecurityProvider
 import com.hierynomus.smbj.SMBClient
 import com.hierynomus.smbj.SmbConfig
 import com.hierynomus.smbj.auth.AuthenticationContext
+import com.hierynomus.smbj.connection.Connection
+import com.hierynomus.smbj.session.Session
 import com.hierynomus.smbj.share.DiskShare
+import com.hierynomus.smbj.share.File as SmbFile
 import com.rubooks.app.data.library.AudioFileFormats
 import com.rubooks.app.data.model.RemoteServerAudioFile
 import com.rubooks.app.data.model.RemoteServerBook
 import com.rubooks.app.data.settings.SmbWatchConfig
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.io.Closeable
 import java.io.File
 import java.io.FileOutputStream
 import java.net.ConnectException
@@ -33,6 +38,53 @@ import java.util.EnumSet
 import java.util.concurrent.TimeUnit
 
 private const val TAG = "RuBooksSmb"
+
+object SmbStreamUri {
+    const val SCHEME = "rubooks-smb"
+
+    fun buildString(relativePath: String, fileName: String, sizeBytes: Long): String {
+        val p = java.net.URLEncoder.encode(relativePath, "UTF-8")
+        val n = java.net.URLEncoder.encode(fileName, "UTF-8")
+        return "$SCHEME://stream?path=$p&name=$n&size=$sizeBytes"
+    }
+
+    fun build(relativePath: String, fileName: String, sizeBytes: Long): Uri =
+        Uri.parse(buildString(relativePath, fileName, sizeBytes))
+
+    fun isSmbUri(pathOrUri: String): Boolean = pathOrUri.startsWith("$SCHEME://")
+
+    fun parseRelativePath(uri: Uri): String? = parseRelativePath(uri.toString())
+
+    fun parseRelativePath(uriString: String): String? {
+        val qIdx = uriString.indexOf('?')
+        if (qIdx < 0) return null
+        val query = uriString.substring(qIdx + 1)
+        for (part in query.split('&')) {
+            val eq = part.indexOf('=')
+            if (eq > 0 && part.substring(0, eq) == "path") {
+                return java.net.URLDecoder.decode(part.substring(eq + 1), "UTF-8")
+            }
+        }
+        return null
+    }
+}
+
+class SmbOpenedFile(
+    private val client: SMBClient,
+    private val connection: Connection,
+    private val session: Session,
+    private val disk: DiskShare,
+    val file: SmbFile,
+    val length: Long,
+) : Closeable {
+    override fun close() {
+        runCatching { file.close() }
+        runCatching { disk.close() }
+        runCatching { session.close() }
+        runCatching { connection.close() }
+        runCatching { client.close() }
+    }
+}
 
 /**
  * Sends `.magnet` files to a home SMB/CIFS share (e.g. `\\server\torrent_inbox`) using SMB2/SMB3
@@ -186,27 +238,69 @@ class SmbWatchClient {
                     val isDir = (entry.fileAttributes and FileAttributes.FILE_ATTRIBUTE_DIRECTORY.value) != 0L
                     val entryRel = joinSmbPath(subDir, entry.fileName)
                     if (isDir) {
-                        val collected = mutableListOf<RemoteServerAudioFile>()
-                        val hasTemp = collectRemoteAudioFiles(
-                            disk = disk,
-                            dirRelPath = entryRel,
-                            baseRelPath = entryRel,
-                            depth = 0,
-                            out = collected,
-                        )
-                        if (!hasTemp && collected.isNotEmpty()) {
-                            val sorted = collected.sortedWith { a, b ->
-                                AudioFileFormats.naturalCompare(a.relativePath, b.relativePath)
+                        val subEntries = runCatching {
+                            disk.list(entryRel).filter { it.fileName != "." && it.fileName != ".." && !it.fileName.startsWith(".") }
+                        }.getOrDefault(emptyList())
+                        val directAudio = subEntries.any {
+                            val subDirFlag = (it.fileAttributes and FileAttributes.FILE_ATTRIBUTE_DIRECTORY.value) != 0L
+                            !subDirFlag && AudioFileFormats.isAudioFile(it.fileName) && it.endOfFile > 0L
+                        }
+                        val subDirs = subEntries.filter {
+                            (it.fileAttributes and FileAttributes.FILE_ATTRIBUTE_DIRECTORY.value) != 0L &&
+                                !it.fileName.equals("@eaDir", ignoreCase = true)
+                        }
+                        val partDirRegex = Regex("^(?:cd|disc|disk|part|диск|часть|том)\\s*[-_.]?\\s*\\d+|\\d{1,3}$", RegexOption.IGNORE_CASE)
+                        val looksLikeCollectionFolder = !directAudio && subDirs.size >= 2 && subDirs.none { partDirRegex.matches(it.fileName.trim()) }
+
+                        if (looksLikeCollectionFolder) {
+                            for (child in subDirs) {
+                                val childRel = joinSmbPath(entryRel, child.fileName)
+                                val collected = mutableListOf<RemoteServerAudioFile>()
+                                val hasTemp = collectRemoteAudioFiles(
+                                    disk = disk,
+                                    dirRelPath = childRel,
+                                    baseRelPath = childRel,
+                                    depth = 0,
+                                    out = collected,
+                                )
+                                if (!hasTemp && collected.isNotEmpty()) {
+                                    val sorted = collected.sortedWith { a, b ->
+                                        AudioFileFormats.naturalCompare(a.relativePath, b.relativePath)
+                                    }
+                                    results.add(
+                                        RemoteServerBook(
+                                            name = child.fileName,
+                                            relativePath = childRel,
+                                            isDirectory = true,
+                                            totalSizeBytes = sorted.sumOf { it.sizeBytes },
+                                            files = sorted,
+                                        ),
+                                    )
+                                }
                             }
-                            results.add(
-                                RemoteServerBook(
-                                    name = entry.fileName,
-                                    relativePath = entryRel,
-                                    isDirectory = true,
-                                    totalSizeBytes = sorted.sumOf { it.sizeBytes },
-                                    files = sorted,
-                                ),
+                        } else {
+                            val collected = mutableListOf<RemoteServerAudioFile>()
+                            val hasTemp = collectRemoteAudioFiles(
+                                disk = disk,
+                                dirRelPath = entryRel,
+                                baseRelPath = entryRel,
+                                depth = 0,
+                                out = collected,
                             )
+                            if (!hasTemp && collected.isNotEmpty()) {
+                                val sorted = collected.sortedWith { a, b ->
+                                    AudioFileFormats.naturalCompare(a.relativePath, b.relativePath)
+                                }
+                                results.add(
+                                    RemoteServerBook(
+                                        name = entry.fileName,
+                                        relativePath = entryRel,
+                                        isDirectory = true,
+                                        totalSizeBytes = sorted.sumOf { it.sizeBytes },
+                                        files = sorted,
+                                    ),
+                                )
+                            }
                         }
                     } else if (AudioFileFormats.isAudioFile(entry.fileName) && entry.endOfFile > 0L) {
                         results.add(
@@ -232,6 +326,43 @@ class SmbWatchClient {
             onSuccess = { Result.success(it) },
             onFailure = { Result.failure(IllegalStateException(formatError(config, it), it)) },
         )
+    }
+
+    fun openFileReader(config: SmbWatchConfig, relativePath: String): SmbOpenedFile {
+        require(config.isValid) { "SMB не настроен" }
+        val resolvedHost = resolveHostAddress(config.host.trim())
+        val auth = buildAuth(config)
+        val shareName = config.share.trim().trim('\\', '/')
+        val client = buildClient()
+        var connection: Connection? = null
+        var session: Session? = null
+        var disk: DiskShare? = null
+        var smbFile: SmbFile? = null
+        try {
+            connection = client.connect(resolvedHost)
+            session = connection.authenticate(auth)
+            disk = session.connectShare(shareName) as? DiskShare
+                ?: error("Ресурс «$shareName» не является файловой SMB-шарой")
+            val normPath = normalizeSubPath(relativePath)
+            val f = disk.openFile(
+                normPath,
+                EnumSet.of(AccessMask.GENERIC_READ),
+                null,
+                SMB2ShareAccess.ALL,
+                SMB2CreateDisposition.FILE_OPEN,
+                null,
+            )
+            smbFile = f
+            val len = runCatching { f.getLength() }.getOrDefault(-1L)
+            return SmbOpenedFile(client, connection, session, disk, f, len)
+        } catch (t: Throwable) {
+            runCatching { smbFile?.close() }
+            runCatching { disk?.close() }
+            runCatching { session?.close() }
+            runCatching { connection?.close() }
+            runCatching { client.close() }
+            throw t
+        }
     }
 
     /**

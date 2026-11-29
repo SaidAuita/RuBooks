@@ -105,14 +105,14 @@ private fun RuBooksRoot(viewModel: MainViewModel) {
     val smbCopyJobs by viewModel.smbCopyJobs.collectAsStateWithLifecycle()
     val isCheckingHomeServer by viewModel.isCheckingHomeServer.collectAsStateWithLifecycle()
     val homeServerError by viewModel.homeServerError.collectAsStateWithLifecycle()
+    val lastHomeCheckedAtMs by viewModel.lastHomeCheckedAtMs.collectAsStateWithLifecycle()
     val sendingToHomeTopicIds by viewModel.sendingToHomeTopicIds.collectAsStateWithLifecycle()
     val sendingErrorsByTopic by viewModel.sendingErrorsByTopic.collectAsStateWithLifecycle()
-    val llmConnectionState by viewModel.llmConnectionState.collectAsStateWithLifecycle()
-    val formattedDescriptions by viewModel.formattedDescriptions.collectAsStateWithLifecycle()
-    val formattingTopicIds by viewModel.formattingTopicIds.collectAsStateWithLifecycle()
-    val llmErrorsByTopic by viewModel.llmErrorsByTopic.collectAsStateWithLifecycle()
     val catalogDownloadState by viewModel.catalogDownloadState.collectAsStateWithLifecycle()
     val homeTrackedMap = remember(homeTrackedBooks) { homeTrackedBooks.associateBy { it.topicId } }
+    val watchHostLabel = settings.watchTargetHostLabel()
+    val serverTabLabel = settings.serverTabLabel()
+    val smbCompletedUnc = settings.toCompletedSmbConfig()?.formattedUncPath().orEmpty()
 
     var selectedTab by rememberSaveable { mutableIntStateOf(0) }
     var showFullPlayer by remember { mutableStateOf(false) }
@@ -274,10 +274,13 @@ private fun RuBooksRoot(viewModel: MainViewModel) {
                 1 -> DownloadsScreen(
                     downloads = downloads,
                     completedSmbConfigured = settings.toCompletedSmbConfig() != null,
+                    watchHostLabel = watchHostLabel,
+                    smbCompletedUnc = smbCompletedUnc,
                     homeTrackedBooks = homeTrackedBooks,
                     remoteServerBooks = remoteServerBooks,
                     smbCopyJobs = smbCopyJobs,
                     isCheckingHomeServer = isCheckingHomeServer,
+                    lastHomeCheckedAtMs = lastHomeCheckedAtMs,
                     homeServerError = homeServerError,
                     onPause = viewModel::pauseTorrent,
                     onResume = viewModel::resumeTorrent,
@@ -288,6 +291,10 @@ private fun RuBooksRoot(viewModel: MainViewModel) {
                     },
                     onRefreshHomeServer = viewModel::refreshHomeServer,
                     onCopyRemoteBook = viewModel::copyRemoteBookToPhone,
+                    onPlayRemoteBook = { remote ->
+                        viewModel.playRemoteServerBook(remote)
+                        showFullPlayer = true
+                    },
                     onRemoveHomeTracked = viewModel::removeTrackedHomeBook,
                     onOpenLibraryTab = {
                         selectedTab = 2
@@ -296,12 +303,28 @@ private fun RuBooksRoot(viewModel: MainViewModel) {
                 )
                 2 -> LibraryScreen(
                     books = localBooks,
+                    serverTabLabel = serverTabLabel,
+                    completedSmbConfigured = settings.toCompletedSmbConfig() != null,
+                    smbCompletedUnc = smbCompletedUnc,
+                    homeTrackedBooks = homeTrackedBooks,
+                    remoteServerBooks = remoteServerBooks,
+                    smbCopyJobs = smbCopyJobs,
+                    isCheckingHomeServer = isCheckingHomeServer,
+                    lastHomeCheckedAtMs = lastHomeCheckedAtMs,
+                    homeServerError = homeServerError,
                     onRefresh = viewModel::refreshLibrary,
                     onAddFolder = { libraryFolderPicker.launch(null) },
                     onPlayBook = { book ->
                         viewModel.playLocalBook(book)
                         showFullPlayer = true
                     },
+                    onRefreshServer = viewModel::refreshHomeServer,
+                    onPlayRemoteBook = { remote ->
+                        viewModel.playRemoteServerBook(remote)
+                        showFullPlayer = true
+                    },
+                    onCopyRemoteBook = viewModel::copyRemoteBookToPhone,
+                    onRemoveHomeTracked = viewModel::removeTrackedHomeBook,
                 )
                 3 -> SettingsScreen(
                     stats = stats,
@@ -309,7 +332,6 @@ private fun RuBooksRoot(viewModel: MainViewModel) {
                     downloadState = catalogDownloadState,
                     smbTestStatus = smbTestStatus,
                     completedSmbTestStatus = completedSmbTestStatus,
-                    llmConnectionState = llmConnectionState,
                     hasAllFilesAccess = Environment.isExternalStorageManager(),
                     onImportDatabase = { dbPicker.launch(arrayOf("*/*")) },
                     onImportCoversDb = { coversDbPicker.launch(arrayOf("*/*")) },
@@ -333,9 +355,6 @@ private fun RuBooksRoot(viewModel: MainViewModel) {
                     onTestCompletedSmbPath = viewModel::testCompletedSmbPath,
                     onClearCompletedSmbTestStatus = viewModel::clearCompletedSmbTestStatus,
                     onToggleHomeAutoCheck = viewModel::setHomeSyncAutoCheck,
-                    onSaveLmStudioConfig = viewModel::saveLmStudioConfig,
-                    onTestLmStudioModels = viewModel::testLmStudioModels,
-                    onToggleLmStudioAutoFormat = viewModel::setLmStudioAutoFormat,
                     onRequestAllFilesAccess = {
                         val intent = Intent(
                             Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
@@ -354,11 +373,9 @@ private fun RuBooksRoot(viewModel: MainViewModel) {
             book = book,
             liveSeeders = liveSeeders,
             homeTracked = homeTrackedMap[book.topicId],
+            watchHostLabel = watchHostLabel,
             isSendingToHome = sendingToHomeTopicIds.contains(book.topicId),
             sendingError = sendingErrorsByTopic[book.topicId],
-            formattedDescription = formattedDescriptions[book.topicId],
-            isFormattingDescription = formattingTopicIds.contains(book.topicId),
-            llmError = llmErrorsByTopic[book.topicId],
             onDismiss = viewModel::closeBookDetails,
             onCheckSeeders = viewModel::checkLiveSeeders,
             onStartDownload = {
@@ -367,7 +384,6 @@ private fun RuBooksRoot(viewModel: MainViewModel) {
             },
             onSendToHomeSeedbox = viewModel::sendToHomeWatchFolder,
             onFetchFromHomeServer = viewModel::fetchReadyBookFromServer,
-            onFormatWithLlm = viewModel::formatBookDescriptionWithLlm,
         )
     }
 

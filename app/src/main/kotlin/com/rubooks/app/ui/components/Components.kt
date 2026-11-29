@@ -19,12 +19,18 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import coil3.ImageLoader
 import coil3.compose.SubcomposeAsyncImage
 import com.rubooks.app.RuBooksApp
+import com.rubooks.app.data.catalog.DescriptionSpanStyle
+import com.rubooks.app.data.catalog.RichDescriptionParser
 
 val LocalShowCovers = compositionLocalOf { true }
 
@@ -118,4 +124,54 @@ fun formatDurationMs(ms: Long): String {
     val m = (totalSec % 3600L) / 60L
     val s = totalSec % 60L
     return if (h > 0) String.format("%d:%02d:%02d", h, m, s) else String.format("%02d:%02d", m, s)
+}
+
+@Composable
+fun FormattedDescriptionText(
+    rawText: String,
+    modifier: Modifier = Modifier,
+) {
+    val tokens = RichDescriptionParser.tokenize(rawText)
+    val accentColor = MaterialTheme.colorScheme.primary
+    val boldColor = MaterialTheme.colorScheme.onSurface
+    val bodyColor = MaterialTheme.colorScheme.onSurfaceVariant
+    val baseStyle = MaterialTheme.typography.bodySmall
+
+    val annotated = buildAnnotatedString {
+        for (token in tokens) {
+            when (token.style) {
+                DescriptionSpanStyle.NORMAL -> {
+                    withStyle(SpanStyle(color = bodyColor)) {
+                        append(token.text)
+                    }
+                }
+                DescriptionSpanStyle.BOLD -> {
+                    withStyle(SpanStyle(color = boldColor, fontWeight = FontWeight.Bold)) {
+                        append(token.text)
+                    }
+                }
+                DescriptionSpanStyle.BOLD_ACCENT -> {
+                    withStyle(SpanStyle(color = accentColor, fontWeight = FontWeight.Bold)) {
+                        append(token.text)
+                    }
+                }
+                DescriptionSpanStyle.ITALIC -> {
+                    withStyle(SpanStyle(color = bodyColor.copy(alpha = 0.88f), fontStyle = FontStyle.Italic)) {
+                        append(token.text)
+                    }
+                }
+                DescriptionSpanStyle.BULLET_MARKER -> {
+                    withStyle(SpanStyle(color = accentColor, fontWeight = FontWeight.Bold)) {
+                        append(token.text)
+                    }
+                }
+            }
+        }
+    }
+
+    Text(
+        text = annotated,
+        style = baseStyle,
+        modifier = modifier,
+    )
 }

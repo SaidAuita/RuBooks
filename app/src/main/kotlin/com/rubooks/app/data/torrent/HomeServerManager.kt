@@ -33,6 +33,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.io.File
 import java.util.concurrent.TimeUnit
 
@@ -134,6 +136,7 @@ class HomeServerManager(
     val lastCheckedAtMs: StateFlow<Long> = _lastCheckedAtMs.asStateFlow()
 
     private var watcherJob: Job? = null
+    private val checkMutex = Mutex()
     private var onLibraryUpdated: (() -> Unit)? = null
 
     fun setOnLibraryUpdatedListener(listener: () -> Unit) {
@@ -165,20 +168,23 @@ class HomeServerManager(
         }
     }
 
-    suspend fun checkCompletedFolder(notifyNewReady: Boolean = false): Result<Int> {
+    suspend fun checkCompletedFolder(notifyNewReady: Boolean = false, waitIfRunning: Boolean = false): Result<Int> {
         val settings = settingsRepository.getSnapshot()
         val smbCfg = settings.toCompletedSmbConfig()
             ?: return Result.failure(IllegalStateException("Папка готовых книг SMB не настроена"))
 
-        if (_isChecking.value) return Result.success(_remoteBooks.value.size)
-        _isChecking.value = true
-        _lastError.value = null
-        return try {
-            val scanRes = smbWatchClient.scanCompletedBooks(smbCfg)
+        if (!waitIfRunning && checkMutex.isLocked) {
+            return Result.success(_remoteBooks.value.size)
+        }
+        return checkMutex.withLock {
+            _isChecking.value = true
+            _lastError.value = null
+            try {
+                val scanRes = smbWatchClient.scanCompletedBooks(smbCfg)
             if (scanRes.isFailure) {
                 val msg = scanRes.exceptionOrNull()?.message ?: "Не удалось прочитать папку готовых книг"
                 _lastError.value = msg
-                return Result.failure(IllegalStateException(msg))
+                return@withLock Result.failure(IllegalStateException(msg))
             }
 
             val scanned = scanRes.getOrThrow()
@@ -228,8 +234,9 @@ class HomeServerManager(
             }
 
             Result.success(scanned.size)
-        } finally {
-            _isChecking.value = false
+            } finally {
+                _isChecking.value = false
+            }
         }
     }
 

@@ -113,9 +113,6 @@ data class AppSettings(
     val homeSyncAutoCheck: Boolean = true,
     val showCovers: Boolean = true,
     val catalogReleaseTag: String = "",
-    val lmStudioUrl: String = "http://RyzenQuietPro:1234",
-    val lmStudioModel: String = "qwen/qwen3-4b-2507",
-    val lmStudioAutoFormat: Boolean = false,
     val playbackSpeed: Float = 1.0f,
     val rewindSec: Int = 10,
     val forwardSec: Int = 30,
@@ -133,6 +130,13 @@ data class AppSettings(
 
     fun toCompletedSmbConfig(): SmbWatchConfig? =
         SmbWatchConfig.resolveCompletedTarget(toSmbConfig(), smbCompletedPath)
+
+    fun watchTargetHostLabel(): String = when (watchTargetMode) {
+        WatchTargetMode.SMB -> smbHost.trim().ifBlank { "сервер" }
+        WatchTargetMode.LOCAL -> homeWatchFolderLabel.trim().ifBlank { "папку" }
+    }
+
+    fun serverTabLabel(): String = smbHost.trim().ifBlank { "Сервер SMB" }
 }
 
 class SettingsRepository(private val context: Context) {
@@ -154,9 +158,6 @@ class SettingsRepository(private val context: Context) {
         val HOME_SYNC_AUTO_CHECK = booleanPreferencesKey("home_sync_auto_check")
         val SHOW_COVERS = booleanPreferencesKey("show_covers")
         val CATALOG_RELEASE_TAG = stringPreferencesKey("catalog_release_tag")
-        val LM_STUDIO_URL = stringPreferencesKey("lm_studio_url")
-        val LM_STUDIO_MODEL = stringPreferencesKey("lm_studio_model")
-        val LM_STUDIO_AUTO_FORMAT = booleanPreferencesKey("lm_studio_auto_format")
         val PLAYBACK_SPEED = floatPreferencesKey("playback_speed")
         val REWIND_SEC = intPreferencesKey("rewind_sec")
         val FORWARD_SEC = intPreferencesKey("forward_sec")
@@ -186,9 +187,6 @@ class SettingsRepository(private val context: Context) {
             homeSyncAutoCheck = prefs[Keys.HOME_SYNC_AUTO_CHECK] ?: true,
             showCovers = prefs[Keys.SHOW_COVERS] ?: true,
             catalogReleaseTag = prefs[Keys.CATALOG_RELEASE_TAG] ?: "",
-            lmStudioUrl = prefs[Keys.LM_STUDIO_URL] ?: "http://RyzenQuietPro:1234",
-            lmStudioModel = prefs[Keys.LM_STUDIO_MODEL] ?: "qwen/qwen3-4b-2507",
-            lmStudioAutoFormat = prefs[Keys.LM_STUDIO_AUTO_FORMAT] ?: false,
             playbackSpeed = prefs[Keys.PLAYBACK_SPEED] ?: 1.0f,
             rewindSec = prefs[Keys.REWIND_SEC] ?: 10,
             forwardSec = prefs[Keys.FORWARD_SEC] ?: 30,
@@ -283,17 +281,6 @@ class SettingsRepository(private val context: Context) {
 
     suspend fun setCatalogReleaseTag(tag: String) {
         context.dataStore.edit { it[Keys.CATALOG_RELEASE_TAG] = tag }
-    }
-
-    suspend fun setLmStudioConfig(url: String, model: String) {
-        context.dataStore.edit {
-            it[Keys.LM_STUDIO_URL] = url.trim().trimEnd('/')
-            it[Keys.LM_STUDIO_MODEL] = model.trim()
-        }
-    }
-
-    suspend fun setLmStudioAutoFormat(enabled: Boolean) {
-        context.dataStore.edit { it[Keys.LM_STUDIO_AUTO_FORMAT] = enabled }
     }
 
     suspend fun setPlaybackSpeed(speed: Float) {

@@ -1,12 +1,17 @@
 package com.rubooks.app
 
 import com.rubooks.app.data.catalog.CatalogRepository
+import com.rubooks.app.data.catalog.DescriptionSpanStyle
+import com.rubooks.app.data.catalog.RichDescriptionParser
 import com.rubooks.app.data.library.AudioFileFormats
 import com.rubooks.app.data.model.HomeTrackedBook
 import com.rubooks.app.data.model.RemoteServerAudioFile
 import com.rubooks.app.data.model.RemoteServerBook
+import com.rubooks.app.data.settings.AppSettings
 import com.rubooks.app.data.settings.SmbWatchConfig
+import com.rubooks.app.data.settings.WatchTargetMode
 import com.rubooks.app.data.torrent.BookFolderMatcher
+import com.rubooks.app.data.torrent.SmbStreamUri
 import com.rubooks.app.data.torrent.SmbWatchClient
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -108,9 +113,39 @@ class RuBooksUnitTest {
             "Содержание Бутон Караул Набор в группу «Хранители» - Помогите сохранить редкие раздачи"
         val clean = CatalogRepository.formatDescription(raw)
         assertTrue(clean.contains("Яркое созвездие сатиры."))
-        assertTrue(clean.contains("Содержание:\n"))
-        assertTrue(clean.contains("Издательство: Литрес"))
+        assertTrue(clean.contains("**Содержание:**\n"))
+        assertTrue(clean.contains("**Издательство:** Литрес"))
         assertFalse(clean.contains("Время звучания"))
         assertFalse(clean.contains("Хранители"))
+    }
+
+    @Test
+    fun `richDescriptionParser tokenizes bold accent, italic, bullets and strips legacy artifacts`() {
+        val raw = "**Метка: Издательство:** Союз\n" +
+            "**Метка: Переводчик/Перевод** — не указано\n\n" +
+            "**Содержание:**\n" +
+            "• Вступление\n" +
+            "*Примечание: 32 kbps*"
+        val tokens = RichDescriptionParser.tokenize(raw)
+        assertFalse(tokens.any { it.text.contains("Метка") || it.text.contains("не указано") })
+        assertTrue(tokens.any { it.style == DescriptionSpanStyle.BOLD_ACCENT && it.text.contains("Издательство:") })
+        assertTrue(tokens.any { it.style == DescriptionSpanStyle.BOLD_ACCENT && it.text == "Содержание:" })
+        assertTrue(tokens.any { it.style == DescriptionSpanStyle.BULLET_MARKER && it.text == "• " })
+        assertTrue(tokens.any { it.style == DescriptionSpanStyle.ITALIC && it.text == "Примечание: 32 kbps" })
+    }
+
+    @Test
+    fun `watch target and server tab labels reflect configured host`() {
+        val smbSettings = AppSettings(watchTargetMode = WatchTargetMode.SMB, smbHost = "192.168.1.30")
+        assertEquals("192.168.1.30", smbSettings.watchTargetHostLabel())
+        assertEquals("192.168.1.30", smbSettings.serverTabLabel())
+
+        val blankSmb = AppSettings(watchTargetMode = WatchTargetMode.SMB, smbHost = "")
+        assertEquals("сервер", blankSmb.watchTargetHostLabel())
+        assertEquals("Сервер SMB", blankSmb.serverTabLabel())
+
+        val streamUri = SmbStreamUri.buildString("Books\\Булгаков Михаил - Бег\\01.mp3", "01.mp3", 123456L)
+        assertTrue(SmbStreamUri.isSmbUri(streamUri))
+        assertEquals("Books\\Булгаков Михаил - Бег\\01.mp3", SmbStreamUri.parseRelativePath(streamUri))
     }
 }

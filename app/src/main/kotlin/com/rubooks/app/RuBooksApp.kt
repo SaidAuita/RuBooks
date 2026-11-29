@@ -6,7 +6,6 @@ import com.rubooks.app.data.catalog.CatalogRepository
 import com.rubooks.app.data.catalog.CatalogUpdater
 import com.rubooks.app.data.catalog.CoversDbFetcher
 import com.rubooks.app.data.catalog.CoversDbKeyer
-import com.rubooks.app.data.catalog.LlmDescriptionFormatter
 import com.rubooks.app.data.library.LibraryScanner
 import com.rubooks.app.data.library.UserDatabase
 import com.rubooks.app.data.settings.SettingsRepository
@@ -28,7 +27,6 @@ class AppContainer(application: Application) {
         }
         .build()
     val userDatabase = UserDatabase(application)
-    val llmFormatter = LlmDescriptionFormatter()
     val seederChecker = SeederChecker()
     val smbWatchClient = SmbWatchClient()
     val torrentEngine = TorrentEngine(application, catalogRepository, userDatabase, settingsRepository)

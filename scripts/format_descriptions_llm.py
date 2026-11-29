@@ -21,10 +21,10 @@ SYSTEM_PROMPT = (
     "Строгие правила:\n"
     "1. Ничего не выдумывай и не добавляй от себя, сохраняй все факты, имена и названия.\n"
     "2. Удали дублирующие технические строки в начале (Год выпуска, Фамилия автора, Имя автора, Автор, Исполнитель, Цикл/серия, Номер книги, Жанр, Аудиокодек, Битрейт, Вид битрейта, Частота дискретизации, Количество каналов, Время звучания, Тип аудиокниги).\n"
-    "3. Полезные издательские данные, если есть (Издательство, Переводчик/Перевод, Режиссёр, В ролях), вынеси кратко отдельными строками в формате «Метка: значение».\n"
+    "3. Полезные издательские данные (например, Издательство, Переводчик, Режиссёр, В ролях) выводи ТОЛЬКО если они реально указаны в исходнике, по одной строке вида **Издательство:** Союз. Если какого-то поля нет в тексте — НЕ упоминай его и НЕ пиши «не указано» или слово «Метка».\n"
     "4. Удали мусор трекера в конце («Набор в группу «Хранители»...», «Помогите сохранить редкие раздачи», «Альтернативные начитки», «Помощь | Донаты | Donations»).\n"
-    "5. Не пиши слово «Описание :» перед аннотацией и не используй Markdown-звёздочки `**` или `#`. Разбей основной текст на 1–3 аккуратных абзаца.\n"
-    "6. Если в тексте есть «Содержание», «Треклист» или список рассказов/глав — вынеси его отдельным блоком «Содержание:» и каждый пункт с новой строки с маркером «• »."
+    "5. Не пиши слово «Описание :» перед аннотацией. Основной текст разбей на 1–3 аккуратных абзаца.\n"
+    "6. Если в тексте есть «Содержание», «Треклист» или список рассказов/глав — вынеси блок **Содержание:** и каждый пункт с новой строки с маркером `• `."
 )
 
 
@@ -50,19 +50,25 @@ def init_cache_db(conn: sqlite3.Connection) -> None:
     conn.commit()
 
 
-def format_one(url: str, model: str, raw_desc: str, timeout: int = 120) -> str:
-    payload = json.dumps(
-        {
-            "model": model,
-            "temperature": 0.0,
-            "max_tokens": 1536,
-            "messages": [
-                {"role": "system", "content": SYSTEM_PROMPT},
-                {"role": "user", "content": raw_desc[:6000]},
-            ],
-        },
-        ensure_ascii=False,
-    ).encode("utf-8")
+def format_one(
+    url: str,
+    model: str,
+    raw_desc: str,
+    timeout: int = 120,
+    disable_thinking: bool = True,
+) -> str:
+    body: dict[str, object] = {
+        "model": model,
+        "temperature": 0.0,
+        "max_tokens": 1536,
+        "messages": [
+            {"role": "system", "content": SYSTEM_PROMPT},
+            {"role": "user", "content": raw_desc[:6000]},
+        ],
+    }
+    if disable_thinking:
+        body["reasoning_effort"] = "none"
+    payload = json.dumps(body, ensure_ascii=False).encode("utf-8")
 
     req = urllib.request.Request(
         url,
@@ -116,6 +122,8 @@ def main() -> None:
     parser.add_argument("--model", default=DEFAULT_MODEL)
     parser.add_argument("--filter", default=None, help="Case-insensitive Cyrillic filter on author or title")
     parser.add_argument("--limit", type=int, default=0, help="Max pending items to process (0 = all)")
+    parser.add_argument("--force", action="store_true", help="Re-format even if already present in cache")
+    parser.add_argument("--keep-thinking", action="store_true", help="Do not pass reasoning_effort=none")
     args = parser.parse_args()
 
     args.cache_db.parent.mkdir(parents=True, exist_ok=True)
@@ -131,7 +139,7 @@ def main() -> None:
     pending: list[tuple[str, str, str, str]] = []
     for topic_id, title, author, raw_desc in rows:
         sha1 = hashlib.sha1(raw_desc.encode("utf-8")).hexdigest()
-        if existing.get(topic_id) != sha1:
+        if args.force or existing.get(topic_id) != sha1:
             pending.append((topic_id, title, raw_desc, sha1))
 
     if args.limit > 0:
@@ -150,7 +158,12 @@ def main() -> None:
     for idx, (topic_id, title, raw_desc, sha1) in enumerate(pending, start=1):
         t0 = time.monotonic()
         try:
-            formatted = format_one(args.url, args.model, raw_desc)
+            formatted = format_one(
+                args.url,
+                args.model,
+                raw_desc,
+                disable_thinking=not args.keep_thinking,
+            )
             dur_ms = int((time.monotonic() - t0) * 1000)
             now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
             cache.execute(

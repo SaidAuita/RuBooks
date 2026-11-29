@@ -101,9 +101,14 @@ class AudioPlayerController(
         connectController {
             val mc = controller ?: return@connectController
             val items = book.chapters.map { chapter ->
+                val itemUri = if (chapter.filePath.contains("://")) {
+                    Uri.parse(chapter.filePath)
+                } else {
+                    Uri.fromFile(File(chapter.filePath))
+                }
                 MediaItem.Builder()
                     .setMediaId(chapter.filePath)
-                    .setUri(Uri.fromFile(File(chapter.filePath)))
+                    .setUri(itemUri)
                     .setMediaMetadata(
                         MediaMetadata.Builder()
                             .setTitle(chapter.title)

@@ -12,8 +12,8 @@ import com.rubooks.app.data.model.CatalogStats
 import com.rubooks.app.data.model.HomeBookStatus
 import com.rubooks.app.data.model.HomeTrackedBook
 import com.rubooks.app.data.model.LiveSeedersResult
-import com.rubooks.app.data.model.LlmConnectionState
 import com.rubooks.app.data.model.LocalBook
+import com.rubooks.app.data.model.LocalChapter
 import com.rubooks.app.data.model.RemoteServerBook
 import com.rubooks.app.data.model.SmbCopyProgress
 import com.rubooks.app.data.model.SmbTestState
@@ -23,6 +23,7 @@ import com.rubooks.app.data.settings.AppSettings
 import com.rubooks.app.data.settings.SmbWatchConfig
 import com.rubooks.app.data.settings.WatchExportFormat
 import com.rubooks.app.data.settings.WatchTargetMode
+import com.rubooks.app.data.torrent.SmbStreamUri
 import com.rubooks.app.player.PlayerUiState
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -92,18 +93,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _sendingErrorsByTopic = MutableStateFlow<Map<String, String>>(emptyMap())
     val sendingErrorsByTopic: StateFlow<Map<String, String>> = _sendingErrorsByTopic.asStateFlow()
 
-    private val _llmConnectionState = MutableStateFlow(LlmConnectionState())
-    val llmConnectionState: StateFlow<LlmConnectionState> = _llmConnectionState.asStateFlow()
-
-    private val _formattedDescriptions = MutableStateFlow<Map<String, String>>(emptyMap())
-    val formattedDescriptions: StateFlow<Map<String, String>> = _formattedDescriptions.asStateFlow()
-
-    private val _formattingTopicIds = MutableStateFlow<Set<String>>(emptySet())
-    val formattingTopicIds: StateFlow<Set<String>> = _formattingTopicIds.asStateFlow()
-
-    private val _llmErrorsByTopic = MutableStateFlow<Map<String, String>>(emptyMap())
-    val llmErrorsByTopic: StateFlow<Map<String, String>> = _llmErrorsByTopic.asStateFlow()
-
     private val _catalogDownloadState = MutableStateFlow(CatalogDownloadState())
     val catalogDownloadState: StateFlow<CatalogDownloadState> = _catalogDownloadState.asStateFlow()
 
@@ -112,6 +101,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val smbCopyJobs: StateFlow<List<SmbCopyProgress>> = container.homeServerManager.copyJobs
     val isCheckingHomeServer: StateFlow<Boolean> = container.homeServerManager.isChecking
     val homeServerError: StateFlow<String?> = container.homeServerManager.lastError
+    val lastHomeCheckedAtMs: StateFlow<Long> = container.homeServerManager.lastCheckedAtMs
 
     private val _messages = MutableSharedFlow<String>(extraBufferCapacity = 16)
     val messages: SharedFlow<String> = _messages.asSharedFlow()
@@ -196,15 +186,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _selectedBook.value = book
         _liveSeeders.value = null
         _sendingErrorsByTopic.value = _sendingErrorsByTopic.value - book.topicId
-        _llmErrorsByTopic.value = _llmErrorsByTopic.value - book.topicId
-        viewModelScope.launch {
-            val cached = container.userDatabase.getFormattedDescription(book.topicId)
-            if (cached != null) {
-                _formattedDescriptions.value = _formattedDescriptions.value + (book.topicId to cached)
-            } else if (settings.value.lmStudioAutoFormat && book.description.isNotBlank()) {
-                formatBookDescriptionWithLlm(book)
-            }
-        }
     }
 
     fun closeBookDetails() {
@@ -243,7 +224,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val res = container.watchFolderExporter.exportToWatchFolder(book)
                 if (res.isSuccess) {
                     container.homeServerManager.reloadTrackedFromDb()
-                    _messages.tryEmit("Отправлено на домашнюю раздачу: ${res.getOrNull()}")
+                    val snap = container.settingsRepository.getSnapshot()
+                    val destLabel = snap.smbHost.trim().ifBlank { "сервер" }
+                    _messages.tryEmit("Отправлено на $destLabel: ${res.getOrNull()}")
                 } else {
                     val err = res.exceptionOrNull()?.message ?: "Не удалось отправить в папку обмена"
                     _sendingErrorsByTopic.value = _sendingErrorsByTopic.value + (book.topicId to err)
@@ -257,76 +240,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setWatchExportFormat(format: WatchExportFormat) {
         viewModelScope.launch { container.settingsRepository.setWatchExportFormat(format) }
-    }
-
-    fun saveLmStudioConfig(url: String, model: String) {
-        viewModelScope.launch {
-            container.settingsRepository.setLmStudioConfig(url, model)
-            _messages.tryEmit("Настройки LM Studio сохранены")
-        }
-    }
-
-    fun setLmStudioAutoFormat(enabled: Boolean) {
-        viewModelScope.launch { container.settingsRepository.setLmStudioAutoFormat(enabled) }
-    }
-
-    fun testLmStudioModels(url: String, currentModel: String) {
-        viewModelScope.launch {
-            _llmConnectionState.value = LlmConnectionState(
-                isChecking = true,
-                statusMessage = "Подключаюсь к $url...",
-            )
-            val res = container.llmFormatter.fetchModels(url)
-            if (res.isSuccess) {
-                val models = res.getOrThrow()
-                val chosenModel = if (currentModel in models) {
-                    currentModel
-                } else {
-                    models.firstOrNull { it.contains("qwen", ignoreCase = true) && it.contains("4b", ignoreCase = true) }
-                        ?: models.firstOrNull()
-                        ?: currentModel
-                }
-                container.settingsRepository.setLmStudioConfig(url, chosenModel)
-                _llmConnectionState.value = LlmConnectionState(
-                    isChecking = false,
-                    models = models,
-                    statusMessage = "Доступно моделей: ${models.size}. Выбрана: $chosenModel",
-                )
-            } else {
-                _llmConnectionState.value = LlmConnectionState(
-                    isChecking = false,
-                    errorMessage = res.exceptionOrNull()?.message ?: "Не удалось подключиться к LM Studio",
-                )
-            }
-        }
-    }
-
-    fun formatBookDescriptionWithLlm(book: CatalogBook) {
-        if (_formattingTopicIds.value.contains(book.topicId)) return
-        val sourceText = book.description
-        if (sourceText.isBlank()) return
-        viewModelScope.launch {
-            val snap = container.settingsRepository.getSnapshot()
-            _llmErrorsByTopic.value = _llmErrorsByTopic.value - book.topicId
-            _formattingTopicIds.value = _formattingTopicIds.value + book.topicId
-            try {
-                val res = container.llmFormatter.formatWithLlm(
-                    baseUrl = snap.lmStudioUrl,
-                    modelId = snap.lmStudioModel,
-                    rawDescription = sourceText,
-                )
-                if (res.isSuccess) {
-                    val formatted = res.getOrThrow()
-                    container.userDatabase.saveFormattedDescription(book.topicId, formatted, snap.lmStudioModel)
-                    _formattedDescriptions.value = _formattedDescriptions.value + (book.topicId to formatted)
-                } else {
-                    _llmErrorsByTopic.value = _llmErrorsByTopic.value +
-                        (book.topicId to (res.exceptionOrNull()?.message ?: "Ошибка LM Studio"))
-                }
-            } finally {
-                _formattingTopicIds.value = _formattingTopicIds.value - book.topicId
-            }
-        }
     }
 
     fun fetchReadyBookFromServer(book: CatalogBook) {
@@ -363,12 +276,42 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun refreshHomeServer() {
         viewModelScope.launch {
-            val res = container.homeServerManager.checkCompletedFolder(notifyNewReady = false)
+            val res = container.homeServerManager.checkCompletedFolder(notifyNewReady = false, waitIfRunning = true)
             if (res.isSuccess) {
-                _messages.tryEmit("Проверено книг на сервере: ${res.getOrDefault(0)}")
+                _messages.tryEmit("На сервере найдено книг: ${res.getOrDefault(0)}")
             } else {
                 _messages.tryEmit(res.exceptionOrNull()?.message ?: "Ошибка проверки сервера")
             }
+        }
+    }
+
+    fun playRemoteServerBook(remote: RemoteServerBook) {
+        if (remote.files.isEmpty()) {
+            _messages.tryEmit("В этой папке нет аудиофайлов")
+            return
+        }
+        viewModelScope.launch {
+            val bookId = "smb:${remote.relativePath}"
+            val saved = container.userDatabase.getAllProgress()[bookId]
+            val chapters = remote.files.mapIndexed { idx, file ->
+                LocalChapter(
+                    index = idx,
+                    title = file.name.substringBeforeLast('.'),
+                    filePath = SmbStreamUri.buildString(file.relativePath, file.name, file.sizeBytes),
+                    sizeBytes = file.sizeBytes,
+                )
+            }
+            val book = LocalBook(
+                id = bookId,
+                title = remote.matchedTitle ?: remote.name,
+                author = remote.matchedAuthor.orEmpty(),
+                folderPath = remote.relativePath,
+                coverModel = remote.coverModel,
+                chapters = chapters,
+                lastChapterIndex = (saved?.lastChapterIndex ?: 0).coerceIn(0, (chapters.size - 1).coerceAtLeast(0)),
+                lastPositionMs = saved?.lastPositionMs ?: 0L,
+            )
+            container.playerController.playLocalBook(book, book.lastChapterIndex, book.lastPositionMs)
         }
     }
 

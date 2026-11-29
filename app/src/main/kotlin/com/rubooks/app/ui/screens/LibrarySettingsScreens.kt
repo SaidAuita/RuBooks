@@ -21,6 +21,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.CloudDownload
 import androidx.compose.material.icons.rounded.CreateNewFolder
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.FolderOpen
@@ -44,26 +46,34 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.rubooks.app.BuildConfig
 import com.rubooks.app.data.model.CatalogDownloadState
 import com.rubooks.app.data.model.CatalogStats
-import com.rubooks.app.data.model.LlmConnectionState
+import com.rubooks.app.data.model.HomeBookStatus
+import com.rubooks.app.data.model.HomeTrackedBook
 import com.rubooks.app.data.model.LocalBook
+import com.rubooks.app.data.model.RemoteServerBook
+import com.rubooks.app.data.model.SmbCopyProgress
 import com.rubooks.app.data.model.SmbTestState
 import com.rubooks.app.data.settings.AppSettings
 import com.rubooks.app.data.settings.SmbWatchConfig
@@ -76,53 +86,172 @@ import com.rubooks.app.ui.components.formatDurationMs
 @Composable
 fun LibraryScreen(
     books: List<LocalBook>,
+    serverTabLabel: String,
+    completedSmbConfigured: Boolean,
+    smbCompletedUnc: String,
+    homeTrackedBooks: List<HomeTrackedBook>,
+    remoteServerBooks: List<RemoteServerBook>,
+    smbCopyJobs: List<SmbCopyProgress>,
+    isCheckingHomeServer: Boolean,
+    lastHomeCheckedAtMs: Long,
+    homeServerError: String?,
     onRefresh: () -> Unit,
     onAddFolder: () -> Unit,
     onPlayBook: (LocalBook) -> Unit,
+    onRefreshServer: () -> Unit,
+    onPlayRemoteBook: (RemoteServerBook) -> Unit,
+    onCopyRemoteBook: (RemoteServerBook) -> Unit,
+    onRemoveHomeTracked: (String) -> Unit,
 ) {
+    var selectedSubTab by rememberSaveable { mutableIntStateOf(0) }
+    val copyByPath = remember(smbCopyJobs) { smbCopyJobs.associateBy { it.key } }
+
     Column(modifier = Modifier.fillMaxSize()) {
-        Row(
+        // Compact 2-pill source switcher: Телефон | <serverHost>
+        Surface(
+            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
+            shape = RoundedCornerShape(12.dp),
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 16.dp, vertical = 8.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text(
-                text = "Книги на устройстве (${books.size})",
-                style = MaterialTheme.typography.titleSmall,
-                fontWeight = FontWeight.SemiBold,
-            )
-            Row {
-                IconButton(onClick = onAddFolder) {
-                    Icon(Icons.Rounded.CreateNewFolder, contentDescription = "Добавить папку")
-                }
-                IconButton(onClick = onRefresh) {
-                    Icon(Icons.Rounded.Refresh, contentDescription = "Обновить")
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(4.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                listOf(
+                    0 to "Телефон (${books.size})",
+                    1 to "$serverTabLabel (${remoteServerBooks.size})",
+                ).forEach { (tabIdx, title) ->
+                    val selected = selectedSubTab == tabIdx
+                    Surface(
+                        color = if (selected) MaterialTheme.colorScheme.surface else Color.Transparent,
+                        shape = RoundedCornerShape(9.dp),
+                        shadowElevation = if (selected) 1.dp else 0.dp,
+                        modifier = Modifier
+                            .weight(1f)
+                            .clickable { selectedSubTab = tabIdx },
+                    ) {
+                        Text(
+                            text = title,
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                            color = if (selected) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = TextAlign.Center,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 9.dp),
+                        )
+                    }
                 }
             }
         }
 
-        if (books.isEmpty()) {
-            Box(
-                modifier = Modifier.fillMaxSize().padding(24.dp),
-                contentAlignment = Alignment.Center,
+        if (selectedSubTab == 0) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 2.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text(
-                        text = "Локальных аудиокниг пока нет",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                    Text(
-                        text = "Скачайте книгу из Каталога или добавьте папку с аудиокнигами.",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    OutlinedButton(onClick = onAddFolder) {
-                        Icon(Icons.Rounded.CreateNewFolder, contentDescription = null)
-                        Spacer(Modifier.width(8.dp))
-                        Text("Добавить папку с книгами")
+                Text(
+                    text = "Книги на устройстве (${books.size})",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Row {
+                    IconButton(onClick = onAddFolder) {
+                        Icon(Icons.Rounded.CreateNewFolder, contentDescription = "Добавить папку")
+                    }
+                    IconButton(onClick = onRefresh) {
+                        Icon(Icons.Rounded.Refresh, contentDescription = "Обновить")
+                    }
+                }
+            }
+
+            if (books.isEmpty()) {
+                Box(
+                    modifier = Modifier.fillMaxSize().padding(24.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text(
+                            text = "Локальных аудиокниг пока нет",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Text(
+                            text = "Скачайте книгу из Каталога, с сервера $serverTabLabel или добавьте папку с аудиокнигами.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        OutlinedButton(onClick = onAddFolder) {
+                            Icon(Icons.Rounded.CreateNewFolder, contentDescription = null)
+                            Spacer(Modifier.width(8.dp))
+                            Text("Добавить папку с книгами")
+                        }
+                    }
+                }
+            } else {
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    items(books, key = { it.id }) { book ->
+                        Card(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { onPlayBook(book) },
+                            shape = RoundedCornerShape(14.dp),
+                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                            elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                BookCoverImage(
+                                    model = book.coverModel,
+                                    contentDescription = book.title,
+                                    modifier = Modifier.size(width = 60.dp, height = 84.dp),
+                                )
+                                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Text(
+                                        text = book.title,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    if (book.author.isNotBlank()) {
+                                        Text(
+                                            text = book.author,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.primary,
+                                            maxLines = 1,
+                                        )
+                                    }
+                                    val posText = if (book.lastPositionMs > 0L) {
+                                        "Глава ${book.lastChapterIndex + 1}/${book.totalChapters} • ${formatDurationMs(book.lastPositionMs)}"
+                                    } else {
+                                        "Глав: ${book.totalChapters}"
+                                    }
+                                    Text(
+                                        text = posText,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                IconButton(onClick = { onPlayBook(book) }) {
+                                    Icon(Icons.Rounded.PlayArrow, contentDescription = "Слушать")
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -132,55 +261,222 @@ fun LibraryScreen(
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                items(books, key = { it.id }) { book ->
+                item {
                     Card(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable { onPlayBook(book) },
                         shape = RoundedCornerShape(14.dp),
-                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)),
+                        modifier = Modifier.fillMaxWidth(),
                     ) {
-                        Row(
-                            modifier = Modifier.padding(12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        ) {
-                            BookCoverImage(
-                                model = book.coverModel,
-                                contentDescription = book.title,
-                                modifier = Modifier.size(width = 60.dp, height = 84.dp),
-                            )
-                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Icon(Icons.Rounded.Lan, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                                 Text(
-                                    text = book.title,
+                                    text = serverTabLabel,
                                     style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.SemiBold,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis,
+                                    fontWeight = FontWeight.Bold,
                                 )
-                                if (book.author.isNotBlank()) {
-                                    Text(
-                                        text = book.author,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.primary,
-                                        maxLines = 1,
-                                    )
-                                }
-                                val posText = if (book.lastPositionMs > 0L) {
-                                    "Глава ${book.lastChapterIndex + 1}/${book.totalChapters} • ${formatDurationMs(book.lastPositionMs)}"
-                                } else {
-                                    "Глав: ${book.totalChapters}"
-                                }
+                            }
+                            if (!completedSmbConfigured) {
                                 Text(
-                                    text = posText,
-                                    style = MaterialTheme.typography.labelSmall,
+                                    text = "Укажите «Папку готовых книг (SMB)» в Настройках, чтобы видеть скачанные книги на $serverTabLabel, слушать их по Wi-Fi или забирать на телефон.",
+                                    style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
+                            } else {
+                                if (smbCompletedUnc.isNotBlank()) {
+                                    Text(
+                                        text = smbCompletedUnc,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                val statusLine = when {
+                                    isCheckingHomeServer -> "Проверяю папку готовых книг..."
+                                    homeServerError != null -> homeServerError
+                                    lastHomeCheckedAtMs > 0L -> {
+                                        val fmt = java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.getDefault())
+                                        "Проверено в ${fmt.format(java.util.Date(lastHomeCheckedAtMs))} • готовых книг: ${remoteServerBooks.size}"
+                                    }
+                                    else -> "Нажмите «Обновить список», чтобы загрузить книги с $serverTabLabel"
+                                }
+                                Text(
+                                    text = statusLine,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = if (homeServerError != null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                OutlinedButton(
+                                    onClick = onRefreshServer,
+                                    enabled = !isCheckingHomeServer,
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    if (isCheckingHomeServer) {
+                                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                                        Spacer(Modifier.width(8.dp))
+                                        Text("Обновление...")
+                                    } else {
+                                        Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("Обновить список с $serverTabLabel")
+                                    }
+                                }
                             }
-                            IconButton(onClick = { onPlayBook(book) }) {
-                                Icon(Icons.Rounded.PlayArrow, contentDescription = "Слушать")
+                        }
+                    }
+                }
+
+                val pendingTracked = homeTrackedBooks.filter { t ->
+                    remoteServerBooks.none { it.matchedTopicId == t.topicId }
+                }
+                if (pendingTracked.isNotEmpty()) {
+                    item {
+                        Text(
+                            text = "Отправлено на закачку (${pendingTracked.size})",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                    items(pendingTracked, key = { "srv_tracked_${it.topicId}" }) { tracked ->
+                        Card(
+                            shape = RoundedCornerShape(14.dp),
+                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                BookCoverImage(
+                                    model = tracked.coverModel,
+                                    contentDescription = tracked.title,
+                                    modifier = Modifier.size(width = 48.dp, height = 68.dp),
+                                )
+                                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                    Text(
+                                        text = tracked.title,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Text(
+                                        text = "Скачивается на $serverTabLabel...",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                IconButton(onClick = { onRemoveHomeTracked(tracked.topicId) }) {
+                                    Icon(Icons.Rounded.Delete, contentDescription = "Убрать")
+                                }
                             }
+                        }
+                    }
+                }
+
+                if (remoteServerBooks.isNotEmpty()) {
+                    item {
+                        Text(
+                            text = "Доступно на $serverTabLabel (${remoteServerBooks.size})",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                    items(remoteServerBooks, key = { "srv_ready_${it.relativePath}" }) { remote ->
+                        val job = copyByPath[remote.relativePath]
+                        val isCopied = remote.trackedStatus == HomeBookStatus.COPIED_TO_PHONE || job?.isFinished == true
+                        Card(
+                            shape = RoundedCornerShape(14.dp),
+                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                            elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                ) {
+                                    BookCoverImage(
+                                        model = remote.coverModel,
+                                        contentDescription = remote.matchedTitle ?: remote.name,
+                                        modifier = Modifier.size(width = 52.dp, height = 74.dp),
+                                    )
+                                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                        Text(
+                                            text = remote.matchedTitle ?: remote.name,
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        if (!remote.matchedAuthor.isNullOrBlank()) {
+                                            Text(
+                                                text = remote.matchedAuthor,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.primary,
+                                                maxLines = 1,
+                                            )
+                                        }
+                                        Text(
+                                            text = "${formatBytes(remote.totalSizeBytes)} • глав: ${remote.files.size}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                }
+                                if (job != null && !job.isFinished && job.errorMessage == null) {
+                                    val pct = (job.progress * 100).toInt()
+                                    Text(
+                                        text = "Скачивание: $pct% • ${formatBytes(job.speedBytesPerSec)}/с",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.primary,
+                                    )
+                                    LinearProgressIndicator(progress = { job.progress }, modifier = Modifier.fillMaxWidth())
+                                }
+                                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Button(
+                                        onClick = { onPlayRemoteBook(remote) },
+                                        modifier = Modifier.fillMaxWidth(),
+                                    ) {
+                                        Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("Слушать с $serverTabLabel (Wi-Fi)")
+                                    }
+                                    if (isCopied) {
+                                        OutlinedButton(
+                                            onClick = { selectedSubTab = 0 },
+                                            modifier = Modifier.fillMaxWidth(),
+                                        ) {
+                                            Icon(Icons.Rounded.CheckCircle, contentDescription = null, modifier = Modifier.size(18.dp))
+                                            Spacer(Modifier.width(6.dp))
+                                            Text("На телефоне (перейти)")
+                                        }
+                                    } else {
+                                        OutlinedButton(
+                                            onClick = { onCopyRemoteBook(remote) },
+                                            enabled = job == null || job.errorMessage != null,
+                                            modifier = Modifier.fillMaxWidth(),
+                                        ) {
+                                            Icon(Icons.Rounded.CloudDownload, contentDescription = null, modifier = Modifier.size(18.dp))
+                                            Spacer(Modifier.width(6.dp))
+                                            Text("Скачать на телефон")
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } else if (completedSmbConfigured && !isCheckingHomeServer && homeServerError == null) {
+                    item {
+                        Card(shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()) {
+                            Text(
+                                text = "В папке готовых книг на $serverTabLabel пока нет завершённых аудиокниг.",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(16.dp),
+                            )
                         }
                     }
                 }
@@ -197,7 +493,6 @@ fun SettingsScreen(
     downloadState: CatalogDownloadState,
     smbTestStatus: SmbTestState,
     completedSmbTestStatus: SmbTestState,
-    llmConnectionState: LlmConnectionState,
     hasAllFilesAccess: Boolean,
     onImportDatabase: () -> Unit,
     onImportCoversDb: () -> Unit,
@@ -221,9 +516,6 @@ fun SettingsScreen(
     onTestCompletedSmbPath: (String) -> Unit,
     onClearCompletedSmbTestStatus: () -> Unit,
     onToggleHomeAutoCheck: (Boolean) -> Unit,
-    onSaveLmStudioConfig: (String, String) -> Unit,
-    onTestLmStudioModels: (String, String) -> Unit,
-    onToggleLmStudioAutoFormat: (Boolean) -> Unit,
     onRequestAllFilesAccess: () -> Unit,
     onToggleWifiOnly: (Boolean) -> Unit,
 ) {
@@ -428,9 +720,9 @@ fun SettingsScreen(
 
         Card(shape = RoundedCornerShape(14.dp)) {
             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Домашняя раздача (Watch Folder)", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                Text("Сервер раздачи (Watch Folder)", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
                 Text(
-                    text = "При нажатии «На домашнюю» файл .magnet отправляется в локальную папку или по SMB на домашний сервер / NAS.",
+                    text = "При нажатии «На ${settings.watchTargetHostLabel()}» файл раздачи отправляется в локальную папку или по SMB на сервер / NAS.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -589,84 +881,6 @@ fun SettingsScreen(
                         Text("Проверять папку сервера и уведомлять о готовности", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                     Switch(checked = settings.homeSyncAutoCheck, onCheckedChange = onToggleHomeAutoCheck)
-                }
-            }
-        }
-
-        Card(shape = RoundedCornerShape(14.dp)) {
-            var lmUrlInput by remember(settings.lmStudioUrl) { mutableStateOf(settings.lmStudioUrl) }
-            var lmModelInput by remember(settings.lmStudioModel) { mutableStateOf(settings.lmStudioModel) }
-            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Оформление описаний (LM Studio)", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                Text(
-                    text = "Для красивого форматирования длинных описаний включите в LM Studio «Serve on Local Network» (порт 1234).",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                OutlinedTextField(
-                    value = lmUrlInput,
-                    onValueChange = { lmUrlInput = it },
-                    label = { Text("Адрес LM Studio") },
-                    placeholder = { Text("http://192.168.0.7:1234") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                OutlinedTextField(
-                    value = lmModelInput,
-                    onValueChange = { lmModelInput = it },
-                    label = { Text("Модель") },
-                    placeholder = { Text("qwen/qwen3-4b-2507") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                if (llmConnectionState.models.isNotEmpty()) {
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        llmConnectionState.models.take(8).forEach { modelId ->
-                            FilterChip(
-                                selected = lmModelInput == modelId,
-                                onClick = {
-                                    lmModelInput = modelId
-                                    onSaveLmStudioConfig(lmUrlInput, modelId)
-                                },
-                                label = { Text(modelId, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                            )
-                        }
-                    }
-                }
-                llmConnectionState.statusMessage?.let { msg ->
-                    Text(msg, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
-                }
-                llmConnectionState.errorMessage?.let { err ->
-                    Text(err, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)
-                }
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(
-                        onClick = { onTestLmStudioModels(lmUrlInput, lmModelInput) },
-                        enabled = lmUrlInput.isNotBlank() && !llmConnectionState.isChecking,
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Text(if (llmConnectionState.isChecking) "Подключение..." else "Проверить и загрузить модели")
-                    }
-                    Button(
-                        onClick = { onSaveLmStudioConfig(lmUrlInput, lmModelInput) },
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Text("Сохранить настройки LM Studio")
-                    }
-                }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text("Авто-оформление при открытии", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
-                        Text("Автоматически форматировать описание книги через LM Studio", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                    Switch(checked = settings.lmStudioAutoFormat, onCheckedChange = onToggleLmStudioAutoFormat)
                 }
             }
         }

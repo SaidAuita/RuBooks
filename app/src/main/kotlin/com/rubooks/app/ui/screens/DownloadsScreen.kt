@@ -63,10 +63,13 @@ import com.rubooks.app.ui.components.formatBytes
 fun DownloadsScreen(
     downloads: List<TorrentDownloadItem>,
     completedSmbConfigured: Boolean,
+    watchHostLabel: String,
+    smbCompletedUnc: String,
     homeTrackedBooks: List<HomeTrackedBook>,
     remoteServerBooks: List<RemoteServerBook>,
     smbCopyJobs: List<SmbCopyProgress>,
     isCheckingHomeServer: Boolean,
+    lastHomeCheckedAtMs: Long,
     homeServerError: String?,
     onPause: (String) -> Unit,
     onResume: (String) -> Unit,
@@ -74,10 +77,11 @@ fun DownloadsScreen(
     onPlayReady: (TorrentDownloadItem) -> Unit,
     onRefreshHomeServer: () -> Unit,
     onCopyRemoteBook: (RemoteServerBook) -> Unit,
+    onPlayRemoteBook: (RemoteServerBook) -> Unit,
     onRemoveHomeTracked: (String) -> Unit,
     onOpenLibraryTab: () -> Unit,
 ) {
-    var showAllServerBooks by remember { mutableStateOf(false) }
+    var showAllServerBooks by remember(remoteServerBooks.size) { mutableStateOf(true) }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -97,7 +101,7 @@ fun DownloadsScreen(
                             fontWeight = FontWeight.SemiBold,
                         )
                         Text(
-                            text = "Найдите книгу в Каталоге и нажмите «Скачать» на телефон или «На домашнюю» для скачивания на сервере.",
+                            text = "Найдите книгу в Каталоге и нажмите «Скачать» на телефон или «На $watchHostLabel» для скачивания на сервере.",
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -142,6 +146,10 @@ fun DownloadsScreen(
             item {
                 HomeServerSectionHeader(
                     completedSmbConfigured = completedSmbConfigured,
+                    hostLabel = watchHostLabel,
+                    smbCompletedUnc = smbCompletedUnc,
+                    foundCount = remoteServerBooks.size,
+                    lastCheckedAtMs = lastHomeCheckedAtMs,
                     isChecking = isCheckingHomeServer,
                     error = homeServerError,
                     onRefresh = onRefreshHomeServer,
@@ -161,6 +169,7 @@ fun DownloadsScreen(
                         onRefreshHomeServer()
                     }
                 },
+                onStream = { remoteMatch?.let(onPlayRemoteBook) },
                 onOpenLibraryTab = onOpenLibraryTab,
                 onRemove = { onRemoveHomeTracked(tracked.topicId) },
             )
@@ -175,7 +184,7 @@ fun DownloadsScreen(
                         contentDescription = null,
                     )
                     Spacer(Modifier.width(4.dp))
-                    Text("Все готовые книги на сервере (${unlinkedRemotes.size})")
+                    Text("Готовые книги на $watchHostLabel (${unlinkedRemotes.size})")
                 }
             }
             if (showAllServerBooks) {
@@ -183,6 +192,7 @@ fun DownloadsScreen(
                     RemoteServerBookCard(
                         remote = remote,
                         onCopy = { onCopyRemoteBook(remote) },
+                        onStream = { onPlayRemoteBook(remote) },
                     )
                 }
             }
@@ -193,6 +203,10 @@ fun DownloadsScreen(
 @Composable
 private fun HomeServerSectionHeader(
     completedSmbConfigured: Boolean,
+    hostLabel: String,
+    smbCompletedUnc: String,
+    foundCount: Int,
+    lastCheckedAtMs: Long,
     isChecking: Boolean,
     error: String?,
     onRefresh: () -> Unit,
@@ -202,48 +216,61 @@ private fun HomeServerSectionHeader(
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)),
         modifier = Modifier.fillMaxWidth(),
     ) {
-        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Icon(Icons.Rounded.Lan, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                    Text(
-                        text = "Домашний сервер (SMB)",
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.Bold,
-                    )
-                }
-                if (completedSmbConfigured) {
-                    TextButton(onClick = onRefresh, enabled = !isChecking) {
-                        if (isChecking) {
-                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
-                            Spacer(Modifier.width(6.dp))
-                        } else {
-                            Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(4.dp))
-                        }
-                        Text("Проверить")
-                    }
-                }
+                Icon(Icons.Rounded.Lan, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                Text(
+                    text = "Сервер: $hostLabel",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                )
             }
             if (!completedSmbConfigured) {
                 Text(
-                    text = "Укажите «Папку готовых книг (SMB)» в Настройках, чтобы отслеживать скачанные на сервере книги и забирать их на телефон.",
+                    text = "Укажите «Папку готовых книг (SMB)» в Настройках, чтобы отслеживать скачанные на сервере книги, слушать их по Wi-Fi или забирать на телефон.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-            } else if (!error.isNullOrBlank()) {
+            } else {
+                if (smbCompletedUnc.isNotBlank()) {
+                    Text(
+                        text = smbCompletedUnc,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                val statusSummary = when {
+                    isChecking -> "Сканирую папку на $hostLabel..."
+                    error != null -> error
+                    lastCheckedAtMs > 0L -> {
+                        val fmt = java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.getDefault())
+                        "Проверено в ${fmt.format(java.util.Date(lastCheckedAtMs))} • найдено книг: $foundCount"
+                    }
+                    else -> "Нажмите «Проверить», чтобы обновить список книг на $hostLabel"
+                }
                 Text(
-                    text = error,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.error,
+                    text = statusSummary,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (error != null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+                OutlinedButton(
+                    onClick = onRefresh,
+                    enabled = !isChecking,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    if (isChecking) {
+                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                        Spacer(Modifier.width(8.dp))
+                        Text("Проверка $hostLabel...")
+                    } else {
+                        Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Проверить $hostLabel")
+                    }
+                }
             }
         }
     }
@@ -254,6 +281,7 @@ private fun HomeTrackedCard(
     tracked: HomeTrackedBook,
     remoteMatch: RemoteServerBook?,
     onCopy: () -> Unit,
+    onStream: () -> Unit,
     onOpenLibraryTab: () -> Unit,
     onRemove: () -> Unit,
 ) {
@@ -307,34 +335,60 @@ private fun HomeTrackedCard(
                 }
             }
 
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
                 when (tracked.status) {
                     HomeBookStatus.COPIED_TO_PHONE -> {
-                        OutlinedButton(onClick = onOpenLibraryTab) {
+                        OutlinedButton(
+                            onClick = onOpenLibraryTab,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
                             Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(4.dp))
                             Text("Открыть в Книгах")
                         }
                     }
                     HomeBookStatus.READY_ON_SERVER -> {
-                        Button(
+                        if (remoteMatch != null) {
+                            Button(
+                                onClick = onStream,
+                                colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Слушать с сервера")
+                            }
+                        }
+                        OutlinedButton(
                             onClick = onCopy,
-                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF1F6E65)),
+                            modifier = Modifier.fillMaxWidth(),
                         ) {
                             Icon(Icons.Rounded.CloudDownload, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(6.dp))
-                            Text("Скопировать на телефон")
+                            Text("Скачать на телефон")
                         }
                     }
                     else -> {
                         if (remoteMatch != null) {
                             Button(
+                                onClick = onStream,
+                                colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Слушать с сервера")
+                            }
+                            OutlinedButton(
                                 onClick = onCopy,
-                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF1F6E65)),
+                                modifier = Modifier.fillMaxWidth(),
                             ) {
                                 Icon(Icons.Rounded.CloudDownload, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.width(6.dp))
-                                Text("Скопировать на телефон")
+                                Text("Скачать на телефон")
                             }
                         } else {
                             Surface(
@@ -409,36 +463,46 @@ private fun SmbCopyCard(
 private fun RemoteServerBookCard(
     remote: RemoteServerBook,
     onCopy: () -> Unit,
+    onStream: () -> Unit,
 ) {
     Card(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(14.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
     ) {
-        Row(
+        Column(
             modifier = Modifier.padding(12.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(
-                    text = remote.name,
-                    style = MaterialTheme.typography.bodyMedium,
-                    fontWeight = FontWeight.Medium,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Text(
-                    text = "${formatBytes(remote.totalSizeBytes)} • файлов: ${remote.files.size}",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-            Spacer(Modifier.width(8.dp))
-            OutlinedButton(onClick = onCopy) {
-                Icon(Icons.Rounded.CloudDownload, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(4.dp))
-                Text("Скачать")
+            Text(
+                text = remote.name,
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.Medium,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = "${formatBytes(remote.totalSizeBytes)} • файлов: ${remote.files.size}",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Button(
+                    onClick = onStream,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Слушать (Wi-Fi)")
+                }
+                OutlinedButton(
+                    onClick = onCopy,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Icon(Icons.Rounded.CloudDownload, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Скачать на телефон")
+                }
             }
         }
     }
