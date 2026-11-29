@@ -11,6 +11,7 @@ from PIL import Image
 
 SRC_DB = Path(r"c:\_CODE\Android\jabook\catalog\jabook_catalog.db")
 SRC_COVERS = Path(r"c:\_CODE\Android\jabook\catalog\covers")
+LLM_CACHE_DB = Path(r"c:\_CODE\Android\RuBooks\test_data\llm_descriptions_cache.db")
 OUT_DIR = Path(r"c:\_CODE\Android\RuBooks\test_data\release_assets")
 OUT_CATALOG_DB = OUT_DIR / "rubooks_catalog.db"
 OUT_COVERS_DB = OUT_DIR / "covers.db"
@@ -140,6 +141,23 @@ def build_catalog_db(covers_count: int) -> dict[str, int | float]:
         with_magnet = conn.execute(
             "SELECT COUNT(*) FROM cached_topics WHERE magnet_url IS NOT NULL AND magnet_url != ''"
         ).fetchone()[0]
+
+        llm_applied = 0
+        if LLM_CACHE_DB.exists():
+            llm_conn = sqlite3.connect(f"file:{LLM_CACHE_DB}?mode=ro", uri=True)
+            try:
+                cached_rows = llm_conn.execute(
+                    "SELECT topic_id, formatted_description FROM llm_descriptions"
+                ).fetchall()
+            finally:
+                llm_conn.close()
+            if cached_rows:
+                conn.executemany(
+                    "UPDATE topic_details SET description = ? WHERE topic_id = ?",
+                    [(desc, tid) for tid, desc in cached_rows],
+                )
+                llm_applied = len(cached_rows)
+
         built_at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         conn.executemany(
             "INSERT OR REPLACE INTO catalog_meta(key, value) VALUES (?, ?)",
@@ -149,6 +167,7 @@ def build_catalog_db(covers_count: int) -> dict[str, int | float]:
                 ("enriched_books", str(enriched)),
                 ("with_magnet", str(with_magnet)),
                 ("covers_count", str(covers_count)),
+                ("llm_formatted_count", str(llm_applied)),
             ],
         )
         conn.commit()
@@ -164,6 +183,7 @@ def build_catalog_db(covers_count: int) -> dict[str, int | float]:
         "total": total,
         "enriched": enriched,
         "with_magnet": with_magnet,
+        "llm_formatted": llm_applied,
         "db_mb": db_mb,
     }
 
