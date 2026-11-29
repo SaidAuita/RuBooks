@@ -11,6 +11,11 @@ QUALITIES = [
     ("2_webp_q70", 70),
     ("3_webp_q55", 55),
     ("4_webp_q35", 35),
+    ("5_webp_q30", 30),
+    ("6_webp_q25", 25),
+    ("7_webp_q20", 20),
+    ("8_webp_q15", 15),
+    ("9_webp_q10", 10),
 ]
 
 
@@ -29,20 +34,19 @@ def pick_ten_covers() -> list[Path]:
 
 
 def main() -> None:
-    if OUT_ROOT.exists():
-        shutil.rmtree(OUT_ROOT)
     orig_dir = OUT_ROOT / "0_originals"
-    orig_dir.mkdir(parents=True, exist_ok=True)
+    if orig_dir.exists() and any(orig_dir.iterdir()):
+        picks = sorted(p for p in orig_dir.iterdir() if p.is_file())
+    else:
+        orig_dir.mkdir(parents=True, exist_ok=True)
+        picks = []
+        for p in pick_ten_covers():
+            dst = orig_dir / p.name
+            shutil.copy2(p, dst)
+            picks.append(dst)
 
-    picks = pick_ten_covers()
-    orig_total = 0
-    for p in picks:
-        shutil.copy2(p, orig_dir / p.name)
-        orig_total += p.stat().st_size
-
-    print(f"Selected {len(picks)} covers -> originals total: {orig_total / 1024:.1f} KB (avg {orig_total / len(picks) / 1024:.1f} KB)")
-    for p in picks:
-        print(f"  - {p.name} ({p.stat().st_size / 1024:.1f} KB)")
+    orig_total = sum(p.stat().st_size for p in picks)
+    print(f"Using exact {len(picks)} covers -> originals total: {orig_total / 1024:.1f} KB (avg {orig_total / len(picks) / 1024:.2f} KB)")
 
     print("\nResults (240 px, method=6):")
     for folder_name, q in QUALITIES:
@@ -59,7 +63,11 @@ def main() -> None:
             total_bytes += out_file.stat().st_size
         avg_kb = total_bytes / len(picks) / 1024
         proj_25k_mb = (total_bytes / len(picks)) * 25_000 / (1024 * 1024)
-        print(f"  {folder_name} (q={q}): total={total_bytes / 1024:.1f} KB | avg={avg_kb:.2f} KB | ~25k covers={proj_25k_mb:.1f} MB")
+        proj_100k_mb = (total_bytes / len(picks)) * 100_000 / (1024 * 1024)
+        print(
+            f"  {folder_name} (q={q}): total={total_bytes / 1024:.1f} KB | "
+            f"avg={avg_kb:.2f} KB | ~25k={proj_25k_mb:.1f} MB | ~100k={proj_100k_mb:.0f} MB"
+        )
 
 
 if __name__ == "__main__":

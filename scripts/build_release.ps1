@@ -1,3 +1,8 @@
+﻿param(
+    [switch]$Publish,
+    [string]$Notes = ""
+)
+
 $ErrorActionPreference = "Stop"
 
 $root = Split-Path -Parent $PSScriptRoot
@@ -26,3 +31,12 @@ $dstApk = Join-Path $releasesDir "RuBooks-v$version.apk"
 Copy-Item -Force $srcApk $dstApk
 $mb = [math]::Round((Get-Item $dstApk).Length / 1MB, 2)
 Write-Host "Saved release APK: $dstApk ($mb MB)"
+
+if ($Publish) {
+    $ghCmd = Get-Command gh -ErrorAction SilentlyContinue
+    $ghExe = if ($ghCmd) { $ghCmd.Source } elseif (Test-Path "C:\Program Files\GitHub CLI\gh.exe") { "C:\Program Files\GitHub CLI\gh.exe" } else { throw "GitHub CLI (gh) not found" }
+    $tag = "v$version"
+    $relNotes = if ($Notes) { $Notes } else { "Сборка RuBooks $tag" }
+    & $ghExe release create $tag "$dstApk#RuBooks-v$version.apk" --title "RuBooks $tag" --notes $relNotes
+    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+}
