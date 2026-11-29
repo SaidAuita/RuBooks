@@ -14,14 +14,15 @@ import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.TransferListener
 import com.rubooks.app.data.settings.SettingsRepository
 import com.rubooks.app.data.torrent.SmbOpenedFile
+import com.rubooks.app.data.torrent.SmbStreamTelemetry
 import com.rubooks.app.data.torrent.SmbStreamUri
 import com.rubooks.app.data.torrent.SmbWatchClient
 import kotlinx.coroutines.runBlocking
 import java.io.IOException
 
 /**
- * Random-access Media3 [DataSource] that streams audio files directly from a configured SMB share
- * over Wi-Fi without copying chapters to phone storage.
+ * Random-access Media3 [DataSource] with a 256 KB read-ahead buffer that streams audio files
+ * directly from the pooled SMB session and emits live throughput telemetry.
  */
 @OptIn(UnstableApi::class)
 class SmbAudioDataSource(
@@ -31,50 +32,94 @@ class SmbAudioDataSource(
 
     private var currentUri: Uri? = null
     private var openedFile: SmbOpenedFile? = null
+    private var fileName: String = ""
+    private var fileLength: Long = -1L
     private var fileOffset: Long = 0L
     private var bytesRemaining: Long = 0L
     private var isOpened: Boolean = false
+
+    // Read-ahead RAM buffer avoids tiny SMB2 packet round-trips on sequential reads.
+    private val readAheadBuffer = ByteArray(256 * 1024)
+    private var bufStartOffset: Long = 0L
+    private var bufValidBytes: Int = 0
+    private var bufCursor: Int = 0
+
+    private var sessionTransferred: Long = 0L
+    private var streamStartNs: Long = 0L
+    private var lastTelemetryMs: Long = 0L
 
     override fun open(dataSpec: DataSpec): Long {
         val uri = dataSpec.uri
         currentUri = uri
         val relativePath = SmbStreamUri.parseRelativePath(uri)
             ?: throw IOException("Не указан SMB-путь к аудиофайлу: $uri")
+        fileName = uri.getQueryParameter("name").orEmpty().ifBlank { relativePath.substringAfterLast('\\') }
+        val hintSize = uri.getQueryParameter("size")?.toLongOrNull() ?: -1L
 
+        smbWatchClient.updateStreamTelemetry(
+            SmbStreamTelemetry(
+                isConnecting = true,
+                isTransferring = false,
+                fileName = fileName,
+                bytesRead = 0L,
+                totalBytes = hintSize.coerceAtLeast(0L),
+            ),
+        )
         transferInitializing(dataSpec)
 
         val smbCfg = runBlocking { settingsRepository.getSnapshot().toCompletedSmbConfig() }
-            ?: throw IOException("Папка готовых книг SMB не настроена")
+            ?: run {
+                val msg = "Папка готовых книг SMB не настроена"
+                smbWatchClient.updateStreamTelemetry(SmbStreamTelemetry(fileName = fileName, errorMessage = msg))
+                throw IOException(msg)
+            }
 
         val handle = try {
             smbWatchClient.openFileReader(smbCfg, relativePath)
         } catch (t: Throwable) {
-            throw IOException("Ошибка SMB при открытии «$relativePath»: ${t.message}", t)
+            val msg = "Ошибка SMB при открытии «$fileName»: ${t.message}"
+            smbWatchClient.updateStreamTelemetry(SmbStreamTelemetry(fileName = fileName, errorMessage = msg))
+            throw IOException(msg, t)
         }
         openedFile = handle
 
-        val hintSize = uri.getQueryParameter("size")?.toLongOrNull() ?: -1L
-        val actualLength = if (handle.length > 0L) handle.length else hintSize
-
-        if (actualLength >= 0L && dataSpec.position > actualLength) {
+        fileLength = if (handle.length > 0L) handle.length else hintSize
+        if (fileLength >= 0L && dataSpec.position > fileLength) {
             closeQuietly()
             throw DataSourceException(PlaybackException.ERROR_CODE_IO_READ_POSITION_OUT_OF_RANGE)
         }
 
         fileOffset = dataSpec.position
+        bufStartOffset = dataSpec.position
+        bufValidBytes = 0
+        bufCursor = 0
+        sessionTransferred = 0L
+        streamStartNs = System.nanoTime()
+        lastTelemetryMs = 0L
+
         bytesRemaining = when {
             dataSpec.length != C.LENGTH_UNSET.toLong() -> {
-                if (actualLength >= 0L) {
-                    minOf(dataSpec.length, maxOf(0L, actualLength - dataSpec.position))
+                if (fileLength >= 0L) {
+                    minOf(dataSpec.length, maxOf(0L, fileLength - dataSpec.position))
                 } else {
                     dataSpec.length
                 }
             }
-            actualLength >= 0L -> maxOf(0L, actualLength - dataSpec.position)
+            fileLength >= 0L -> maxOf(0L, fileLength - dataSpec.position)
             else -> C.LENGTH_UNSET.toLong()
         }
 
         isOpened = true
+        smbWatchClient.updateStreamTelemetry(
+            SmbStreamTelemetry(
+                isConnecting = false,
+                isTransferring = true,
+                fileName = fileName,
+                bytesRead = fileOffset,
+                totalBytes = fileLength.coerceAtLeast(0L),
+                speedBytesPerSec = 0L,
+            ),
+        )
         transferStarted(dataSpec)
         return bytesRemaining
     }
@@ -84,30 +129,66 @@ class SmbAudioDataSource(
         if (bytesRemaining == 0L) return C.RESULT_END_OF_INPUT
         val handle = openedFile ?: throw IOException("SMB поток не открыт")
 
-        val toRead = if (bytesRemaining == C.LENGTH_UNSET.toLong()) {
+        if (bufCursor >= bufValidBytes) {
+            // Refill read-ahead buffer from SMB
+            val toFetch = if (bytesRemaining == C.LENGTH_UNSET.toLong()) {
+                readAheadBuffer.size
+            } else {
+                minOf(bytesRemaining, readAheadBuffer.size.toLong()).toInt()
+            }.coerceAtLeast(1)
+
+            val fetched = try {
+                handle.file.read(readAheadBuffer, fileOffset, 0, toFetch)
+            } catch (t: Throwable) {
+                val msg = "Ошибка чтения SMB: ${t.message}"
+                smbWatchClient.updateStreamTelemetry(SmbStreamTelemetry(fileName = fileName, errorMessage = msg))
+                throw IOException(msg, t)
+            }
+            if (fetched <= 0) {
+                if (bytesRemaining != C.LENGTH_UNSET.toLong()) {
+                    bytesRemaining = 0L
+                }
+                return C.RESULT_END_OF_INPUT
+            }
+            bufStartOffset = fileOffset
+            bufValidBytes = fetched
+            bufCursor = 0
+        }
+
+        val availInBuf = bufValidBytes - bufCursor
+        val maxWanted = if (bytesRemaining == C.LENGTH_UNSET.toLong()) {
             length
         } else {
             minOf(length.toLong(), bytesRemaining).toInt()
-        }.coerceAtMost(256 * 1024)
-
-        val read = try {
-            handle.file.read(buffer, fileOffset, offset, toRead)
-        } catch (t: Throwable) {
-            throw IOException("Ошибка чтения SMB: ${t.message}", t)
         }
-        if (read <= 0) {
-            if (bytesRemaining != C.LENGTH_UNSET.toLong() && bytesRemaining > 0L) {
-                bytesRemaining = 0L
-            }
-            return C.RESULT_END_OF_INPUT
-        }
-
-        fileOffset += read
+        val toCopy = minOf(availInBuf, maxWanted)
+        System.arraycopy(readAheadBuffer, bufCursor, buffer, offset, toCopy)
+        bufCursor += toCopy
+        fileOffset += toCopy
+        sessionTransferred += toCopy
         if (bytesRemaining != C.LENGTH_UNSET.toLong()) {
-            bytesRemaining -= read
+            bytesRemaining -= toCopy
         }
-        bytesTransferred(read)
-        return read
+
+        val nowMs = System.currentTimeMillis()
+        if (nowMs - lastTelemetryMs >= 200L) {
+            lastTelemetryMs = nowMs
+            val elapsedSec = ((System.nanoTime() - streamStartNs) / 1_000_000_000.0).coerceAtLeast(0.05)
+            val speed = (sessionTransferred / elapsedSec).toLong()
+            smbWatchClient.updateStreamTelemetry(
+                SmbStreamTelemetry(
+                    isConnecting = false,
+                    isTransferring = true,
+                    fileName = fileName,
+                    bytesRead = fileOffset,
+                    totalBytes = fileLength.coerceAtLeast(0L),
+                    speedBytesPerSec = speed,
+                ),
+            )
+        }
+
+        bytesTransferred(toCopy)
+        return toCopy
     }
 
     override fun getUri(): Uri? = currentUri
@@ -117,6 +198,7 @@ class SmbAudioDataSource(
         closeQuietly()
         if (isOpened) {
             isOpened = false
+            smbWatchClient.updateStreamTelemetry(SmbStreamTelemetry())
             transferEnded()
         }
     }
@@ -124,6 +206,8 @@ class SmbAudioDataSource(
     private fun closeQuietly() {
         runCatching { openedFile?.close() }
         openedFile = null
+        bufValidBytes = 0
+        bufCursor = 0
     }
 }
 

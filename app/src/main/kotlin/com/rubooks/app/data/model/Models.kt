@@ -153,6 +153,7 @@ data class LocalBook(
     val id: String,
     val title: String,
     val author: String,
+    val performer: String = "",
     val folderPath: String,
     val coverModel: Any? = null,
     val chapters: List<LocalChapter>,
@@ -208,6 +209,7 @@ data class RemoteServerBook(
     val matchedTopicId: String? = null,
     val matchedTitle: String? = null,
     val matchedAuthor: String? = null,
+    val matchedPerformer: String? = null,
     val coverModel: Any? = null,
     val trackedStatus: HomeBookStatus? = null,
 )

@@ -217,11 +217,15 @@ class HomeServerManager(
 
             _remoteBooks.value = scanned.map { remote ->
                 val linked = matchedMap[remote.relativePath]
-                val cover = linked?.topicId?.let { catalogRepository.resolveLocalCoverModel(it) } ?: linked?.coverModel
+                val catBook = linked?.topicId?.let { catalogRepository.getBookById(it) }
+                val cover = catBook?.coverModel
+                    ?: linked?.topicId?.let { catalogRepository.resolveLocalCoverModel(it) }
+                    ?: linked?.coverModel
                 remote.copy(
                     matchedTopicId = linked?.topicId,
                     matchedTitle = linked?.title,
                     matchedAuthor = linked?.author,
+                    matchedPerformer = catBook?.performer,
                     coverModel = cover,
                     trackedStatus = linked?.status,
                 )

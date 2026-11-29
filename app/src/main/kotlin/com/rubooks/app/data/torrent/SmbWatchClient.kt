@@ -22,6 +22,9 @@ import com.rubooks.app.data.model.RemoteServerAudioFile
 import com.rubooks.app.data.model.RemoteServerBook
 import com.rubooks.app.data.settings.SmbWatchConfig
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
 import java.io.Closeable
 import java.io.File
@@ -69,20 +72,22 @@ object SmbStreamUri {
     }
 }
 
+data class SmbStreamTelemetry(
+    val isConnecting: Boolean = false,
+    val isTransferring: Boolean = false,
+    val fileName: String = "",
+    val bytesRead: Long = 0L,
+    val totalBytes: Long = 0L,
+    val speedBytesPerSec: Long = 0L,
+    val errorMessage: String? = null,
+)
+
 class SmbOpenedFile(
-    private val client: SMBClient,
-    private val connection: Connection,
-    private val session: Session,
-    private val disk: DiskShare,
     val file: SmbFile,
     val length: Long,
 ) : Closeable {
     override fun close() {
         runCatching { file.close() }
-        runCatching { disk.close() }
-        runCatching { session.close() }
-        runCatching { connection.close() }
-        runCatching { client.close() }
     }
 }
 
@@ -91,6 +96,19 @@ class SmbOpenedFile(
  * via SMBJ and resolves local NetBIOS / `.local` hostnames when Android DNS does not know them.
  */
 class SmbWatchClient {
+    private val streamPoolLock = Any()
+    private var pooledKey: String? = null
+    private var pooledClient: SMBClient? = null
+    private var pooledConnection: Connection? = null
+    private var pooledSession: Session? = null
+    private var pooledDisk: DiskShare? = null
+
+    private val _streamTelemetry = MutableStateFlow(SmbStreamTelemetry())
+    val streamTelemetry: StateFlow<SmbStreamTelemetry> = _streamTelemetry.asStateFlow()
+
+    internal fun updateStreamTelemetry(telemetry: SmbStreamTelemetry) {
+        _streamTelemetry.value = telemetry
+    }
 
     private fun buildClient(): SMBClient {
         val cfg = SmbConfig.builder()
@@ -328,40 +346,73 @@ class SmbWatchClient {
         )
     }
 
-    fun openFileReader(config: SmbWatchConfig, relativePath: String): SmbOpenedFile {
-        require(config.isValid) { "SMB не настроен" }
+    private fun closePooledLocked() {
+        runCatching { pooledDisk?.close() }
+        runCatching { pooledSession?.close() }
+        runCatching { pooledConnection?.close() }
+        runCatching { pooledClient?.close() }
+        pooledDisk = null
+        pooledSession = null
+        pooledConnection = null
+        pooledClient = null
+        pooledKey = null
+    }
+
+    private fun ensurePooledDiskLocked(config: SmbWatchConfig): DiskShare {
+        val shareName = config.share.trim().trim('\\', '/')
+        val key = "${config.host.trim()}|$shareName|${config.username.trim()}|${config.anonymous}|${config.domain.trim()}"
+        val currentDisk = pooledDisk
+        val currentConn = pooledConnection
+        if (pooledKey == key && currentDisk != null && currentConn != null && currentDisk.isConnected && currentConn.isConnected) {
+            return currentDisk
+        }
+        closePooledLocked()
+
         val resolvedHost = resolveHostAddress(config.host.trim())
         val auth = buildAuth(config)
-        val shareName = config.share.trim().trim('\\', '/')
         val client = buildClient()
-        var connection: Connection? = null
-        var session: Session? = null
-        var disk: DiskShare? = null
-        var smbFile: SmbFile? = null
         try {
-            connection = client.connect(resolvedHost)
-            session = connection.authenticate(auth)
-            disk = session.connectShare(shareName) as? DiskShare
+            val connection = client.connect(resolvedHost)
+            val session = connection.authenticate(auth)
+            val disk = session.connectShare(shareName) as? DiskShare
                 ?: error("Ресурс «$shareName» не является файловой SMB-шарой")
-            val normPath = normalizeSubPath(relativePath)
-            val f = disk.openFile(
-                normPath,
-                EnumSet.of(AccessMask.GENERIC_READ),
-                null,
-                SMB2ShareAccess.ALL,
-                SMB2CreateDisposition.FILE_OPEN,
-                null,
-            )
-            smbFile = f
-            val len = runCatching { f.getLength() }.getOrDefault(-1L)
-            return SmbOpenedFile(client, connection, session, disk, f, len)
+            pooledKey = key
+            pooledClient = client
+            pooledConnection = connection
+            pooledSession = session
+            pooledDisk = disk
+            return disk
         } catch (t: Throwable) {
-            runCatching { smbFile?.close() }
-            runCatching { disk?.close() }
-            runCatching { session?.close() }
-            runCatching { connection?.close() }
             runCatching { client.close() }
+            closePooledLocked()
             throw t
+        }
+    }
+
+    fun openFileReader(config: SmbWatchConfig, relativePath: String): SmbOpenedFile {
+        require(config.isValid) { "SMB не настроен" }
+        val normPath = normalizeSubPath(relativePath)
+        return synchronized(streamPoolLock) {
+            var lastErr: Throwable? = null
+            for (attempt in 0..1) {
+                try {
+                    val disk = ensurePooledDiskLocked(config)
+                    val f = disk.openFile(
+                        normPath,
+                        EnumSet.of(AccessMask.GENERIC_READ),
+                        null,
+                        SMB2ShareAccess.ALL,
+                        SMB2CreateDisposition.FILE_OPEN,
+                        null,
+                    )
+                    val len = runCatching { f.getLength() }.getOrDefault(-1L)
+                    return@synchronized SmbOpenedFile(f, len)
+                } catch (t: Throwable) {
+                    lastErr = t
+                    closePooledLocked()
+                }
+            }
+            throw (lastErr ?: IllegalStateException("Не удалось открыть SMB-файл"))
         }
     }
 

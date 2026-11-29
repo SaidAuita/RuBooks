@@ -2,19 +2,26 @@ package com.rubooks.app.player
 
 import android.content.ComponentName
 import android.content.Context
+import android.media.AudioManager
 import android.net.Uri
 import androidx.core.content.ContextCompat
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.Tracks
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import com.rubooks.app.data.library.UserDatabase
 import com.rubooks.app.data.model.LocalBook
 import com.rubooks.app.data.model.LocalChapter
 import com.rubooks.app.data.model.TorrentDownloadItem
+import com.rubooks.app.data.torrent.SmbStreamTelemetry
+import com.rubooks.app.data.torrent.SmbStreamUri
+import com.rubooks.app.data.torrent.SmbWatchClient
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -23,34 +30,112 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.io.File
+import kotlin.math.abs
+
+data class BookProgressStats(
+    val percent: Int = 0,
+    val estimatedReadMs: Long = 0L,
+    val estimatedTotalMs: Long = 0L,
+) {
+    val estimatedRemainingMs: Long
+        get() = (estimatedTotalMs - estimatedReadMs).coerceAtLeast(0L)
+}
+
+object BookProgressHelper {
+    val SPEED_PRESETS = listOf(0.8f, 1.0f, 1.25f, 1.5f, 1.75f, 2.0f)
+
+    fun nextSpeed(current: Float): Float {
+        val idx = SPEED_PRESETS.indexOfFirst { abs(it - current) < 0.05f }
+        return if (idx >= 0) SPEED_PRESETS[(idx + 1) % SPEED_PRESETS.size] else 1.0f
+    }
+
+    fun formatCodecFromMime(mimeType: String?, bitrate: Int, fallbackFileName: String): String {
+        val extFallback = fallbackFileName.substringBefore('?').substringAfterLast('.', "").uppercase()
+        val codec = when {
+            mimeType == null -> extFallback
+            mimeType.contains("mpeg", ignoreCase = true) -> "MP3"
+            mimeType.contains("opus", ignoreCase = true) -> "OPUS"
+            mimeType.contains("vorbis", ignoreCase = true) -> "OGG"
+            mimeType.contains("mp4a", ignoreCase = true) || mimeType.contains("aac", ignoreCase = true) -> "AAC"
+            mimeType.contains("flac", ignoreCase = true) -> "FLAC"
+            else -> extFallback
+        }.ifBlank { "AUDIO" }
+        return if (bitrate > 0) "$codec ${bitrate / 1000}k" else codec
+    }
+
+    fun compute(
+        chapters: List<LocalChapter>,
+        currentIndex: Int,
+        positionMs: Long,
+        durationMs: Long,
+    ): BookProgressStats {
+        if (chapters.isEmpty()) return BookProgressStats()
+        val safeIdx = currentIndex.coerceIn(0, chapters.lastIndex)
+        val totalBytes = chapters.sumOf { it.sizeBytes.coerceAtLeast(1L) }.coerceAtLeast(1L)
+        val currentSize = chapters[safeIdx].sizeBytes.coerceAtLeast(1L)
+        val beforeBytes = chapters.take(safeIdx).sumOf { it.sizeBytes.coerceAtLeast(1L) }
+        val chapterFrac = if (durationMs > 0L) (positionMs.toDouble() / durationMs.toDouble()).coerceIn(0.0, 1.0) else 0.0
+        val currentReadBytes = beforeBytes + (currentSize * chapterFrac)
+        val pct = ((currentReadBytes / totalBytes.toDouble()) * 100.0).toInt().coerceIn(0, 100)
+
+        val estTotalMs = if (durationMs > 0L && currentSize > 0L) {
+            ((totalBytes.toDouble() / currentSize.toDouble()) * durationMs.toDouble()).toLong()
+        } else {
+            0L
+        }
+        val estReadMs = if (estTotalMs > 0L) {
+            ((currentReadBytes / totalBytes.toDouble()) * estTotalMs.toDouble()).toLong()
+        } else {
+            positionMs.coerceAtLeast(0L)
+        }
+        return BookProgressStats(percent = pct, estimatedReadMs = estReadMs, estimatedTotalMs = estTotalMs)
+    }
+}
 
 data class PlayerUiState(
     val activeBookId: String? = null,
     val title: String = "",
     val author: String = "",
+    val performer: String = "",
     val coverModel: Any? = null,
     val chapters: List<LocalChapter> = emptyList(),
     val currentChapterIndex: Int = 0,
     val positionMs: Long = 0L,
     val durationMs: Long = 0L,
     val isPlaying: Boolean = false,
+    val isBuffering: Boolean = false,
+    val bufferedPositionMs: Long = 0L,
+    val bufferedFraction: Float = 0f,
     val playbackSpeed: Float = 1.0f,
     val isIncompleteTorrent: Boolean = false,
+    val isSmbStream: Boolean = false,
+    val codecLabel: String = "",
+    val smbTelemetry: SmbStreamTelemetry = SmbStreamTelemetry(),
+    val playerError: String? = null,
+    val sleepRemainingSec: Int = 0,
+    val sleepEndOfChapter: Boolean = false,
+    val volumePercent: Int = 80,
 ) {
     val hasActiveBook: Boolean get() = activeBookId != null && chapters.isNotEmpty()
     val currentChapterTitle: String
         get() = chapters.getOrNull(currentChapterIndex)?.title ?: ""
+
+    fun bookProgress(): BookProgressStats =
+        BookProgressHelper.compute(chapters, currentChapterIndex, positionMs, durationMs)
 }
 
 class AudioPlayerController(
     private val context: Context,
     private val userDatabase: UserDatabase,
+    private val smbWatchClient: SmbWatchClient,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    private val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
     private var controller: MediaController? = null
     private var activeBook: LocalBook? = null
+    private var sleepJob: Job? = null
 
-    private val _state = MutableStateFlow(PlayerUiState())
+    private val _state = MutableStateFlow(PlayerUiState(volumePercent = readSystemVolumePercent()))
     val state: StateFlow<PlayerUiState> = _state.asStateFlow()
 
     init {
@@ -58,9 +143,32 @@ class AudioPlayerController(
         scope.launch {
             while (isActive) {
                 syncFromPlayer()
-                delay(1000L)
+                delay(500L)
             }
         }
+        scope.launch {
+            smbWatchClient.streamTelemetry.collect { telemetry ->
+                _state.value = _state.value.copy(smbTelemetry = telemetry)
+            }
+        }
+    }
+
+    private fun readSystemVolumePercent(): Int {
+        val max = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+        val cur = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC).coerceIn(0, max)
+        return ((cur.toFloat() / max.toFloat()) * 100f).toInt()
+    }
+
+    fun refreshVolume() {
+        _state.value = _state.value.copy(volumePercent = readSystemVolumePercent())
+    }
+
+    fun setVolumePercent(percent: Int) {
+        val clamped = percent.coerceIn(0, 100)
+        val max = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+        val target = ((clamped / 100f) * max).toInt().coerceIn(0, max)
+        runCatching { audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, target, 0) }
+        _state.value = _state.value.copy(volumePercent = readSystemVolumePercent())
     }
 
     private fun connectController(onReady: (() -> Unit)? = null) {
@@ -82,9 +190,29 @@ class AudioPlayerController(
                                 if (!isPlaying) persistCurrentPosition()
                             }
 
+                            override fun onPlaybackStateChanged(playbackState: Int) {
+                                syncFromPlayer()
+                            }
+
+                            override fun onTracksChanged(tracks: Tracks) {
+                                updateCodecFromTracks(tracks)
+                            }
+
                             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+                                if (_state.value.sleepEndOfChapter && reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO) {
+                                    mc.pause()
+                                    _state.value = _state.value.copy(sleepEndOfChapter = false, isPlaying = false)
+                                }
                                 syncFromPlayer()
                                 persistCurrentPosition()
+                            }
+
+                            override fun onPlayerError(error: PlaybackException) {
+                                _state.value = _state.value.copy(
+                                    isBuffering = false,
+                                    isPlaying = false,
+                                    playerError = error.localizedMessage ?: "Ошибка воспроизведения (${error.errorCodeName})",
+                                )
                             }
                         },
                     )
@@ -95,9 +223,50 @@ class AudioPlayerController(
         )
     }
 
+    private fun updateCodecFromTracks(tracks: Tracks) {
+        val book = activeBook ?: return
+        val curFile = book.chapters.getOrNull(_state.value.currentChapterIndex)?.filePath.orEmpty()
+        var mime: String? = null
+        var bitrate = -1
+        for (group in tracks.groups) {
+            if (!group.isSelected) continue
+            for (i in 0 until group.length) {
+                val fmt = group.getTrackFormat(i)
+                if (fmt.sampleMimeType?.startsWith("audio/") == true) {
+                    mime = fmt.sampleMimeType
+                    if (fmt.bitrate > 0) bitrate = fmt.bitrate
+                    break
+                }
+            }
+        }
+        val label = BookProgressHelper.formatCodecFromMime(mime, bitrate, curFile)
+        _state.value = _state.value.copy(codecLabel = label)
+    }
+
     fun playLocalBook(book: LocalBook, startChapter: Int = book.lastChapterIndex, startPositionMs: Long = book.lastPositionMs) {
         if (book.chapters.isEmpty()) return
         activeBook = book
+        val isSmb = book.chapters.firstOrNull()?.filePath?.let { SmbStreamUri.isSmbUri(it) } == true
+        val safeIdx = startChapter.coerceIn(0, book.chapters.lastIndex)
+        val initialCodec = BookProgressHelper.formatCodecFromMime(null, -1, book.chapters[safeIdx].filePath)
+        _state.value = _state.value.copy(
+            activeBookId = book.id,
+            title = book.title,
+            author = book.author,
+            performer = book.performer,
+            coverModel = book.coverModel,
+            chapters = book.chapters,
+            currentChapterIndex = safeIdx,
+            isPlaying = false,
+            isBuffering = isSmb,
+            bufferedPositionMs = 0L,
+            bufferedFraction = 0f,
+            isIncompleteTorrent = book.isIncompleteTorrent,
+            isSmbStream = isSmb,
+            codecLabel = initialCodec,
+            playerError = null,
+            volumePercent = readSystemVolumePercent(),
+        )
         connectController {
             val mc = controller ?: return@connectController
             val items = book.chapters.map { chapter ->
@@ -118,28 +287,13 @@ class AudioPlayerController(
                     )
                     .build()
             }
-            val safeIdx = startChapter.coerceIn(0, items.lastIndex)
             mc.setMediaItems(items, safeIdx, startPositionMs.coerceAtLeast(0L))
             mc.prepare()
             mc.play()
-            _state.value = _state.value.copy(
-                activeBookId = book.id,
-                title = book.title,
-                author = book.author,
-                coverModel = book.coverModel,
-                chapters = book.chapters,
-                currentChapterIndex = safeIdx,
-                isPlaying = true,
-                isIncompleteTorrent = book.isIncompleteTorrent,
-            )
         }
     }
 
-    /**
-     * Plays an actively downloading torrent as soon as at least 1 audio file has completed.
-     * Also appends newly downloaded chapters seamlessly if the same book is already playing.
-     */
-    fun playOrUpdateFromTorrent(item: TorrentDownloadItem) {
+    fun playOrUpdateFromTorrent(item: TorrentDownloadItem, performer: String = "") {
         val ready = item.readyAudioFiles
         if (ready.isEmpty()) return
 
@@ -156,7 +310,6 @@ class AudioPlayerController(
         val existing = activeBook
         val mc = controller
         if (existing != null && existing.id == bookId && mc != null && mc.mediaItemCount > 0) {
-            // Dynamically append any newly completed chapters without interrupting playback
             val existingPaths = existing.chapters.map { it.filePath }.toSet()
             val newChapters = chapters.filter { it.filePath !in existingPaths }
             if (newChapters.isNotEmpty()) {
@@ -188,6 +341,7 @@ class AudioPlayerController(
             id = bookId,
             title = item.title,
             author = item.author,
+            performer = performer,
             folderPath = item.savePath,
             coverModel = item.coverModel,
             chapters = chapters,
@@ -201,6 +355,10 @@ class AudioPlayerController(
         if (mc.isPlaying) {
             mc.pause()
         } else {
+            _state.value = _state.value.copy(playerError = null)
+            if (mc.playbackState == Player.STATE_IDLE) {
+                mc.prepare()
+            }
             mc.play()
         }
         syncFromPlayer()
@@ -220,6 +378,7 @@ class AudioPlayerController(
     fun selectChapter(index: Int) {
         val mc = controller ?: return
         if (index in 0 until mc.mediaItemCount) {
+            _state.value = _state.value.copy(playerError = null)
             mc.seekTo(index, 0L)
             mc.play()
             syncFromPlayer()
@@ -232,17 +391,62 @@ class AudioPlayerController(
         _state.value = _state.value.copy(playbackSpeed = clamped)
     }
 
+    fun cyclePlaybackSpeed(): Float {
+        val next = BookProgressHelper.nextSpeed(_state.value.playbackSpeed)
+        setPlaybackSpeed(next)
+        return next
+    }
+
+    fun setSleepTimerMinutes(minutes: Int) {
+        sleepJob?.cancel()
+        if (minutes <= 0) {
+            _state.value = _state.value.copy(sleepRemainingSec = 0, sleepEndOfChapter = false)
+            return
+        }
+        val totalSec = minutes * 60
+        _state.value = _state.value.copy(sleepRemainingSec = totalSec, sleepEndOfChapter = false)
+        sleepJob = scope.launch {
+            var left = totalSec
+            while (left > 0 && isActive) {
+                delay(1000L)
+                left--
+                _state.value = _state.value.copy(sleepRemainingSec = left)
+            }
+            if (left <= 0 && isActive) {
+                controller?.pause()
+                persistCurrentPosition()
+                _state.value = _state.value.copy(sleepRemainingSec = 0, isPlaying = false)
+            }
+        }
+    }
+
+    fun setSleepEndOfChapter(enabled: Boolean) {
+        sleepJob?.cancel()
+        _state.value = _state.value.copy(sleepRemainingSec = 0, sleepEndOfChapter = enabled)
+    }
+
+    fun clearError() {
+        _state.value = _state.value.copy(playerError = null)
+    }
+
     private fun syncFromPlayer() {
         val mc = controller ?: return
         val book = activeBook ?: return
         val idx = mc.currentMediaItemIndex.coerceIn(0, (book.chapters.size - 1).coerceAtLeast(0))
         val pos = mc.currentPosition.coerceAtLeast(0L)
         val dur = mc.duration.takeIf { it > 0L } ?: 0L
+        val bufPos = mc.bufferedPosition.coerceAtLeast(0L)
+        val bufFrac = if (dur > 0L) (bufPos.toFloat() / dur.toFloat()).coerceIn(0f, 1f) else (mc.bufferedPercentage / 100f).coerceIn(0f, 1f)
+        val buffering = mc.playbackState == Player.STATE_BUFFERING
         _state.value = _state.value.copy(
             currentChapterIndex = idx,
             positionMs = pos,
             durationMs = dur,
             isPlaying = mc.isPlaying,
+            isBuffering = buffering,
+            bufferedPositionMs = bufPos,
+            bufferedFraction = bufFrac,
+            volumePercent = readSystemVolumePercent(),
         )
         if (mc.isPlaying && (pos / 1000L) % 5L == 0L) {
             persistCurrentPosition()

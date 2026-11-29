@@ -39,7 +39,7 @@ class AppContainer(application: Application) {
         smbWatchClient,
     )
     val libraryScanner = LibraryScanner(application, catalogRepository, userDatabase)
-    val playerController = AudioPlayerController(application, userDatabase)
+    val playerController = AudioPlayerController(application, userDatabase, smbWatchClient)
 }
 
 class RuBooksApp : Application() {

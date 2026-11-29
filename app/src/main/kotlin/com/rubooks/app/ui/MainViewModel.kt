@@ -293,6 +293,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             val bookId = "smb:${remote.relativePath}"
             val saved = container.userDatabase.getAllProgress()[bookId]
+            val catPerformer = remote.matchedPerformer
+                ?: remote.matchedTopicId?.let { container.catalogRepository.getBookById(it)?.performer }
+                ?: extractPerformerHint(remote.name)
             val chapters = remote.files.mapIndexed { idx, file ->
                 LocalChapter(
                     index = idx,
@@ -305,6 +308,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 id = bookId,
                 title = remote.matchedTitle ?: remote.name,
                 author = remote.matchedAuthor.orEmpty(),
+                performer = catPerformer,
                 folderPath = remote.relativePath,
                 coverModel = remote.coverModel,
                 chapters = chapters,
@@ -313,6 +317,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             )
             container.playerController.playLocalBook(book, book.lastChapterIndex, book.lastPositionMs)
         }
+    }
+
+    private fun extractPerformerHint(folderName: String): String {
+        val bracket = Regex("\\[([^\\]]+)]").find(folderName)?.groupValues?.get(1) ?: return ""
+        val firstPart = bracket.split(',').firstOrNull()?.trim().orEmpty()
+        return if (firstPart.length in 3..45 && !firstPart.all { it.isDigit() }) firstPart else ""
     }
 
     fun removeTrackedHomeBook(topicId: String) {
@@ -334,7 +344,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _messages.tryEmit("Подождите завершения первого аудиофайла")
             return
         }
-        container.playerController.playOrUpdateFromTorrent(item)
+        viewModelScope.launch {
+            val performer = item.topicId?.let { container.catalogRepository.getBookById(it)?.performer }.orEmpty()
+            container.playerController.playOrUpdateFromTorrent(item, performer)
+        }
     }
 
     fun refreshLibrary() {
@@ -358,6 +371,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         container.playerController.setPlaybackSpeed(speed)
         viewModelScope.launch { container.settingsRepository.setPlaybackSpeed(speed) }
     }
+
+    fun cyclePlaybackSpeed() {
+        val speed = container.playerController.cyclePlaybackSpeed()
+        viewModelScope.launch { container.settingsRepository.setPlaybackSpeed(speed) }
+    }
+
+    fun setSleepTimerMinutes(minutes: Int) = container.playerController.setSleepTimerMinutes(minutes)
+    fun setSleepEndOfChapter(enabled: Boolean) = container.playerController.setSleepEndOfChapter(enabled)
+    fun setVolumePercent(percent: Int) = container.playerController.setVolumePercent(percent)
+    fun refreshPlayerVolume() = container.playerController.refreshVolume()
 
     fun importCatalogDb(uri: Uri) {
         viewModelScope.launch {

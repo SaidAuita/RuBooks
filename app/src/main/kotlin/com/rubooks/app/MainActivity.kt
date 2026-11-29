@@ -395,7 +395,10 @@ private fun RuBooksRoot(viewModel: MainViewModel) {
             onSeekTo = viewModel::seekTo,
             onSeekRelative = viewModel::seekRelative,
             onSelectChapter = viewModel::selectChapter,
-            onSetSpeed = viewModel::setPlaybackSpeed,
+            onCycleSpeed = viewModel::cyclePlaybackSpeed,
+            onSetSleepTimerMinutes = viewModel::setSleepTimerMinutes,
+            onSetSleepEndOfChapter = viewModel::setSleepEndOfChapter,
+            onSetVolumePercent = viewModel::setVolumePercent,
         )
     }
     }

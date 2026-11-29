@@ -124,6 +124,7 @@ class LibraryScanner(
                     id = bookId,
                     title = catalogMatch?.title ?: rawTitle,
                     author = catalogMatch?.author ?: "",
+                    performer = catalogMatch?.performer ?: "",
                     folderPath = dir.absolutePath,
                     coverModel = coverFile ?: catalogMatch?.coverModel,
                     chapters = chapters,
