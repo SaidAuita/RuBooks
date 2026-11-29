@@ -56,6 +56,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.rubooks.app.BuildConfig
 import com.rubooks.app.data.model.CatalogStats
 import com.rubooks.app.data.model.LocalBook
 import com.rubooks.app.data.model.SmbTestState
@@ -452,6 +453,13 @@ fun SettingsScreen(
                 Switch(checked = settings.wifiOnly, onCheckedChange = onToggleWifiOnly)
             }
         }
+
+        Text(
+            text = "RuBooks v${BuildConfig.VERSION_NAME} (сборка ${BuildConfig.VERSION_CODE})",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp),
+        )
     }
 
     if (showSmbDialog) {

@@ -11,12 +11,13 @@ local.properties
 .DS_Store
 Thumbs.db
 
-# Binaries & keystores
+# Binaries, keystores & local release archives
 *.apk
 *.aab
 *.ap_
 *.jks
 *.keystore
+releases/
 
 # Local test databases, covers & snapshots (not for Git)
 test_data/
