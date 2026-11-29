@@ -6,6 +6,7 @@ import android.net.Uri
 import android.os.Environment
 import android.util.Log
 import com.rubooks.app.data.model.CatalogBook
+import com.rubooks.app.data.model.CatalogSearchResult
 import com.rubooks.app.data.model.CatalogStats
 import com.rubooks.app.data.model.SortOrder
 import kotlinx.coroutines.Dispatchers
@@ -336,11 +337,12 @@ class CatalogRepository(private val context: Context) {
         onlyWithMagnet: Boolean = false,
         onlyWithCover: Boolean = false,
         sortOrder: SortOrder = SortOrder.SEEDERS,
+        sortAscending: Boolean = false,
         limit: Int = 80,
         offset: Int = 0,
-    ): List<CatalogBook> = withContext(Dispatchers.IO) {
+    ): CatalogSearchResult = withContext(Dispatchers.IO) {
         dbMutex.withLock {
-            val database = ensureOpenLocked() ?: return@withContext emptyList()
+            val database = ensureOpenLocked() ?: return@withContext CatalogSearchResult(emptyList(), 0)
             val whereClauses = mutableListOf<String>()
             val args = mutableListOf<String>()
 
@@ -372,11 +374,20 @@ class CatalogRepository(private val context: Context) {
             }
 
             val whereSql = if (whereClauses.isEmpty()) "1=1" else whereClauses.joinToString(" AND ")
-            val orderSql = when (sortOrder) {
-                SortOrder.SEEDERS ->
-                    "CASE WHEN c.magnet_url IS NOT NULL AND c.magnet_url != '' THEN 0 ELSE 1 END ASC, c.seeders DESC, CAST(c.topic_id AS INTEGER) DESC"
-                SortOrder.TITLE -> "c.title ASC"
-                SortOrder.RECENT -> "CAST(c.topic_id AS INTEGER) DESC"
+            val orderSql = buildOrderSql(sortOrder, sortAscending)
+
+            val countSql = if (hasDetailsTable && tokens.isNotEmpty()) {
+                """
+                SELECT COUNT(*)
+                FROM cached_topics c
+                LEFT JOIN topic_details d ON d.topic_id = c.topic_id
+                WHERE $whereSql
+                """.trimIndent()
+            } else {
+                "SELECT COUNT(*) FROM cached_topics c WHERE $whereSql"
+            }
+            val totalCount = database.rawQuery(countSql, args.toTypedArray()).use { c ->
+                if (c.moveToFirst()) c.getInt(0) else 0
             }
 
             val sql = if (hasDetailsTable) {
@@ -441,7 +452,7 @@ class CatalogRepository(private val context: Context) {
                     )
                 }
             }
-            result
+            CatalogSearchResult(result, totalCount)
         }
     }
 
@@ -506,6 +517,16 @@ class CatalogRepository(private val context: Context) {
     }
 
     companion object {
+        internal fun buildOrderSql(sortOrder: SortOrder, sortAscending: Boolean): String {
+            val dir = if (sortAscending) "ASC" else "DESC"
+            return when (sortOrder) {
+                SortOrder.SEEDERS ->
+                    "CASE WHEN c.magnet_url IS NOT NULL AND c.magnet_url != '' THEN 0 ELSE 1 END ASC, c.seeders $dir, CAST(c.topic_id AS INTEGER) $dir"
+                SortOrder.TITLE -> "c.title COLLATE NOCASE $dir"
+                SortOrder.RECENT -> "CAST(c.topic_id AS INTEGER) $dir"
+            }
+        }
+
         internal fun cleanDuration(raw: String): String {
             val trimmed = raw.trim()
             if (trimmed.isEmpty()) return ""

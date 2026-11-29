@@ -27,9 +27,9 @@ class AppContainer(application: Application) {
         }
         .build()
     val userDatabase = UserDatabase(application)
-    val seederChecker = SeederChecker()
     val smbWatchClient = SmbWatchClient()
     val torrentEngine = TorrentEngine(application, catalogRepository, userDatabase, settingsRepository)
+    val seederChecker = SeederChecker { hashHex -> torrentEngine.findDhtPeersCount(hashHex) }
     val watchFolderExporter = WatchFolderExporter(application, settingsRepository, smbWatchClient, userDatabase, torrentEngine)
     val homeServerManager = HomeServerManager(
         application,

@@ -5,8 +5,13 @@ import java.io.File
 enum class SortOrder(val label: String) {
     SEEDERS("По сидам"),
     TITLE("По названию"),
-    RECENT("Сначала новые"),
+    RECENT("По дате"),
 }
+
+data class CatalogSearchResult(
+    val books: List<CatalogBook>,
+    val totalCount: Int,
+)
 
 data class CoversDbKey(val topicId: String)
 

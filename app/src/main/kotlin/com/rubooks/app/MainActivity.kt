@@ -27,6 +27,7 @@ import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Scaffold
@@ -45,6 +46,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.rubooks.app.data.model.TorrentStateLabel
@@ -87,10 +89,10 @@ private fun RuBooksRoot(viewModel: MainViewModel) {
     val stats by viewModel.catalogStats.collectAsStateWithLifecycle()
     val query by viewModel.searchQuery.collectAsStateWithLifecycle()
     val selectedCategory by viewModel.selectedCategory.collectAsStateWithLifecycle()
-    val onlyWithMagnet by viewModel.onlyWithMagnet.collectAsStateWithLifecycle()
-    val onlyWithCover by viewModel.onlyWithCover.collectAsStateWithLifecycle()
     val sortOrder by viewModel.sortOrder.collectAsStateWithLifecycle()
+    val sortAscending by viewModel.sortAscending.collectAsStateWithLifecycle()
     val books by viewModel.catalogBooks.collectAsStateWithLifecycle()
+    val filteredCatalogCount by viewModel.filteredCatalogCount.collectAsStateWithLifecycle()
     val isSearching by viewModel.isSearching.collectAsStateWithLifecycle()
     val selectedBook by viewModel.selectedBook.collectAsStateWithLifecycle()
     val liveSeeders by viewModel.liveSeeders.collectAsStateWithLifecycle()
@@ -190,10 +192,23 @@ private fun RuBooksRoot(viewModel: MainViewModel) {
     CompositionLocalProvider(LocalShowCovers provides settings.showCovers) {
         Scaffold(
             topBar = {
-            TopAppBar(
-                title = { Text(tabTitles[selectedTab]) },
-            )
-        },
+                TopAppBar(
+                    title = { Text(tabTitles[selectedTab]) },
+                    actions = {
+                        if (selectedTab == 0 && stats.dbPath != null) {
+                            val formatted = java.text.NumberFormat
+                                .getIntegerInstance(java.util.Locale("ru", "RU"))
+                                .format(filteredCatalogCount)
+                            Text(
+                                text = formatted,
+                                style = MaterialTheme.typography.titleMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(end = 16.dp),
+                            )
+                        }
+                    },
+                )
+            },
         snackbarHost = { SnackbarHost(snackbarHostState) },
         bottomBar = {
             Column {
@@ -255,17 +270,15 @@ private fun RuBooksRoot(viewModel: MainViewModel) {
                     downloadState = catalogDownloadState,
                     query = query,
                     selectedCategory = selectedCategory,
-                    onlyWithMagnet = onlyWithMagnet,
-                    onlyWithCover = onlyWithCover,
                     sortOrder = sortOrder,
+                    sortAscending = sortAscending,
                     books = books,
                     isSearching = isSearching,
                     homeTrackedMap = homeTrackedMap,
                     onQueryChange = viewModel::updateSearchQuery,
                     onCategorySelected = viewModel::selectCategory,
-                    onToggleMagnet = viewModel::toggleOnlyWithMagnet,
-                    onToggleCover = viewModel::toggleOnlyWithCover,
                     onSortChange = viewModel::setSortOrder,
+                    onToggleSortDirection = viewModel::toggleSortDirection,
                     onBookClick = viewModel::openBookDetails,
                     onPickDatabase = { dbPicker.launch(arrayOf("*/*")) },
                     onDownloadDatabaseWithCovers = { viewModel.downloadCatalogFromGitHub(includeCovers = true) },

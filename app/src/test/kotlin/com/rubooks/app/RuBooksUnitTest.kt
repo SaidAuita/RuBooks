@@ -8,6 +8,7 @@ import com.rubooks.app.data.model.HomeTrackedBook
 import com.rubooks.app.data.model.LocalChapter
 import com.rubooks.app.data.model.RemoteServerAudioFile
 import com.rubooks.app.data.model.RemoteServerBook
+import com.rubooks.app.data.model.SortOrder
 import com.rubooks.app.data.settings.AppSettings
 import com.rubooks.app.data.settings.SmbWatchConfig
 import com.rubooks.app.data.settings.WatchTargetMode
@@ -168,5 +169,15 @@ class RuBooksUnitTest {
         assertEquals(120_000L, stats.estimatedTotalMs)
         assertEquals(90_000L, stats.estimatedReadMs)
         assertEquals(30_000L, stats.estimatedRemainingMs)
+    }
+
+    @Test
+    fun `buildOrderSql handles ascending and descending sort directions`() {
+        assertTrue(CatalogRepository.buildOrderSql(SortOrder.SEEDERS, sortAscending = false).contains("c.seeders DESC"))
+        assertTrue(CatalogRepository.buildOrderSql(SortOrder.SEEDERS, sortAscending = true).contains("c.seeders ASC"))
+        assertEquals("c.title COLLATE NOCASE ASC", CatalogRepository.buildOrderSql(SortOrder.TITLE, sortAscending = true))
+        assertEquals("c.title COLLATE NOCASE DESC", CatalogRepository.buildOrderSql(SortOrder.TITLE, sortAscending = false))
+        assertEquals("CAST(c.topic_id AS INTEGER) DESC", CatalogRepository.buildOrderSql(SortOrder.RECENT, sortAscending = false))
+        assertEquals("CAST(c.topic_id AS INTEGER) ASC", CatalogRepository.buildOrderSql(SortOrder.RECENT, sortAscending = true))
     }
 }

@@ -21,6 +21,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.ArrowDownward
+import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Clear
@@ -81,17 +83,15 @@ fun CatalogScreen(
     downloadState: CatalogDownloadState,
     query: String,
     selectedCategory: String?,
-    onlyWithMagnet: Boolean,
-    onlyWithCover: Boolean,
     sortOrder: SortOrder,
+    sortAscending: Boolean,
     books: List<CatalogBook>,
     isSearching: Boolean,
     homeTrackedMap: Map<String, HomeTrackedBook>,
     onQueryChange: (String) -> Unit,
     onCategorySelected: (String?) -> Unit,
-    onToggleMagnet: () -> Unit,
-    onToggleCover: () -> Unit,
     onSortChange: (SortOrder) -> Unit,
+    onToggleSortDirection: () -> Unit,
     onBookClick: (CatalogBook) -> Unit,
     onPickDatabase: () -> Unit,
     onDownloadDatabaseWithCovers: () -> Unit,
@@ -128,16 +128,6 @@ fun CatalogScreen(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            FilterChip(
-                selected = onlyWithMagnet,
-                onClick = onToggleMagnet,
-                label = { Text("С magnet (${stats.withMagnet})") },
-            )
-            FilterChip(
-                selected = onlyWithCover,
-                onClick = onToggleCover,
-                label = { Text("С обложкой") },
-            )
             Box {
                 FilterChip(
                     selected = selectedCategory != null,
@@ -188,6 +178,17 @@ fun CatalogScreen(
                     }
                 }
             }
+            FilterChip(
+                selected = false,
+                onClick = onToggleSortDirection,
+                label = {
+                    Icon(
+                        imageVector = if (sortAscending) Icons.Rounded.ArrowUpward else Icons.Rounded.ArrowDownward,
+                        contentDescription = if (sortAscending) "По возрастанию" else "По убыванию",
+                        modifier = Modifier.size(18.dp),
+                    )
+                },
+            )
         }
 
         if (isSearching) {
@@ -498,8 +499,9 @@ fun BookDetailSheet(
                         )
                         val infoText = when {
                             liveSeeders == null -> "В базе: сидов ${book.seeders}, личей ${book.leechers}"
-                            liveSeeders.isChecking -> "Опрос трекеров..."
+                            liveSeeders.isChecking -> "Опрос трекеров и DHT..."
                             liveSeeders.error != null -> liveSeeders.error
+                            liveSeeders.source == "DHT" -> "Сейчас онлайн (DHT): найдено пиров ${liveSeeders.seeders}"
                             else -> "Сейчас онлайн: сидов ${liveSeeders.seeders}, личей ${liveSeeders.leechers} (${liveSeeders.source})"
                         }
                         Text(

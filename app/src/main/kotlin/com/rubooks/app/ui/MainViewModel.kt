@@ -66,8 +66,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _sortOrder = MutableStateFlow(SortOrder.SEEDERS)
     val sortOrder: StateFlow<SortOrder> = _sortOrder.asStateFlow()
 
+    private val _sortAscending = MutableStateFlow(false)
+    val sortAscending: StateFlow<Boolean> = _sortAscending.asStateFlow()
+
     private val _catalogBooks = MutableStateFlow<List<CatalogBook>>(emptyList())
     val catalogBooks: StateFlow<List<CatalogBook>> = _catalogBooks.asStateFlow()
+
+    private val _filteredCatalogCount = MutableStateFlow(0)
+    val filteredCatalogCount: StateFlow<Int> = _filteredCatalogCount.asStateFlow()
 
     private val _isSearching = MutableStateFlow(false)
     val isSearching: StateFlow<Boolean> = _isSearching.asStateFlow()
@@ -159,6 +165,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setSortOrder(order: SortOrder) {
         _sortOrder.value = order
+        _sortAscending.value = (order == SortOrder.TITLE)
+        runSearch(immediate = true)
+    }
+
+    fun toggleSortDirection() {
+        _sortAscending.value = !_sortAscending.value
         runSearch(immediate = true)
     }
 
@@ -168,14 +180,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             if (!immediate) delay(220L)
             _isSearching.value = true
             try {
-                _catalogBooks.value = container.catalogRepository.searchBooks(
+                val res = container.catalogRepository.searchBooks(
                     query = _searchQuery.value,
                     category = _selectedCategory.value,
                     onlyWithMagnet = _onlyWithMagnet.value,
                     onlyWithCover = _onlyWithCover.value,
                     sortOrder = _sortOrder.value,
+                    sortAscending = _sortAscending.value,
                     limit = 100,
                 )
+                _catalogBooks.value = res.books
+                _filteredCatalogCount.value = res.totalCount
             } finally {
                 _isSearching.value = false
             }

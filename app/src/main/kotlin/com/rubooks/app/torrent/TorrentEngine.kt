@@ -402,6 +402,15 @@ class TorrentEngine(
         )
     }
 
+    suspend fun findDhtPeersCount(hashHex: String, timeoutSec: Int = 4): Int = withContext(torrentDispatcher) {
+        startSessionInternal()
+        val mgr = session ?: return@withContext 0
+        runCatching {
+            val peers = mgr.dhtGetPeers(Sha1Hash.parseHex(hashHex), timeoutSec)
+            peers?.size ?: 0
+        }.getOrDefault(0)
+    }
+
     private fun extractInfoHash(magnet: String): String? {
         val hex = Regex("urn:btih:([A-Fa-f0-9]{40})", RegexOption.IGNORE_CASE).find(magnet)
         if (hex != null) return hex.groupValues[1].lowercase()
