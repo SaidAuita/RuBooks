@@ -1,0 +1,517 @@
+package com.rubooks.app.data.torrent
+
+import android.util.Log
+import com.hierynomus.msdtyp.AccessMask
+import com.hierynomus.mserref.NtStatus
+import com.hierynomus.msfscc.FileAttributes
+import com.hierynomus.mssmb2.SMB2CreateDisposition
+import com.hierynomus.mssmb2.SMB2CreateOptions
+import com.hierynomus.mssmb2.SMB2ShareAccess
+import com.hierynomus.mssmb2.SMBApiException
+import com.hierynomus.security.bc.BCSecurityProvider
+import com.hierynomus.smbj.SMBClient
+import com.hierynomus.smbj.SmbConfig
+import com.hierynomus.smbj.auth.AuthenticationContext
+import com.hierynomus.smbj.share.DiskShare
+import com.rubooks.app.data.library.AudioFileFormats
+import com.rubooks.app.data.model.RemoteServerAudioFile
+import com.rubooks.app.data.model.RemoteServerBook
+import com.rubooks.app.data.settings.SmbWatchConfig
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.io.FileOutputStream
+import java.net.ConnectException
+import java.net.DatagramPacket
+import java.net.DatagramSocket
+import java.net.Inet4Address
+import java.net.InetAddress
+import java.net.NetworkInterface
+import java.net.SocketTimeoutException
+import java.net.UnknownHostException
+import java.util.EnumSet
+import java.util.concurrent.TimeUnit
+
+private const val TAG = "RuBooksSmb"
+
+/**
+ * Sends `.magnet` files to a home SMB/CIFS share (e.g. `\\server\torrent_inbox`) using SMB2/SMB3
+ * via SMBJ and resolves local NetBIOS / `.local` hostnames when Android DNS does not know them.
+ */
+class SmbWatchClient {
+
+    private fun buildClient(): SMBClient {
+        val cfg = SmbConfig.builder()
+            .withSecurityProvider(BCSecurityProvider())
+            .withTimeout(8, TimeUnit.SECONDS)
+            .withSoTimeout(12, TimeUnit.SECONDS)
+            .withMultiProtocolNegotiate(true)
+            .build()
+        return SMBClient(cfg)
+    }
+
+    private fun buildAuth(config: SmbWatchConfig): AuthenticationContext {
+        if (config.anonymous || (config.username.isBlank() && config.password.isEmpty())) {
+            return AuthenticationContext.anonymous()
+        }
+        return AuthenticationContext(
+            config.username.trim(),
+            config.password.toCharArray(),
+            config.domain.trim(),
+        )
+    }
+
+    private inline fun <T> withDiskShare(
+        config: SmbWatchConfig,
+        block: (disk: DiskShare, subDir: String, resolvedHost: String) -> T,
+    ): T {
+        require(config.isValid) { "SMB не настроен: укажите сервер и общую папку в Настройках" }
+        val resolvedHost = resolveHostAddress(config.host.trim())
+        val auth = buildAuth(config)
+        val shareName = config.share.trim().trim('\\', '/')
+        val subDir = normalizeSubPath(config.subPath)
+        return buildClient().use { client ->
+            client.connect(resolvedHost).use { connection ->
+                connection.authenticate(auth).use { session ->
+                    val share = session.connectShare(shareName) as? DiskShare
+                        ?: error("Ресурс «$shareName» не является файловой SMB-шарой")
+                    share.use { disk ->
+                        block(disk, subDir, resolvedHost)
+                    }
+                }
+            }
+        }
+    }
+
+    suspend fun testConnection(config: SmbWatchConfig): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            withDiskShare(config) { disk, subDir, resolvedHost ->
+                if (subDir.isNotEmpty()) {
+                    ensureDirectoryHierarchy(disk, subDir)
+                }
+                val entriesCount = disk.list(subDir).count {
+                    it.fileName != "." && it.fileName != ".."
+                }
+
+                // Verify actual write + delete permission cleanly.
+                val probeName = joinSmbPath(subDir, ".rubooks_write_probe.tmp")
+                disk.openFile(
+                    probeName,
+                    EnumSet.of(AccessMask.GENERIC_WRITE, AccessMask.DELETE),
+                    EnumSet.of(FileAttributes.FILE_ATTRIBUTE_TEMPORARY),
+                    SMB2ShareAccess.ALL,
+                    SMB2CreateDisposition.FILE_OVERWRITE_IF,
+                    EnumSet.of(SMB2CreateOptions.FILE_NON_DIRECTORY_FILE),
+                ).use { file ->
+                    file.getOutputStream().use { out ->
+                        out.write("rubooks-ok\n".toByteArray(Charsets.UTF_8))
+                    }
+                }
+                runCatching { disk.rm(probeName) }
+
+                val target = config.formattedUncPath()
+                val ipNote = if (!resolvedHost.equals(config.host.trim(), ignoreCase = true)) {
+                    " ($resolvedHost)"
+                } else {
+                    ""
+                }
+                "Подключено к $target$ipNote • файлов: $entriesCount • запись доступна"
+            }
+        }.fold(
+            onSuccess = { Result.success(it) },
+            onFailure = { Result.failure(IllegalStateException(formatError(config, it), it)) },
+        )
+    }
+
+    suspend fun testReadFolder(config: SmbWatchConfig): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            withDiskShare(config) { disk, subDir, _ ->
+                if (subDir.isNotEmpty() && !disk.folderExists(subDir)) {
+                    error("Папка «$subDir» не найдена внутри ${config.share}")
+                }
+                val entriesCount = disk.list(subDir).count {
+                    it.fileName != "." && it.fileName != ".."
+                }
+                "Подключено к ${config.formattedUncPath()} • элементов: $entriesCount"
+            }
+        }.fold(
+            onSuccess = { Result.success(it) },
+            onFailure = { Result.failure(IllegalStateException(formatError(config, it), it)) },
+        )
+    }
+
+    suspend fun writeMagnetFile(
+        config: SmbWatchConfig,
+        fileName: String,
+        payload: ByteArray,
+    ): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            withDiskShare(config) { disk, subDir, _ ->
+                if (subDir.isNotEmpty()) {
+                    ensureDirectoryHierarchy(disk, subDir)
+                }
+                val targetPath = joinSmbPath(subDir, fileName)
+                disk.openFile(
+                    targetPath,
+                    EnumSet.of(AccessMask.GENERIC_WRITE),
+                    EnumSet.of(FileAttributes.FILE_ATTRIBUTE_NORMAL),
+                    SMB2ShareAccess.ALL,
+                    SMB2CreateDisposition.FILE_OVERWRITE_IF,
+                    EnumSet.of(SMB2CreateOptions.FILE_NON_DIRECTORY_FILE),
+                ).use { file ->
+                    file.getOutputStream().use { out ->
+                        out.write(payload)
+                        out.flush()
+                    }
+                }
+                "${config.formattedUncPath()}\\$fileName"
+            }
+        }.fold(
+            onSuccess = { Result.success(it) },
+            onFailure = { Result.failure(IllegalStateException(formatError(config, it), it)) },
+        )
+    }
+
+    suspend fun scanCompletedBooks(config: SmbWatchConfig): Result<List<RemoteServerBook>> = withContext(Dispatchers.IO) {
+        runCatching {
+            withDiskShare(config) { disk, subDir, _ ->
+                if (subDir.isNotEmpty() && !disk.folderExists(subDir)) {
+                    error("Папка «$subDir» не найдена на ${config.host}")
+                }
+                val topEntries = disk.list(subDir)
+                    .filter { it.fileName != "." && it.fileName != ".." && !it.fileName.startsWith(".") }
+
+                val results = mutableListOf<RemoteServerBook>()
+                for (entry in topEntries) {
+                    val isDir = (entry.fileAttributes and FileAttributes.FILE_ATTRIBUTE_DIRECTORY.value) != 0L
+                    val entryRel = joinSmbPath(subDir, entry.fileName)
+                    if (isDir) {
+                        val collected = mutableListOf<RemoteServerAudioFile>()
+                        val hasTemp = collectRemoteAudioFiles(
+                            disk = disk,
+                            dirRelPath = entryRel,
+                            baseRelPath = entryRel,
+                            depth = 0,
+                            out = collected,
+                        )
+                        if (!hasTemp && collected.isNotEmpty()) {
+                            val sorted = collected.sortedWith { a, b ->
+                                AudioFileFormats.naturalCompare(a.relativePath, b.relativePath)
+                            }
+                            results.add(
+                                RemoteServerBook(
+                                    name = entry.fileName,
+                                    relativePath = entryRel,
+                                    isDirectory = true,
+                                    totalSizeBytes = sorted.sumOf { it.sizeBytes },
+                                    files = sorted,
+                                ),
+                            )
+                        }
+                    } else if (AudioFileFormats.isAudioFile(entry.fileName) && entry.endOfFile > 0L) {
+                        results.add(
+                            RemoteServerBook(
+                                name = entry.fileName.substringBeforeLast('.'),
+                                relativePath = entryRel,
+                                isDirectory = false,
+                                totalSizeBytes = entry.endOfFile,
+                                files = listOf(
+                                    RemoteServerAudioFile(
+                                        relativePath = entryRel,
+                                        name = entry.fileName,
+                                        sizeBytes = entry.endOfFile,
+                                    ),
+                                ),
+                            ),
+                        )
+                    }
+                }
+                results.sortedWith { a, b -> AudioFileFormats.naturalCompare(a.name, b.name) }
+            }
+        }.fold(
+            onSuccess = { Result.success(it) },
+            onFailure = { Result.failure(IllegalStateException(formatError(config, it), it)) },
+        )
+    }
+
+    /**
+     * Copies all audio files (preserving subfolder structure when nested) of [remoteBook] into [destDir].
+     * Returns `true` via [hasPartialMarker] if torrent client temporary files exist inside.
+     */
+    suspend fun copyRemoteBook(
+        config: SmbWatchConfig,
+        remoteBook: RemoteServerBook,
+        destDir: File,
+        onProgress: (copiedBytes: Long, totalBytes: Long, filesDone: Int, totalFiles: Int, speedBps: Long, readyAudioCount: Int) -> Unit,
+    ): Result<File> = withContext(Dispatchers.IO) {
+        runCatching {
+            destDir.mkdirs()
+            val files = remoteBook.files
+            require(files.isNotEmpty()) { "В выбранной папке нет аудиофайлов" }
+            val totalBytes = files.sumOf { it.sizeBytes }.coerceAtLeast(1L)
+
+            withDiskShare(config) { disk, _, _ ->
+                var copiedTotal = 0L
+                var filesDone = 0
+                var readyAudio = 0
+                val buffer = ByteArray(64 * 1024)
+                val startedNs = System.nanoTime()
+                var lastReportMs = 0L
+
+                onProgress(0L, totalBytes, 0, files.size, 0L, 0)
+
+                for (remoteFile in files) {
+                    val relInsideBook = if (remoteBook.isDirectory) {
+                        remoteFile.relativePath
+                            .removePrefix(remoteBook.relativePath)
+                            .trimStart('\\', '/')
+                            .replace('\\', File.separatorChar)
+                    } else {
+                        remoteFile.name
+                    }
+                    val target = File(destDir, relInsideBook.ifBlank { remoteFile.name })
+                    target.parentFile?.mkdirs()
+
+                    // Skip re-downloading identical already-copied chapter.
+                    if (target.exists() && target.length() == remoteFile.sizeBytes && remoteFile.sizeBytes > 0L) {
+                        copiedTotal += remoteFile.sizeBytes
+                        filesDone++
+                        readyAudio++
+                        onProgress(copiedTotal, totalBytes, filesDone, files.size, 0L, readyAudio)
+                        continue
+                    }
+
+                    val tmp = File(target.parentFile, "${target.name}.rubooks.tmp")
+                    disk.openFile(
+                        remoteFile.relativePath,
+                        EnumSet.of(AccessMask.GENERIC_READ),
+                        null,
+                        SMB2ShareAccess.ALL,
+                        SMB2CreateDisposition.FILE_OPEN,
+                        null,
+                    ).use { smbFile ->
+                        smbFile.getInputStream().use { input ->
+                            FileOutputStream(tmp).use { out ->
+                                while (true) {
+                                    val read = input.read(buffer)
+                                    if (read <= 0) break
+                                    out.write(buffer, 0, read)
+                                    copiedTotal += read
+                                    val nowMs = System.currentTimeMillis()
+                                    if (nowMs - lastReportMs >= 250L) {
+                                        lastReportMs = nowMs
+                                        val elapsedSec = ((System.nanoTime() - startedNs) / 1_000_000_000.0).coerceAtLeast(0.1)
+                                        val speed = (copiedTotal / elapsedSec).toLong()
+                                        onProgress(copiedTotal, totalBytes, filesDone, files.size, speed, readyAudio)
+                                    }
+                                }
+                                out.flush()
+                            }
+                        }
+                    }
+                    if (target.exists()) target.delete()
+                    if (!tmp.renameTo(target)) {
+                        tmp.copyTo(target, overwrite = true)
+                        tmp.delete()
+                    }
+                    filesDone++
+                    readyAudio++
+                    val elapsedSec = ((System.nanoTime() - startedNs) / 1_000_000_000.0).coerceAtLeast(0.1)
+                    val speed = (copiedTotal / elapsedSec).toLong()
+                    onProgress(copiedTotal, totalBytes, filesDone, files.size, speed, readyAudio)
+                }
+                destDir
+            }
+        }.fold(
+            onSuccess = { Result.success(it) },
+            onFailure = { Result.failure(IllegalStateException(formatError(config, it), it)) },
+        )
+    }
+
+    private fun collectRemoteAudioFiles(
+        disk: DiskShare,
+        dirRelPath: String,
+        baseRelPath: String,
+        depth: Int,
+        out: MutableList<RemoteServerAudioFile>,
+    ): Boolean {
+        if (depth > 3) return false
+        val entries = runCatching { disk.list(dirRelPath) }.getOrNull() ?: return false
+        for (entry in entries) {
+            val name = entry.fileName
+            if (name == "." || name == "..") continue
+            val lower = name.lowercase()
+            if (lower.endsWith(".!qb") || lower.endsWith(".part") || lower.endsWith(".!ut") || lower.endsWith(".crdownload")) {
+                return true // Torrent client has not finished downloading this folder yet.
+            }
+            val isDir = (entry.fileAttributes and FileAttributes.FILE_ATTRIBUTE_DIRECTORY.value) != 0L
+            val childPath = "$dirRelPath\\$name"
+            if (isDir) {
+                if (collectRemoteAudioFiles(disk, childPath, baseRelPath, depth + 1, out)) {
+                    return true
+                }
+            } else if (AudioFileFormats.isAudioFile(name) && entry.endOfFile > 0L) {
+                out.add(
+                    RemoteServerAudioFile(
+                        relativePath = childPath,
+                        name = name,
+                        sizeBytes = entry.endOfFile,
+                    ),
+                )
+            }
+        }
+        return false
+    }
+
+    private fun ensureDirectoryHierarchy(share: DiskShare, subDir: String) {
+        val parts = subDir.split('\\').filter { it.isNotBlank() }
+        var current = ""
+        for (part in parts) {
+            current = if (current.isEmpty()) part else "$current\\$part"
+            if (!share.folderExists(current)) {
+                share.mkdir(current)
+            }
+        }
+    }
+
+    private fun normalizeSubPath(raw: String): String =
+        raw.trim().trim('\\', '/').replace('/', '\\')
+
+    private fun joinSmbPath(dir: String, file: String): String =
+        if (dir.isBlank()) file else "$dir\\$file"
+
+    private fun formatError(config: SmbWatchConfig, err: Throwable): String {
+        val root = generateSequence(err) { it.cause }.lastOrNull() ?: err
+        Log.w(TAG, "SMB operation failed for ${config.formattedUncPath()}: ${root.message}", err)
+        if (root is SMBApiException) {
+            return when (root.status) {
+                NtStatus.STATUS_LOGON_FAILURE -> "Неверный логин или пароль SMB"
+                NtStatus.STATUS_ACCESS_DENIED -> "Доступ к папке «${config.share}» запрещён (проверьте права на запись)"
+                NtStatus.STATUS_BAD_NETWORK_NAME -> "Общая папка «${config.share}» не найдена на ${config.host}"
+                else -> "Ошибка SMB (${root.status.name}): ${root.message ?: "неизвестно"}"
+            }
+        }
+        return when (root) {
+            is UnknownHostException -> "Не удалось найти сервер «${config.host}» в сети (попробуйте IP-адрес)"
+            is ConnectException -> "Сервер «${config.host}» отклонил подключение на порт 445 (проверьте SMB / фаервол)"
+            is SocketTimeoutException -> "Таймаут подключения к «${config.host}» (проверьте Wi-Fi и адрес)"
+            else -> root.message ?: err.message ?: "Ошибка подключения по SMB"
+        }
+    }
+
+    companion object {
+        internal fun resolveHostAddress(host: String): String {
+            val clean = host.trim()
+            if (clean.isEmpty()) return clean
+            if (isIpv4Literal(clean)) return clean
+
+            runCatching { InetAddress.getByName(clean).hostAddress }
+                .getOrNull()
+                ?.takeIf { it.isNotBlank() }
+                ?.let { return it }
+
+            if (!clean.contains('.')) {
+                runCatching { InetAddress.getByName("$clean.local").hostAddress }
+                    .getOrNull()
+                    ?.takeIf { it.isNotBlank() }
+                    ?.let { return it }
+
+                resolveViaNetBios(clean)?.let { return it }
+            }
+            return clean
+        }
+
+        internal fun isIpv4Literal(host: String): Boolean {
+            val parts = host.split('.')
+            if (parts.size != 4) return false
+            return parts.all { p -> p.toIntOrNull()?.let { it in 0..255 } == true }
+        }
+
+        /**
+         * Encodes a short NetBIOS name (up to 15 chars, uppercased & space-padded to 15 + 0x00 suffix)
+         * into RFC 1001/1002 32-byte first-level encoded label (`'A' + nibble`).
+         */
+        internal fun encodeNetBiosName(name: String): ByteArray {
+            val upper = name.trim().uppercase().take(15).padEnd(15, ' ')
+            val raw16 = ByteArray(16)
+            for (i in 0 until 15) {
+                raw16[i] = upper[i].code.toByte()
+            }
+            raw16[15] = 0x00 // Workstation / File Server service suffix
+            val out = ByteArray(34)
+            out[0] = 32 // length of encoded name
+            var idx = 1
+            for (b in raw16) {
+                val v = b.toInt() and 0xFF
+                out[idx++] = ('A'.code + ((v ushr 4) and 0x0F)).toByte()
+                out[idx++] = ('A'.code + (v and 0x0F)).toByte()
+            }
+            out[33] = 0x00 // root terminator
+            return out
+        }
+
+        internal fun buildNbnsQueryPacket(name: String, txId: Int = 0x5242): ByteArray {
+            val encoded = encodeNetBiosName(name)
+            val pkt = ByteArray(12 + encoded.size + 4)
+            pkt[0] = ((txId ushr 8) and 0xFF).toByte()
+            pkt[1] = (txId and 0xFF).toByte()
+            pkt[2] = 0x01 // recursion desired + standard query
+            pkt[3] = 0x10 // broadcast flag
+            pkt[4] = 0x00
+            pkt[5] = 0x01 // QDCOUNT = 1
+            System.arraycopy(encoded, 0, pkt, 12, encoded.size)
+            val tail = 12 + encoded.size
+            pkt[tail] = 0x00
+            pkt[tail + 1] = 0x20 // QTYPE = NB (0x0020)
+            pkt[tail + 2] = 0x00
+            pkt[tail + 3] = 0x01 // QCLASS = IN (0x0001)
+            return pkt
+        }
+
+        private fun resolveViaNetBios(host: String): String? {
+            if (host.length > 15) return null
+            val query = buildNbnsQueryPacket(host)
+            val targets = linkedSetOf<InetAddress>()
+            runCatching {
+                val ifaces = NetworkInterface.getNetworkInterfaces() ?: return@runCatching
+                while (ifaces.hasMoreElements()) {
+                    val iface = ifaces.nextElement()
+                    if (!iface.isUp || iface.isLoopback) continue
+                    for (addr in iface.interfaceAddresses) {
+                        val bcast = addr.broadcast
+                        if (bcast is Inet4Address) {
+                            targets += bcast
+                        }
+                    }
+                }
+            }
+            runCatching { targets += InetAddress.getByName("255.255.255.255") }
+
+            return runCatching {
+                DatagramSocket().use { socket ->
+                    socket.broadcast = true
+                    socket.soTimeout = 1200
+                    for (target in targets) {
+                        runCatching {
+                            socket.send(DatagramPacket(query, query.size, target, 137))
+                        }
+                    }
+                    val buf = ByteArray(512)
+                    val resp = DatagramPacket(buf, buf.size)
+                    socket.receive(resp)
+                    // Verify NBNS response RDATA ends with 6 bytes per entry: [2B flags][4B IPv4]
+                    val len = resp.length
+                    if (len >= 56 && buf[0] == query[0] && buf[1] == query[1] && (buf[3].toInt() and 0x0F) == 0) {
+                        val b1 = buf[len - 4].toInt() and 0xFF
+                        val b2 = buf[len - 3].toInt() and 0xFF
+                        val b3 = buf[len - 2].toInt() and 0xFF
+                        val b4 = buf[len - 1].toInt() and 0xFF
+                        if (b1 != 0) "$b1.$b2.$b3.$b4" else null
+                    } else {
+                        resp.address?.hostAddress
+                    }
+                }
+            }.getOrNull()
+        }
+    }
+}

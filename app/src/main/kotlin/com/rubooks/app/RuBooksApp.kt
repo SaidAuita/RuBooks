@@ -1,0 +1,42 @@
+package com.rubooks.app
+
+import android.app.Application
+import com.rubooks.app.data.catalog.CatalogRepository
+import com.rubooks.app.data.library.LibraryScanner
+import com.rubooks.app.data.library.UserDatabase
+import com.rubooks.app.data.settings.SettingsRepository
+import com.rubooks.app.data.torrent.HomeServerManager
+import com.rubooks.app.data.torrent.SeederChecker
+import com.rubooks.app.data.torrent.SmbWatchClient
+import com.rubooks.app.data.torrent.WatchFolderExporter
+import com.rubooks.app.player.AudioPlayerController
+import com.rubooks.app.torrent.TorrentEngine
+
+class AppContainer(application: Application) {
+    val settingsRepository = SettingsRepository(application)
+    val catalogRepository = CatalogRepository(application)
+    val userDatabase = UserDatabase(application)
+    val seederChecker = SeederChecker()
+    val smbWatchClient = SmbWatchClient()
+    val watchFolderExporter = WatchFolderExporter(application, settingsRepository, smbWatchClient, userDatabase)
+    val homeServerManager = HomeServerManager(
+        application,
+        settingsRepository,
+        catalogRepository,
+        userDatabase,
+        smbWatchClient,
+    )
+    val libraryScanner = LibraryScanner(application, catalogRepository, userDatabase)
+    val torrentEngine = TorrentEngine(application, catalogRepository, userDatabase, settingsRepository)
+    val playerController = AudioPlayerController(application, userDatabase)
+}
+
+class RuBooksApp : Application() {
+    lateinit var container: AppContainer
+        private set
+
+    override fun onCreate() {
+        super.onCreate()
+        container = AppContainer(this)
+    }
+}

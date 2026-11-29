@@ -1,0 +1,103 @@
+package com.rubooks.app
+
+import com.rubooks.app.data.catalog.CatalogRepository
+import com.rubooks.app.data.library.AudioFileFormats
+import com.rubooks.app.data.model.HomeTrackedBook
+import com.rubooks.app.data.model.RemoteServerAudioFile
+import com.rubooks.app.data.model.RemoteServerBook
+import com.rubooks.app.data.settings.SmbWatchConfig
+import com.rubooks.app.data.torrent.BookFolderMatcher
+import com.rubooks.app.data.torrent.SmbWatchClient
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class RuBooksUnitTest {
+    @Test
+    fun `naturalCompare orders chapters numerically`() {
+        val raw = listOf("chapter_10.mp3", "chapter_2.mp3", "chapter_1.mp3", "chapter_20.mp3")
+        val sorted = raw.sortedWith { a, b -> AudioFileFormats.naturalCompare(a, b) }
+        assertEquals(
+            listOf("chapter_1.mp3", "chapter_2.mp3", "chapter_10.mp3", "chapter_20.mp3"),
+            sorted,
+        )
+    }
+
+    @Test
+    fun `isAudioFile detects supported audiobook formats`() {
+        assertTrue(AudioFileFormats.isAudioFile("01.mp3"))
+        assertTrue(AudioFileFormats.isAudioFile("Book.M4B"))
+        assertTrue(AudioFileFormats.isAudioFile("track.opus"))
+        assertFalse(AudioFileFormats.isAudioFile("cover.webp"))
+        assertFalse(AudioFileFormats.isAudioFile("info.txt"))
+    }
+
+    @Test
+    fun `extractFourDigitYear expands two-digit years and cleans duration`() {
+        assertEquals("2005", CatalogRepository.extractFourDigitYear("Автор - Книга [2005, MP3]", "", ""))
+        assertEquals("2005", CatalogRepository.extractFourDigitYear("Книга", "Год выпуска : 05", ""))
+        assertEquals("2005", CatalogRepository.extractFourDigitYear("Книга", "", "21-Май-05"))
+        assertEquals("21-Май-2005", CatalogRepository.formatRegistered("21-Май-05"))
+        assertEquals("21-Май-2005 14:20", CatalogRepository.formatRegistered("21-Май-05 14:20"))
+        assertEquals("21:13:25", CatalogRepository.cleanDuration("21:13:25 Описание : Текст"))
+    }
+
+    @Test
+    fun `smb path parser handles UNC and smb URLs`() {
+        assertEquals(Triple("server", "torrent_inbox", ""), SmbWatchConfig.parsePath("\\\\server\\torrent_inbox"))
+        assertEquals(Triple("server", "torrent_inbox", "books"), SmbWatchConfig.parsePath("smb://server/torrent_inbox/books/"))
+        assertEquals(Triple("192.168.1.50", "inbox", "ru/audio"), SmbWatchConfig.parsePath("//192.168.1.50/inbox/ru/audio"))
+        assertNull(SmbWatchConfig.parsePath("onlyhost"))
+
+        val cfg = SmbWatchConfig(host = "server", share = "torrent_inbox", subPath = "books")
+        assertEquals("\\\\server\\torrent_inbox\\books", cfg.formattedUncPath())
+    }
+
+    @Test
+    fun `nbns packet builder encodes server name correctly`() {
+        val pkt = SmbWatchClient.buildNbnsQueryPacket("server")
+        assertEquals(50, pkt.size) // 12 header + 34 encoded name + 4 QTYPE/QCLASS
+        assertTrue(SmbWatchClient.isIpv4Literal("192.168.1.10"))
+        assertFalse(SmbWatchClient.isIpv4Literal("server"))
+    }
+
+    @Test
+    fun `resolveCompletedTarget inherits base credentials and matches server folders`() {
+        val base = SmbWatchConfig(host = "server", share = "torrent_inbox", username = "said", password = "pwd")
+        val rel = SmbWatchConfig.resolveCompletedTarget(base, "torrent_done/books")
+        assertEquals("server", rel?.host)
+        assertEquals("torrent_done", rel?.share)
+        assertEquals("books", rel?.subPath)
+        assertEquals("said", rel?.username)
+
+        val unc = SmbWatchConfig.resolveCompletedTarget(base, "\\\\nas\\Audiobooks")
+        assertEquals("nas", unc?.host)
+        assertEquals("Audiobooks", unc?.share)
+
+        val tracked = HomeTrackedBook(
+            topicId = "6936764",
+            title = "Винтеркей Серж - Ревизор: возвращение в СССР 66",
+            author = "Винтеркей",
+        )
+        val remotes = listOf(
+            RemoteServerBook(
+                name = "Пелевин Виктор - A Sinistra",
+                relativePath = "Пелевин Виктор - A Sinistra",
+                isDirectory = true,
+                totalSizeBytes = 1000L,
+                files = listOf(RemoteServerAudioFile("a.mp3", "a.mp3", 1000L)),
+            ),
+            RemoteServerBook(
+                name = "Ревизор возвращение в СССР 66 [Сергей Уделов, 2026, MP3]",
+                relativePath = "Ревизор возвращение в СССР 66 [Сергей Уделов, 2026, MP3]",
+                isDirectory = true,
+                totalSizeBytes = 2000L,
+                files = listOf(RemoteServerAudioFile("01.mp3", "01.mp3", 2000L)),
+            ),
+        )
+        val matched = BookFolderMatcher.findMatch(tracked, remotes)
+        assertEquals("Ревизор возвращение в СССР 66 [Сергей Уделов, 2026, MP3]", matched?.name)
+    }
+}

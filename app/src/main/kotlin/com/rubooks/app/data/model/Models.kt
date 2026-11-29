@@ -1,0 +1,201 @@
+package com.rubooks.app.data.model
+
+import java.io.File
+
+enum class SortOrder(val label: String) {
+    SEEDERS("По сидам"),
+    TITLE("По названию"),
+    RECENT("Сначала новые"),
+}
+
+data class CatalogBook(
+    val topicId: String,
+    val title: String,
+    val author: String,
+    val category: String,
+    val size: String,
+    val seeders: Int,
+    val leechers: Int,
+    val magnetUrl: String?,
+    val torrentUrl: String?,
+    val coverUrl: String?,
+    val localCoverFile: File? = null,
+    val performer: String = "",
+    val series: String = "",
+    val genres: String = "",
+    val duration: String = "",
+    val bitrate: String = "",
+    val audioCodec: String = "",
+    val description: String = "",
+    val downloadsCount: Int? = null,
+    val registered: String = "",
+    val releaseYear: String = "",
+) {
+    val coverModel: Any?
+        get() = localCoverFile?.takeIf { it.exists() && it.length() > 0 } ?: coverUrl?.takeIf { it.isNotBlank() }
+
+    val hasMagnet: Boolean
+        get() = !magnetUrl.isNullOrBlank()
+}
+
+data class CatalogStats(
+    val dbPath: String? = null,
+    val coversDirPath: String? = null,
+    val totalBooks: Int = 0,
+    val withMagnet: Int = 0,
+    val withCoverUrl: Int = 0,
+    val localCoversCount: Int = 0,
+    val categories: List<String> = emptyList(),
+    val lastError: String? = null,
+)
+
+data class LiveSeedersResult(
+    val seeders: Int,
+    val leechers: Int,
+    val completed: Int = 0,
+    val source: String = "",
+    val isChecking: Boolean = false,
+    val error: String? = null,
+)
+
+enum class TorrentStateLabel(val title: String) {
+    CHECKING("Проверка"),
+    METADATA("Метаданные / поиск пиров"),
+    DOWNLOADING("Скачивание"),
+    SEEDING("Раздача (готово)"),
+    PAUSED("Пауза"),
+    ERROR("Ошибка"),
+}
+
+data class TorrentFileItem(
+    val index: Int,
+    val name: String,
+    val relativePath: String,
+    val absolutePath: String,
+    val sizeBytes: Long,
+    val downloadedBytes: Long,
+    val isAudio: Boolean,
+) {
+    val progress: Float
+        get() = if (sizeBytes > 0) (downloadedBytes.toFloat() / sizeBytes).coerceIn(0f, 1f) else 0f
+
+    val isComplete: Boolean
+        get() = sizeBytes > 0 && downloadedBytes >= sizeBytes && File(absolutePath).exists()
+}
+
+data class TorrentDownloadItem(
+    val infoHash: String,
+    val topicId: String?,
+    val title: String,
+    val author: String = "",
+    val coverModel: Any? = null,
+    val savePath: String,
+    val state: TorrentStateLabel,
+    val progress: Float,
+    val downloadSpeedBytesPerSec: Long,
+    val uploadSpeedBytesPerSec: Long,
+    val numPeers: Int,
+    val numSeeds: Int,
+    val totalBytes: Long,
+    val downloadedBytes: Long,
+    val files: List<TorrentFileItem> = emptyList(),
+    val errorMessage: String? = null,
+) {
+    val audioFiles: List<TorrentFileItem>
+        get() = files.filter { it.isAudio }
+
+    val readyAudioFiles: List<TorrentFileItem>
+        get() = audioFiles.filter { it.isComplete }
+
+    val firstAudioReady: Boolean
+        get() = audioFiles.firstOrNull()?.isComplete == true || readyAudioFiles.isNotEmpty()
+}
+
+data class LocalChapter(
+    val index: Int,
+    val title: String,
+    val filePath: String,
+    val sizeBytes: Long,
+)
+
+data class LocalBook(
+    val id: String,
+    val title: String,
+    val author: String,
+    val folderPath: String,
+    val coverModel: Any? = null,
+    val chapters: List<LocalChapter>,
+    val lastChapterIndex: Int = 0,
+    val lastPositionMs: Long = 0L,
+    val updatedAtMs: Long = 0L,
+    val isIncompleteTorrent: Boolean = false,
+) {
+    val totalChapters: Int
+        get() = chapters.size
+}
+
+data class SmbTestState(
+    val isTesting: Boolean = false,
+    val isSuccess: Boolean? = null,
+    val message: String? = null,
+)
+
+enum class HomeBookStatus {
+    SENT,
+    READY_ON_SERVER,
+    COPYING,
+    COPIED_TO_PHONE,
+}
+
+data class HomeTrackedBook(
+    val topicId: String,
+    val title: String,
+    val author: String = "",
+    val coverModel: Any? = null,
+    val magnetFileName: String = "",
+    val status: HomeBookStatus = HomeBookStatus.SENT,
+    val remotePath: String? = null,
+    val remoteSizeBytes: Long = 0L,
+    val remoteFilesCount: Int = 0,
+    val localPath: String? = null,
+    val sentAtMs: Long = 0L,
+    val updatedAtMs: Long = 0L,
+)
+
+data class RemoteServerAudioFile(
+    val relativePath: String,
+    val name: String,
+    val sizeBytes: Long,
+)
+
+data class RemoteServerBook(
+    val name: String,
+    val relativePath: String,
+    val isDirectory: Boolean,
+    val totalSizeBytes: Long,
+    val files: List<RemoteServerAudioFile>,
+    val matchedTopicId: String? = null,
+    val matchedTitle: String? = null,
+    val matchedAuthor: String? = null,
+    val coverModel: Any? = null,
+    val trackedStatus: HomeBookStatus? = null,
+)
+
+data class SmbCopyProgress(
+    val key: String,
+    val topicId: String?,
+    val title: String,
+    val coverModel: Any? = null,
+    val destPath: String,
+    val copiedBytes: Long,
+    val totalBytes: Long,
+    val filesDone: Int,
+    val totalFiles: Int,
+    val speedBytesPerSec: Long = 0L,
+    val readyAudioCount: Int = 0,
+    val isFinished: Boolean = false,
+    val errorMessage: String? = null,
+) {
+    val progress: Float
+        get() = if (totalBytes > 0L) (copiedBytes.toFloat() / totalBytes).coerceIn(0f, 1f) else 0f
+}

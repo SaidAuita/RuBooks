@@ -1,0 +1,26 @@
+# Gradle & Kotlin caches
+.gradle/
+.kotlin/
+build/
+**/build/
+local.properties
+
+# Android Studio / IDE
+.idea/
+*.iml
+.DS_Store
+Thumbs.db
+
+# Binaries & keystores
+*.apk
+*.aab
+*.ap_
+*.jks
+*.keystore
+
+# Local test databases, covers & snapshots (not for Git)
+test_data/
+*.db
+*.db-journal
+*.db-wal
+*.sqlite

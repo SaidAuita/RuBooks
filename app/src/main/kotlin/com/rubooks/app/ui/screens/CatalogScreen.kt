@@ -1,0 +1,599 @@
+package com.rubooks.app.ui.screens
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Clear
+import androidx.compose.material.icons.rounded.CloudDownload
+import androidx.compose.material.icons.rounded.CloudUpload
+import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.FolderOpen
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.SwapVert
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.rubooks.app.data.model.CatalogBook
+import com.rubooks.app.data.model.CatalogStats
+import com.rubooks.app.data.model.HomeBookStatus
+import com.rubooks.app.data.model.HomeTrackedBook
+import com.rubooks.app.data.model.LiveSeedersResult
+import com.rubooks.app.data.model.SortOrder
+import com.rubooks.app.ui.components.BookCoverImage
+import com.rubooks.app.ui.components.SeedersBadge
+
+@Composable
+fun CatalogScreen(
+    stats: CatalogStats,
+    query: String,
+    selectedCategory: String?,
+    onlyWithMagnet: Boolean,
+    onlyWithCover: Boolean,
+    sortOrder: SortOrder,
+    books: List<CatalogBook>,
+    isSearching: Boolean,
+    homeTrackedMap: Map<String, HomeTrackedBook>,
+    onQueryChange: (String) -> Unit,
+    onCategorySelected: (String?) -> Unit,
+    onToggleMagnet: () -> Unit,
+    onToggleCover: () -> Unit,
+    onSortChange: (SortOrder) -> Unit,
+    onBookClick: (CatalogBook) -> Unit,
+    onPickDatabase: () -> Unit,
+) {
+    var showCategoryMenu by remember { mutableStateOf(false) }
+    var showSortMenu by remember { mutableStateOf(false) }
+
+    Column(modifier = Modifier.fillMaxSize()) {
+        OutlinedTextField(
+            value = query,
+            onValueChange = onQueryChange,
+            placeholder = { Text("Поиск книги, автора или чтеца...") },
+            leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
+            trailingIcon = {
+                if (query.isNotEmpty()) {
+                    IconButton(onClick = { onQueryChange("") }) {
+                        Icon(Icons.Rounded.Clear, contentDescription = "Очистить")
+                    }
+                }
+            },
+            singleLine = true,
+            shape = RoundedCornerShape(14.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 8.dp),
+        )
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            FilterChip(
+                selected = onlyWithMagnet,
+                onClick = onToggleMagnet,
+                label = { Text("С magnet (${stats.withMagnet})") },
+            )
+            FilterChip(
+                selected = onlyWithCover,
+                onClick = onToggleCover,
+                label = { Text("С обложкой") },
+            )
+            Box {
+                FilterChip(
+                    selected = selectedCategory != null,
+                    onClick = { showCategoryMenu = true },
+                    label = { Text(selectedCategory?.take(22) ?: "Все жанры") },
+                )
+                DropdownMenu(
+                    expanded = showCategoryMenu,
+                    onDismissRequest = { showCategoryMenu = false },
+                ) {
+                    DropdownMenuItem(
+                        text = { Text("Все жанры (${stats.totalBooks})") },
+                        onClick = {
+                            onCategorySelected(null)
+                            showCategoryMenu = false
+                        },
+                    )
+                    stats.categories.forEach { cat ->
+                        DropdownMenuItem(
+                            text = { Text(cat) },
+                            onClick = {
+                                onCategorySelected(cat)
+                                showCategoryMenu = false
+                            },
+                        )
+                    }
+                }
+            }
+            Box {
+                FilterChip(
+                    selected = false,
+                    onClick = { showSortMenu = true },
+                    leadingIcon = { Icon(Icons.Rounded.SwapVert, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                    label = { Text(sortOrder.label) },
+                )
+                DropdownMenu(
+                    expanded = showSortMenu,
+                    onDismissRequest = { showSortMenu = false },
+                ) {
+                    SortOrder.entries.forEach { order ->
+                        DropdownMenuItem(
+                            text = { Text(order.label) },
+                            onClick = {
+                                onSortChange(order)
+                                showSortMenu = false
+                            },
+                        )
+                    }
+                }
+            }
+        }
+
+        if (isSearching) {
+            LinearProgressIndicator(modifier = Modifier.fillMaxWidth().padding(top = 4.dp))
+        }
+
+        if (stats.dbPath == null) {
+            Box(
+                modifier = Modifier.fillMaxSize().padding(24.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Card(modifier = Modifier.fillMaxWidth()) {
+                    Column(
+                        modifier = Modifier.padding(20.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Text(
+                            text = "База книг ещё не подключена",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        Text(
+                            text = "Поместите rubooks_catalog.db в Download/RuBooks/ или выберите файл базы вручную.",
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                        if (!stats.lastError.isNullOrBlank()) {
+                            Text(
+                                text = stats.lastError,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.error,
+                            )
+                        }
+                        Button(onClick = onPickDatabase) {
+                            Icon(Icons.Rounded.FolderOpen, contentDescription = null)
+                            Spacer(Modifier.width(8.dp))
+                            Text("Выбрать файл базы (.db)")
+                        }
+                    }
+                }
+            }
+        } else if (books.isEmpty() && !isSearching) {
+            Box(
+                modifier = Modifier.fillMaxSize().padding(24.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = "Ничего не найдено. Попробуйте другой запрос или снимите фильтры.",
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        } else {
+            LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                items(books, key = { it.topicId }) { book ->
+                    CatalogBookCard(
+                        book = book,
+                        homeStatus = homeTrackedMap[book.topicId]?.status,
+                        onClick = { onBookClick(book) },
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CatalogBookCard(
+    book: CatalogBook,
+    homeStatus: HomeBookStatus?,
+    onClick: () -> Unit,
+) {
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+        shape = RoundedCornerShape(14.dp),
+    ) {
+        Row(
+            modifier = Modifier.padding(12.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            BookCoverImage(
+                model = book.coverModel,
+                contentDescription = book.title,
+                modifier = Modifier.size(width = 70.dp, height = 98.dp),
+            )
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Text(
+                    text = book.title,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (book.author.isNotBlank()) {
+                    Text(
+                        text = book.author,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.primary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                if (book.performer.isNotBlank()) {
+                    Text(
+                        text = "Читает: ${book.performer}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    val metaText = buildList {
+                        if (book.releaseYear.isNotBlank()) add(book.releaseYear)
+                        if (book.size.isNotBlank()) add(book.size)
+                        if (book.duration.isNotBlank()) add(book.duration)
+                    }.joinToString(" • ")
+                    Text(
+                        text = metaText.ifBlank { book.category.take(24) },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    SeedersBadge(seeders = book.seeders, leechers = book.leechers)
+                }
+                if (homeStatus != null) {
+                    val statusLabel = when (homeStatus) {
+                        HomeBookStatus.SENT -> "Отправлено на сервер"
+                        HomeBookStatus.READY_ON_SERVER -> "Готово на сервере"
+                        HomeBookStatus.COPYING -> "Копируется с сервера"
+                        HomeBookStatus.COPIED_TO_PHONE -> "Скопировано с сервера"
+                    }
+                    Surface(
+                        color = Color(0xFFDFF5E3),
+                        shape = RoundedCornerShape(6.dp),
+                    ) {
+                        Text(
+                            text = statusLabel,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Color(0xFF1B5E20),
+                            fontWeight = FontWeight.Medium,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun BookDetailSheet(
+    book: CatalogBook,
+    liveSeeders: LiveSeedersResult?,
+    homeTracked: HomeTrackedBook?,
+    isSendingToHome: Boolean,
+    onDismiss: () -> Unit,
+    onCheckSeeders: (CatalogBook) -> Unit,
+    onStartDownload: (CatalogBook) -> Unit,
+    onSendToHomeSeedbox: (CatalogBook) -> Unit,
+    onFetchFromHomeServer: (CatalogBook) -> Unit,
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 28.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                BookCoverImage(
+                    model = book.coverModel,
+                    contentDescription = book.title,
+                    modifier = Modifier.size(width = 104.dp, height = 148.dp),
+                    cornerRadius = 12.dp,
+                )
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text(
+                        text = book.title,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    if (book.author.isNotBlank()) {
+                        Text(
+                            text = book.author,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                    }
+                    if (book.performer.isNotBlank()) {
+                        Text(
+                            text = "Читает: ${book.performer}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Text(
+                        text = book.category,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        SeedersBadge(seeders = book.seeders, leechers = book.leechers)
+                        if (book.size.isNotBlank()) {
+                            Text(
+                                text = book.size,
+                                style = MaterialTheme.typography.labelMedium,
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Live seeder check block
+            Surface(
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Row(
+                    modifier = Modifier.padding(12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Доступность раздачи",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        val infoText = when {
+                            liveSeeders == null -> "В базе: сидов ${book.seeders}, личей ${book.leechers}"
+                            liveSeeders.isChecking -> "Опрос трекеров..."
+                            liveSeeders.error != null -> liveSeeders.error
+                            else -> "Сейчас онлайн: сидов ${liveSeeders.seeders}, личей ${liveSeeders.leechers} (${liveSeeders.source})"
+                        }
+                        Text(
+                            text = infoText,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    if (liveSeeders?.isChecking == true) {
+                        CircularProgressIndicator(modifier = Modifier.size(24.dp), strokeWidth = 2.dp)
+                    } else {
+                        TextButton(
+                            onClick = { onCheckSeeders(book) },
+                            enabled = book.hasMagnet,
+                        ) {
+                            Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Проверить")
+                        }
+                    }
+                }
+            }
+
+            if (book.hasMagnet) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Button(
+                        onClick = {
+                            onStartDownload(book)
+                            onDismiss()
+                        },
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Скачать")
+                    }
+                    val sentGreenBg = Color(0xFFDFF5E3)
+                    val sentGreenFg = Color(0xFF1B5E20)
+                    val sentGreenBorder = Color(0xFF81C784)
+
+                    when {
+                        isSendingToHome -> {
+                            OutlinedButton(
+                                onClick = {},
+                                enabled = false,
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                                Spacer(Modifier.width(6.dp))
+                                Text("Отправка...")
+                            }
+                        }
+                        homeTracked?.status == HomeBookStatus.READY_ON_SERVER -> {
+                            Button(
+                                onClick = { onFetchFromHomeServer(book) },
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = Color(0xFFC8E6C9),
+                                    contentColor = sentGreenFg,
+                                ),
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Icon(Icons.Rounded.CloudDownload, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Забрать с сервера")
+                            }
+                        }
+                        homeTracked != null -> {
+                            val label = when (homeTracked.status) {
+                                HomeBookStatus.SENT -> "Отправлено"
+                                HomeBookStatus.COPYING -> "Копируется..."
+                                HomeBookStatus.COPIED_TO_PHONE -> "На телефоне"
+                                HomeBookStatus.READY_ON_SERVER -> "Забрать с сервера"
+                            }
+                            OutlinedButton(
+                                onClick = { onSendToHomeSeedbox(book) },
+                                colors = ButtonDefaults.outlinedButtonColors(
+                                    containerColor = sentGreenBg,
+                                    contentColor = sentGreenFg,
+                                ),
+                                border = BorderStroke(1.dp, sentGreenBorder),
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Icon(
+                                    imageVector = if (homeTracked.status == HomeBookStatus.COPIED_TO_PHONE) {
+                                        Icons.Rounded.CheckCircle
+                                    } else {
+                                        Icons.Rounded.Check
+                                    },
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Text(label)
+                            }
+                        }
+                        else -> {
+                            OutlinedButton(
+                                onClick = { onSendToHomeSeedbox(book) },
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Icon(Icons.Rounded.CloudUpload, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("На домашнюю")
+                            }
+                        }
+                    }
+                }
+            } else {
+                Text(
+                    text = "Для этой книги ещё не собрана magnet-ссылка (идёт наполнение базы парсером).",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                )
+            }
+
+            val techFacts = buildList {
+                if (book.releaseYear.isNotBlank()) add("Год: ${book.releaseYear}")
+                if (book.registered.isNotBlank()) add("Раздача: ${book.registered}")
+                if (book.series.isNotBlank()) add("Цикл: ${book.series}")
+                if (book.genres.isNotBlank()) add("Жанр: ${book.genres}")
+                if (book.duration.isNotBlank()) add("Длительность: ${book.duration}")
+                if (book.bitrate.isNotBlank()) add("Битрейт: ${book.bitrate}")
+                if (book.audioCodec.isNotBlank()) add("Кодек: ${book.audioCodec}")
+            }
+            if (techFacts.isNotEmpty()) {
+                HorizontalDivider()
+                techFacts.forEach { line ->
+                    Text(text = line, style = MaterialTheme.typography.bodySmall)
+                }
+            }
+
+            if (book.description.isNotBlank()) {
+                HorizontalDivider()
+                Text(
+                    text = "Описание",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Text(
+                    text = book.description,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+    }
+}

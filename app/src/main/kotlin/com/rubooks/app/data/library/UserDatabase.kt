@@ -1,0 +1,299 @@
+package com.rubooks.app.data.library
+
+import android.content.Context
+import android.database.sqlite.SQLiteDatabase
+import android.database.sqlite.SQLiteOpenHelper
+import com.rubooks.app.data.model.HomeBookStatus
+import com.rubooks.app.data.model.HomeTrackedBook
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+
+data class BookProgressRecord(
+    val bookId: String,
+    val title: String,
+    val author: String,
+    val folderPath: String,
+    val coverPath: String?,
+    val lastChapterIndex: Int,
+    val lastPositionMs: Long,
+    val totalChapters: Int,
+    val updatedAtMs: Long,
+)
+
+data class SavedTorrentRecord(
+    val infoHash: String,
+    val topicId: String?,
+    val title: String,
+    val author: String,
+    val coverUrl: String?,
+    val magnetUrl: String,
+    val savePath: String,
+)
+
+class UserDatabase(context: Context) : SQLiteOpenHelper(context, "rubooks_user.db", null, 2) {
+    override fun onCreate(db: SQLiteDatabase) {
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS book_progress (
+                book_id TEXT PRIMARY KEY NOT NULL,
+                title TEXT NOT NULL,
+                author TEXT NOT NULL,
+                folder_path TEXT NOT NULL,
+                cover_path TEXT,
+                last_chapter_index INTEGER NOT NULL DEFAULT 0,
+                last_position_ms INTEGER NOT NULL DEFAULT 0,
+                total_chapters INTEGER NOT NULL DEFAULT 0,
+                updated_at INTEGER NOT NULL DEFAULT 0
+            )
+            """.trimIndent(),
+        )
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS saved_torrents (
+                info_hash TEXT PRIMARY KEY NOT NULL,
+                topic_id TEXT,
+                title TEXT NOT NULL,
+                author TEXT NOT NULL,
+                cover_url TEXT,
+                magnet_url TEXT NOT NULL,
+                save_path TEXT NOT NULL,
+                created_at INTEGER NOT NULL DEFAULT 0
+            )
+            """.trimIndent(),
+        )
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS home_books (
+                topic_id TEXT PRIMARY KEY NOT NULL,
+                title TEXT NOT NULL,
+                author TEXT NOT NULL,
+                cover_url TEXT,
+                magnet_file_name TEXT NOT NULL,
+                status TEXT NOT NULL DEFAULT 'SENT',
+                remote_path TEXT,
+                remote_size_bytes INTEGER NOT NULL DEFAULT 0,
+                remote_files_count INTEGER NOT NULL DEFAULT 0,
+                local_path TEXT,
+                sent_at INTEGER NOT NULL DEFAULT 0,
+                updated_at INTEGER NOT NULL DEFAULT 0
+            )
+            """.trimIndent(),
+        )
+    }
+
+    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
+        onCreate(db)
+    }
+
+    suspend fun savePlaybackProgress(
+        bookId: String,
+        title: String,
+        author: String,
+        folderPath: String,
+        coverPath: String?,
+        chapterIndex: Int,
+        positionMs: Long,
+        totalChapters: Int,
+    ) = withContext(Dispatchers.IO) {
+        writableDatabase.execSQL(
+            """
+            INSERT INTO book_progress(
+                book_id, title, author, folder_path, cover_path,
+                last_chapter_index, last_position_ms, total_chapters, updated_at
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(book_id) DO UPDATE SET
+                title = excluded.title,
+                author = excluded.author,
+                folder_path = excluded.folder_path,
+                cover_path = COALESCE(excluded.cover_path, book_progress.cover_path),
+                last_chapter_index = excluded.last_chapter_index,
+                last_position_ms = excluded.last_position_ms,
+                total_chapters = excluded.total_chapters,
+                updated_at = excluded.updated_at
+            """.trimIndent(),
+            arrayOf<Any?>(
+                bookId,
+                title,
+                author,
+                folderPath,
+                coverPath,
+                chapterIndex,
+                positionMs,
+                totalChapters,
+                System.currentTimeMillis(),
+            ),
+        )
+    }
+
+    suspend fun getAllProgress(): Map<String, BookProgressRecord> = withContext(Dispatchers.IO) {
+        val map = mutableMapOf<String, BookProgressRecord>()
+        readableDatabase.rawQuery(
+            "SELECT book_id, title, author, folder_path, cover_path, last_chapter_index, last_position_ms, total_chapters, updated_at FROM book_progress",
+            null,
+        ).use { c ->
+            while (c.moveToNext()) {
+                val id = c.getString(0)
+                map[id] = BookProgressRecord(
+                    bookId = id,
+                    title = c.getString(1),
+                    author = c.getString(2),
+                    folderPath = c.getString(3),
+                    coverPath = c.getString(4),
+                    lastChapterIndex = c.getInt(5),
+                    lastPositionMs = c.getLong(6),
+                    totalChapters = c.getInt(7),
+                    updatedAtMs = c.getLong(8),
+                )
+            }
+        }
+        map
+    }
+
+    suspend fun saveTorrent(record: SavedTorrentRecord) = withContext(Dispatchers.IO) {
+        writableDatabase.execSQL(
+            """
+            INSERT INTO saved_torrents(info_hash, topic_id, title, author, cover_url, magnet_url, save_path, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(info_hash) DO UPDATE SET
+                topic_id = COALESCE(excluded.topic_id, saved_torrents.topic_id),
+                title = excluded.title,
+                author = excluded.author,
+                cover_url = COALESCE(excluded.cover_url, saved_torrents.cover_url),
+                magnet_url = excluded.magnet_url,
+                save_path = excluded.save_path
+            """.trimIndent(),
+            arrayOf<Any?>(
+                record.infoHash,
+                record.topicId,
+                record.title,
+                record.author,
+                record.coverUrl,
+                record.magnetUrl,
+                record.savePath,
+                System.currentTimeMillis(),
+            ),
+        )
+    }
+
+    suspend fun deleteTorrent(infoHash: String) = withContext(Dispatchers.IO) {
+        writableDatabase.delete("saved_torrents", "info_hash = ?", arrayOf(infoHash))
+    }
+
+    suspend fun getSavedTorrents(): List<SavedTorrentRecord> = withContext(Dispatchers.IO) {
+        val list = mutableListOf<SavedTorrentRecord>()
+        readableDatabase.rawQuery(
+            "SELECT info_hash, topic_id, title, author, cover_url, magnet_url, save_path FROM saved_torrents ORDER BY created_at DESC",
+            null,
+        ).use { c ->
+            while (c.moveToNext()) {
+                list.add(
+                    SavedTorrentRecord(
+                        infoHash = c.getString(0),
+                        topicId = c.getString(1),
+                        title = c.getString(2),
+                        author = c.getString(3),
+                        coverUrl = c.getString(4),
+                        magnetUrl = c.getString(5),
+                        savePath = c.getString(6),
+                    ),
+                )
+            }
+        }
+        list
+    }
+
+    suspend fun upsertHomeSent(
+        topicId: String,
+        title: String,
+        author: String,
+        coverUrl: String?,
+        magnetFileName: String,
+    ) = withContext(Dispatchers.IO) {
+        val now = System.currentTimeMillis()
+        writableDatabase.execSQL(
+            """
+            INSERT INTO home_books(
+                topic_id, title, author, cover_url, magnet_file_name, status, sent_at, updated_at
+            )
+            VALUES (?, ?, ?, ?, ?, 'SENT', ?, ?)
+            ON CONFLICT(topic_id) DO UPDATE SET
+                title = excluded.title,
+                author = excluded.author,
+                cover_url = COALESCE(excluded.cover_url, home_books.cover_url),
+                magnet_file_name = excluded.magnet_file_name,
+                status = CASE
+                    WHEN home_books.status = 'COPIED_TO_PHONE' THEN 'COPIED_TO_PHONE'
+                    WHEN home_books.status = 'READY_ON_SERVER' THEN 'READY_ON_SERVER'
+                    ELSE 'SENT'
+                END,
+                sent_at = excluded.sent_at,
+                updated_at = excluded.updated_at
+            """.trimIndent(),
+            arrayOf<Any?>(topicId, title, author, coverUrl, magnetFileName, now, now),
+        )
+    }
+
+    suspend fun updateHomeBookState(
+        topicId: String,
+        status: HomeBookStatus,
+        remotePath: String? = null,
+        remoteSizeBytes: Long? = null,
+        remoteFilesCount: Int? = null,
+        localPath: String? = null,
+    ) = withContext(Dispatchers.IO) {
+        val now = System.currentTimeMillis()
+        writableDatabase.execSQL(
+            """
+            UPDATE home_books
+            SET status = ?,
+                remote_path = COALESCE(?, remote_path),
+                remote_size_bytes = COALESCE(?, remote_size_bytes),
+                remote_files_count = COALESCE(?, remote_files_count),
+                local_path = COALESCE(?, local_path),
+                updated_at = ?
+            WHERE topic_id = ?
+            """.trimIndent(),
+            arrayOf<Any?>(status.name, remotePath, remoteSizeBytes, remoteFilesCount, localPath, now, topicId),
+        )
+    }
+
+    suspend fun getHomeBooks(): List<HomeTrackedBook> = withContext(Dispatchers.IO) {
+        val list = mutableListOf<HomeTrackedBook>()
+        readableDatabase.rawQuery(
+            """
+            SELECT topic_id, title, author, cover_url, magnet_file_name, status,
+                   remote_path, remote_size_bytes, remote_files_count, local_path, sent_at, updated_at
+            FROM home_books
+            ORDER BY updated_at DESC
+            """.trimIndent(),
+            null,
+        ).use { c ->
+            while (c.moveToNext()) {
+                val statusStr = c.getString(5)
+                val status = runCatching { HomeBookStatus.valueOf(statusStr) }.getOrDefault(HomeBookStatus.SENT)
+                list.add(
+                    HomeTrackedBook(
+                        topicId = c.getString(0),
+                        title = c.getString(1),
+                        author = c.getString(2),
+                        coverModel = c.getString(3),
+                        magnetFileName = c.getString(4),
+                        status = status,
+                        remotePath = c.getString(6),
+                        remoteSizeBytes = c.getLong(7),
+                        remoteFilesCount = c.getInt(8),
+                        localPath = c.getString(9),
+                        sentAtMs = c.getLong(10),
+                        updatedAtMs = c.getLong(11),
+                    ),
+                )
+            }
+        }
+        list
+    }
+
+    suspend fun deleteHomeBook(topicId: String) = withContext(Dispatchers.IO) {
+        writableDatabase.delete("home_books", "topic_id = ?", arrayOf(topicId))
+    }
+}

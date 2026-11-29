@@ -1,0 +1,351 @@
+package com.rubooks.app
+
+import android.Manifest
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.os.Environment
+import android.provider.Settings
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.viewModels
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.LibraryBooks
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Text
+import androidx.compose.material3.TopAppBar
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.rubooks.app.data.model.TorrentStateLabel
+import com.rubooks.app.ui.MainViewModel
+import com.rubooks.app.ui.screens.BookDetailSheet
+import com.rubooks.app.ui.screens.CatalogScreen
+import com.rubooks.app.ui.screens.DownloadsScreen
+import com.rubooks.app.ui.screens.FullPlayerSheet
+import com.rubooks.app.ui.screens.LibraryScreen
+import com.rubooks.app.ui.screens.MiniPlayerBar
+import com.rubooks.app.ui.screens.SettingsScreen
+import com.rubooks.app.ui.theme.RuBooksTheme
+
+class MainActivity : ComponentActivity() {
+    private val viewModel: MainViewModel by viewModels()
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+        setContent {
+            RuBooksTheme {
+                RuBooksRoot(viewModel = viewModel)
+            }
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        viewModel.refreshAll()
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun RuBooksRoot(viewModel: MainViewModel) {
+    val context = LocalContext.current
+    val snackbarHostState = remember { SnackbarHostState() }
+
+    val stats by viewModel.catalogStats.collectAsStateWithLifecycle()
+    val query by viewModel.searchQuery.collectAsStateWithLifecycle()
+    val selectedCategory by viewModel.selectedCategory.collectAsStateWithLifecycle()
+    val onlyWithMagnet by viewModel.onlyWithMagnet.collectAsStateWithLifecycle()
+    val onlyWithCover by viewModel.onlyWithCover.collectAsStateWithLifecycle()
+    val sortOrder by viewModel.sortOrder.collectAsStateWithLifecycle()
+    val books by viewModel.catalogBooks.collectAsStateWithLifecycle()
+    val isSearching by viewModel.isSearching.collectAsStateWithLifecycle()
+    val selectedBook by viewModel.selectedBook.collectAsStateWithLifecycle()
+    val liveSeeders by viewModel.liveSeeders.collectAsStateWithLifecycle()
+    val downloads by viewModel.downloads.collectAsStateWithLifecycle()
+    val localBooks by viewModel.localBooks.collectAsStateWithLifecycle()
+    val playerState by viewModel.playerState.collectAsStateWithLifecycle()
+    val settings by viewModel.settings.collectAsStateWithLifecycle()
+    val smbTestStatus by viewModel.smbTestStatus.collectAsStateWithLifecycle()
+    val completedSmbTestStatus by viewModel.completedSmbTestStatus.collectAsStateWithLifecycle()
+    val homeTrackedBooks by viewModel.homeTrackedBooks.collectAsStateWithLifecycle()
+    val remoteServerBooks by viewModel.remoteServerBooks.collectAsStateWithLifecycle()
+    val smbCopyJobs by viewModel.smbCopyJobs.collectAsStateWithLifecycle()
+    val isCheckingHomeServer by viewModel.isCheckingHomeServer.collectAsStateWithLifecycle()
+    val homeServerError by viewModel.homeServerError.collectAsStateWithLifecycle()
+    val sendingToHomeTopicIds by viewModel.sendingToHomeTopicIds.collectAsStateWithLifecycle()
+    val homeTrackedMap = remember(homeTrackedBooks) { homeTrackedBooks.associateBy { it.topicId } }
+
+    var selectedTab by rememberSaveable { mutableIntStateOf(0) }
+    var showFullPlayer by remember { mutableStateOf(false) }
+
+    val permissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions(),
+    ) { }
+
+    LaunchedEffect(Unit) {
+        val needed = buildList {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                if (ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+                    add(Manifest.permission.POST_NOTIFICATIONS)
+                }
+                if (ContextCompat.checkSelfPermission(context, Manifest.permission.READ_MEDIA_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                    add(Manifest.permission.READ_MEDIA_AUDIO)
+                }
+            }
+        }
+        if (needed.isNotEmpty()) {
+            permissionLauncher.launch(needed.toTypedArray())
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        viewModel.messages.collect { msg ->
+            snackbarHostState.showSnackbar(msg)
+        }
+    }
+
+    val dbPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) viewModel.importCatalogDb(uri)
+    }
+
+    val downloadFolderPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+        if (uri != null) {
+            runCatching {
+                context.contentResolver.takePersistableUriPermission(
+                    uri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
+                )
+            }
+            viewModel.setDownloadFolderFromTreeUri(uri)
+        }
+    }
+
+    val libraryFolderPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+        if (uri != null) {
+            viewModel.addExtraLibraryFolderFromTreeUri(uri)
+        }
+    }
+
+    val watchFolderPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+        if (uri != null) {
+            runCatching {
+                context.contentResolver.takePersistableUriPermission(
+                    uri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
+                )
+            }
+            viewModel.setWatchFolderUri(uri)
+        }
+    }
+
+    val activeDownloadsCount = downloads.count {
+        it.state == TorrentStateLabel.DOWNLOADING || it.state == TorrentStateLabel.METADATA
+    }
+
+    val tabTitles = listOf("Каталог", "Загрузки", "Мои книги", "Настройки")
+
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = { Text(tabTitles[selectedTab]) },
+            )
+        },
+        snackbarHost = { SnackbarHost(snackbarHostState) },
+        bottomBar = {
+            Column {
+                MiniPlayerBar(
+                    state = playerState,
+                    onTogglePlay = viewModel::togglePlayPause,
+                    onOpenFullPlayer = { showFullPlayer = true },
+                )
+                NavigationBar {
+                    NavigationBarItem(
+                        selected = selectedTab == 0,
+                        onClick = { selectedTab = 0 },
+                        icon = { Icon(Icons.Rounded.Search, contentDescription = null) },
+                        label = { Text("Каталог") },
+                    )
+                    NavigationBarItem(
+                        selected = selectedTab == 1,
+                        onClick = { selectedTab = 1 },
+                        icon = {
+                            BadgedBox(
+                                badge = {
+                                    if (activeDownloadsCount > 0) {
+                                        Badge { Text("$activeDownloadsCount") }
+                                    }
+                                },
+                            ) {
+                                Icon(Icons.Rounded.Download, contentDescription = null)
+                            }
+                        },
+                        label = { Text("Загрузки") },
+                    )
+                    NavigationBarItem(
+                        selected = selectedTab == 2,
+                        onClick = {
+                            selectedTab = 2
+                            viewModel.refreshLibrary()
+                        },
+                        icon = { Icon(Icons.Rounded.LibraryBooks, contentDescription = null) },
+                        label = { Text("Книги") },
+                    )
+                    NavigationBarItem(
+                        selected = selectedTab == 3,
+                        onClick = { selectedTab = 3 },
+                        icon = { Icon(Icons.Rounded.Settings, contentDescription = null) },
+                        label = { Text("Настройки") },
+                    )
+                }
+            }
+        },
+    ) { innerPadding ->
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding),
+        ) {
+            when (selectedTab) {
+                0 -> CatalogScreen(
+                    stats = stats,
+                    query = query,
+                    selectedCategory = selectedCategory,
+                    onlyWithMagnet = onlyWithMagnet,
+                    onlyWithCover = onlyWithCover,
+                    sortOrder = sortOrder,
+                    books = books,
+                    isSearching = isSearching,
+                    homeTrackedMap = homeTrackedMap,
+                    onQueryChange = viewModel::updateSearchQuery,
+                    onCategorySelected = viewModel::selectCategory,
+                    onToggleMagnet = viewModel::toggleOnlyWithMagnet,
+                    onToggleCover = viewModel::toggleOnlyWithCover,
+                    onSortChange = viewModel::setSortOrder,
+                    onBookClick = viewModel::openBookDetails,
+                    onPickDatabase = { dbPicker.launch(arrayOf("*/*")) },
+                )
+                1 -> DownloadsScreen(
+                    downloads = downloads,
+                    completedSmbConfigured = settings.toCompletedSmbConfig() != null,
+                    homeTrackedBooks = homeTrackedBooks,
+                    remoteServerBooks = remoteServerBooks,
+                    smbCopyJobs = smbCopyJobs,
+                    isCheckingHomeServer = isCheckingHomeServer,
+                    homeServerError = homeServerError,
+                    onPause = viewModel::pauseTorrent,
+                    onResume = viewModel::resumeTorrent,
+                    onDelete = viewModel::deleteTorrent,
+                    onPlayReady = { item ->
+                        viewModel.playFromTorrent(item)
+                        showFullPlayer = true
+                    },
+                    onRefreshHomeServer = viewModel::refreshHomeServer,
+                    onCopyRemoteBook = viewModel::copyRemoteBookToPhone,
+                    onRemoveHomeTracked = viewModel::removeTrackedHomeBook,
+                    onOpenLibraryTab = {
+                        selectedTab = 2
+                        viewModel.refreshLibrary()
+                    },
+                )
+                2 -> LibraryScreen(
+                    books = localBooks,
+                    onRefresh = viewModel::refreshLibrary,
+                    onAddFolder = { libraryFolderPicker.launch(null) },
+                    onPlayBook = { book ->
+                        viewModel.playLocalBook(book)
+                        showFullPlayer = true
+                    },
+                )
+                3 -> SettingsScreen(
+                    stats = stats,
+                    settings = settings,
+                    smbTestStatus = smbTestStatus,
+                    completedSmbTestStatus = completedSmbTestStatus,
+                    hasAllFilesAccess = Environment.isExternalStorageManager(),
+                    onImportDatabase = { dbPicker.launch(arrayOf("*/*")) },
+                    onReloadCatalog = viewModel::refreshAll,
+                    onPickDownloadFolder = { downloadFolderPicker.launch(null) },
+                    onAddLibraryFolder = { libraryFolderPicker.launch(null) },
+                    onRemoveLibraryFolder = viewModel::removeExtraLibraryFolder,
+                    onPickWatchFolder = { watchFolderPicker.launch(null) },
+                    onWatchModeChange = viewModel::setWatchTargetMode,
+                    onSaveSmbConfig = viewModel::saveSmbConfig,
+                    onTestSmbConnection = viewModel::testSmbConnection,
+                    onClearSmbTestStatus = viewModel::clearSmbTestStatus,
+                    onSaveCompletedSmbPath = viewModel::saveCompletedSmbPath,
+                    onTestCompletedSmbPath = viewModel::testCompletedSmbPath,
+                    onClearCompletedSmbTestStatus = viewModel::clearCompletedSmbTestStatus,
+                    onToggleHomeAutoCheck = viewModel::setHomeSyncAutoCheck,
+                    onRequestAllFilesAccess = {
+                        val intent = Intent(
+                            Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                            Uri.parse("package:${context.packageName}"),
+                        )
+                        context.startActivity(intent)
+                    },
+                    onToggleWifiOnly = viewModel::setWifiOnly,
+                )
+            }
+        }
+    }
+
+    selectedBook?.let { book ->
+        BookDetailSheet(
+            book = book,
+            liveSeeders = liveSeeders,
+            homeTracked = homeTrackedMap[book.topicId],
+            isSendingToHome = sendingToHomeTopicIds.contains(book.topicId),
+            onDismiss = viewModel::closeBookDetails,
+            onCheckSeeders = viewModel::checkLiveSeeders,
+            onStartDownload = {
+                viewModel.startDownload(it)
+                selectedTab = 1
+            },
+            onSendToHomeSeedbox = viewModel::sendToHomeWatchFolder,
+            onFetchFromHomeServer = viewModel::fetchReadyBookFromServer,
+        )
+    }
+
+    if (showFullPlayer && playerState.hasActiveBook) {
+        FullPlayerSheet(
+            state = playerState,
+            onDismiss = { showFullPlayer = false },
+            onTogglePlay = viewModel::togglePlayPause,
+            onSeekTo = viewModel::seekTo,
+            onSeekRelative = viewModel::seekRelative,
+            onSelectChapter = viewModel::selectChapter,
+            onSetSpeed = viewModel::setPlaybackSpeed,
+        )
+    }
+}

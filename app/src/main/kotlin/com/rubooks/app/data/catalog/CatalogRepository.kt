@@ -1,0 +1,416 @@
+package com.rubooks.app.data.catalog
+
+import android.content.Context
+import android.database.sqlite.SQLiteDatabase
+import android.net.Uri
+import android.os.Environment
+import android.util.Log
+import com.rubooks.app.data.model.CatalogBook
+import com.rubooks.app.data.model.CatalogStats
+import com.rubooks.app.data.model.SortOrder
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import java.io.File
+
+class CatalogRepository(private val context: Context) {
+    private val dbMutex = Mutex()
+    private var db: SQLiteDatabase? = null
+    private var activeDbFile: File? = null
+    private var hasDetailsTable: Boolean = false
+    private var lastError: String? = null
+
+    private val coverExtensions = listOf("webp", "jpg", "jpeg", "png", "gif")
+
+    fun findCoverDirs(): List<File> {
+        val candidates = buildList {
+            add(File(context.filesDir, "catalog/covers"))
+            context.getExternalFilesDir(null)?.let { add(File(it, "catalog/covers")) }
+            add(File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "RuBooks/covers"))
+        }
+        return candidates.filter { it.exists() && it.isDirectory }.distinctBy { it.absolutePath }
+    }
+
+    fun resolveLocalCover(topicId: String): File? {
+        val cleanId = topicId.trim()
+        if (cleanId.isEmpty()) return null
+        for (dir in findCoverDirs()) {
+            for (ext in coverExtensions) {
+                val f = File(dir, "$cleanId.$ext")
+                if (f.exists() && f.isFile && f.length() > 0) {
+                    return f
+                }
+            }
+        }
+        return null
+    }
+
+    private fun discoverDatabaseFile(): File? {
+        val candidates = buildList {
+            add(File(context.filesDir, "catalog/rubooks_catalog.db"))
+            context.getExternalFilesDir(null)?.let { add(File(it, "catalog/rubooks_catalog.db")) }
+            add(File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "RuBooks/rubooks_catalog.db"))
+            add(File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "RuBooks/jabook_catalog_portable.db"))
+            add(File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "RuBooks/jabook_cached_topics.db"))
+        }
+        return candidates.firstOrNull { it.exists() && it.isFile && it.length() > 0 && it.canRead() }
+    }
+
+    private fun ensureOpenLocked(): SQLiteDatabase? {
+        val current = db
+        if (current != null && current.isOpen) {
+            return current
+        }
+        val file = discoverDatabaseFile()
+        if (file == null) {
+            lastError = "Файл rubooks_catalog.db не найден в стандартных папках"
+            return null
+        }
+        return try {
+            val opened = SQLiteDatabase.openDatabase(
+                file.absolutePath,
+                null,
+                SQLiteDatabase.OPEN_READONLY or SQLiteDatabase.NO_LOCALIZED_COLLATORS,
+            )
+            hasDetailsTable = checkTableExists(opened, "topic_details")
+            activeDbFile = file
+            lastError = null
+            db = opened
+            opened
+        } catch (e: Exception) {
+            Log.e("RuBooksCatalog", "Failed to open DB at ${file.absolutePath}", e)
+            lastError = "${file.name}: ${e.message}"
+            null
+        }
+    }
+
+    private fun checkTableExists(database: SQLiteDatabase, tableName: String): Boolean {
+        return database.rawQuery(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name=?",
+            arrayOf(tableName),
+        ).use { cursor -> cursor.moveToFirst() }
+    }
+
+    suspend fun reload() = withContext(Dispatchers.IO) {
+        dbMutex.withLock {
+            runCatching { db?.close() }
+            db = null
+            activeDbFile = null
+            ensureOpenLocked()
+        }
+    }
+
+    suspend fun importDatabaseFromUri(uri: Uri): Result<CatalogStats> = withContext(Dispatchers.IO) {
+        runCatching {
+            val targetDir = File(context.filesDir, "catalog").apply { mkdirs() }
+            val tempFile = File(targetDir, "rubooks_catalog.tmp.db")
+            val destFile = File(targetDir, "rubooks_catalog.db")
+
+            context.contentResolver.openInputStream(uri)?.use { input ->
+                tempFile.outputStream().use { output ->
+                    input.copyTo(output, bufferSize = 64 * 1024)
+                }
+            } ?: error("Не удалось открыть выбранный файл")
+
+            // Validate SQLite schema before replacing
+            val testDb = SQLiteDatabase.openDatabase(
+                tempFile.absolutePath,
+                null,
+                SQLiteDatabase.OPEN_READONLY or SQLiteDatabase.NO_LOCALIZED_COLLATORS,
+            )
+            val valid = try {
+                checkTableExists(testDb, "cached_topics")
+            } finally {
+                testDb.close()
+            }
+            require(valid) { "В файле нет таблицы cached_topics" }
+
+            dbMutex.withLock {
+                runCatching { db?.close() }
+                db = null
+                if (destFile.exists()) destFile.delete()
+                check(tempFile.renameTo(destFile)) { "Не удалось сохранить файл базы" }
+                ensureOpenLocked()
+            }
+            getStats()
+        }
+    }
+
+    suspend fun getStats(): CatalogStats = withContext(Dispatchers.IO) {
+        dbMutex.withLock {
+            val database = ensureOpenLocked()
+            val coverDirs = findCoverDirs()
+            val localCovers = coverDirs.firstOrNull()?.listFiles()?.count { it.isFile } ?: 0
+            if (database == null) {
+                return@withContext CatalogStats(
+                    coversDirPath = coverDirs.firstOrNull()?.absolutePath,
+                    localCoversCount = localCovers,
+                    lastError = lastError,
+                )
+            }
+            val total = database.rawQuery("SELECT COUNT(*) FROM cached_topics", null).use { c ->
+                if (c.moveToFirst()) c.getInt(0) else 0
+            }
+            val withMagnet = database.rawQuery(
+                "SELECT COUNT(*) FROM cached_topics WHERE magnet_url IS NOT NULL AND magnet_url != ''",
+                null,
+            ).use { c -> if (c.moveToFirst()) c.getInt(0) else 0 }
+            val withCoverUrl = database.rawQuery(
+                "SELECT COUNT(*) FROM cached_topics WHERE cover_url IS NOT NULL AND cover_url != ''",
+                null,
+            ).use { c -> if (c.moveToFirst()) c.getInt(0) else 0 }
+            val categories = mutableListOf<String>()
+            database.rawQuery(
+                "SELECT DISTINCT category FROM cached_topics WHERE category != '' ORDER BY category ASC",
+                null,
+            ).use { c ->
+                while (c.moveToNext()) {
+                    categories.add(c.getString(0))
+                }
+            }
+
+            CatalogStats(
+                dbPath = activeDbFile?.absolutePath,
+                coversDirPath = coverDirs.firstOrNull()?.absolutePath,
+                totalBooks = total,
+                withMagnet = withMagnet,
+                withCoverUrl = withCoverUrl,
+                localCoversCount = localCovers,
+                categories = categories,
+            )
+        }
+    }
+
+    suspend fun searchBooks(
+        query: String,
+        category: String? = null,
+        onlyWithMagnet: Boolean = false,
+        onlyWithCover: Boolean = false,
+        sortOrder: SortOrder = SortOrder.SEEDERS,
+        limit: Int = 80,
+        offset: Int = 0,
+    ): List<CatalogBook> = withContext(Dispatchers.IO) {
+        dbMutex.withLock {
+            val database = ensureOpenLocked() ?: return@withContext emptyList()
+            val whereClauses = mutableListOf<String>()
+            val args = mutableListOf<String>()
+
+            val tokens = query.trim().split(Regex("\\s+")).filter { it.isNotBlank() }
+            for (token in tokens) {
+                val pattern = "%$token%"
+                if (hasDetailsTable) {
+                    whereClauses.add("(c.title LIKE ? OR c.author LIKE ? OR COALESCE(d.performer, '') LIKE ? OR COALESCE(d.series, '') LIKE ?)")
+                    args.add(pattern)
+                    args.add(pattern)
+                    args.add(pattern)
+                    args.add(pattern)
+                } else {
+                    whereClauses.add("(c.title LIKE ? OR c.author LIKE ?)")
+                    args.add(pattern)
+                    args.add(pattern)
+                }
+            }
+
+            if (!category.isNullOrBlank()) {
+                whereClauses.add("c.category = ?")
+                args.add(category)
+            }
+            if (onlyWithMagnet) {
+                whereClauses.add("c.magnet_url IS NOT NULL AND c.magnet_url != ''")
+            }
+            if (onlyWithCover) {
+                whereClauses.add("c.cover_url IS NOT NULL AND c.cover_url != ''")
+            }
+
+            val whereSql = if (whereClauses.isEmpty()) "1=1" else whereClauses.joinToString(" AND ")
+            val orderSql = when (sortOrder) {
+                SortOrder.SEEDERS ->
+                    "CASE WHEN c.magnet_url IS NOT NULL AND c.magnet_url != '' THEN 0 ELSE 1 END ASC, c.seeders DESC, CAST(c.topic_id AS INTEGER) DESC"
+                SortOrder.TITLE -> "c.title ASC"
+                SortOrder.RECENT -> "CAST(c.topic_id AS INTEGER) DESC"
+            }
+
+            val sql = if (hasDetailsTable) {
+                """
+                SELECT c.topic_id, c.title, c.author, c.category, c.size, c.seeders, c.leechers,
+                       c.magnet_url, c.torrent_url, c.cover_url,
+                       COALESCE(d.performer, ''), COALESCE(d.series, ''), COALESCE(d.genres, ''),
+                       COALESCE(d.duration, ''), COALESCE(d.bitrate, ''), COALESCE(d.audio_codec, ''),
+                       COALESCE(d.description, ''), d.downloads, COALESCE(d.registered, ''),
+                       COALESCE(d.raw_title, '')
+                FROM cached_topics c
+                LEFT JOIN topic_details d ON d.topic_id = c.topic_id
+                WHERE $whereSql
+                ORDER BY $orderSql
+                LIMIT $limit OFFSET $offset
+                """.trimIndent()
+            } else {
+                """
+                SELECT c.topic_id, c.title, c.author, c.category, c.size, c.seeders, c.leechers,
+                       c.magnet_url, c.torrent_url, c.cover_url,
+                       '', '', '', '', '', '', '', NULL, '', ''
+                FROM cached_topics c
+                WHERE $whereSql
+                ORDER BY $orderSql
+                LIMIT $limit OFFSET $offset
+                """.trimIndent()
+            }
+
+            val result = mutableListOf<CatalogBook>()
+            database.rawQuery(sql, args.toTypedArray()).use { cursor ->
+                while (cursor.moveToNext()) {
+                    val topicId = cursor.getString(0)
+                    val rawDuration = cursor.getString(13)
+                    val description = cursor.getString(16)
+                    val registered = cursor.getString(18)
+                    val rawTitle = cursor.getString(19)
+                    result.add(
+                        CatalogBook(
+                            topicId = topicId,
+                            title = cursor.getString(1),
+                            author = cursor.getString(2),
+                            category = cursor.getString(3),
+                            size = cursor.getString(4),
+                            seeders = cursor.getInt(5),
+                            leechers = cursor.getInt(6),
+                            magnetUrl = cursor.getString(7),
+                            torrentUrl = cursor.getString(8),
+                            coverUrl = cursor.getString(9),
+                            localCoverFile = resolveLocalCover(topicId),
+                            performer = cursor.getString(10),
+                            series = cursor.getString(11),
+                            genres = cursor.getString(12),
+                            duration = cleanDuration(rawDuration),
+                            bitrate = cursor.getString(14),
+                            audioCodec = cursor.getString(15),
+                            description = description,
+                            downloadsCount = if (cursor.isNull(17)) null else cursor.getInt(17),
+                            registered = formatRegistered(registered),
+                            releaseYear = extractFourDigitYear(rawTitle, description, registered),
+                        ),
+                    )
+                }
+            }
+            result
+        }
+    }
+
+    suspend fun getBookById(topicId: String): CatalogBook? = withContext(Dispatchers.IO) {
+        dbMutex.withLock {
+            val database = ensureOpenLocked() ?: return@withContext null
+            val sql = if (hasDetailsTable) {
+                """
+                SELECT c.topic_id, c.title, c.author, c.category, c.size, c.seeders, c.leechers,
+                       c.magnet_url, c.torrent_url, c.cover_url,
+                       COALESCE(d.performer, ''), COALESCE(d.series, ''), COALESCE(d.genres, ''),
+                       COALESCE(d.duration, ''), COALESCE(d.bitrate, ''), COALESCE(d.audio_codec, ''),
+                       COALESCE(d.description, ''), d.downloads, COALESCE(d.registered, ''),
+                       COALESCE(d.raw_title, '')
+                FROM cached_topics c
+                LEFT JOIN topic_details d ON d.topic_id = c.topic_id
+                WHERE c.topic_id = ?
+                LIMIT 1
+                """.trimIndent()
+            } else {
+                """
+                SELECT c.topic_id, c.title, c.author, c.category, c.size, c.seeders, c.leechers,
+                       c.magnet_url, c.torrent_url, c.cover_url,
+                       '', '', '', '', '', '', '', NULL, '', ''
+                FROM cached_topics c
+                WHERE c.topic_id = ?
+                LIMIT 1
+                """.trimIndent()
+            }
+            database.rawQuery(sql, arrayOf(topicId)).use { cursor ->
+                if (!cursor.moveToFirst()) return@withContext null
+                val rawDuration = cursor.getString(13)
+                val description = cursor.getString(16)
+                val registered = cursor.getString(18)
+                val rawTitle = cursor.getString(19)
+                CatalogBook(
+                    topicId = cursor.getString(0),
+                    title = cursor.getString(1),
+                    author = cursor.getString(2),
+                    category = cursor.getString(3),
+                    size = cursor.getString(4),
+                    seeders = cursor.getInt(5),
+                    leechers = cursor.getInt(6),
+                    magnetUrl = cursor.getString(7),
+                    torrentUrl = cursor.getString(8),
+                    coverUrl = cursor.getString(9),
+                    localCoverFile = resolveLocalCover(topicId),
+                    performer = cursor.getString(10),
+                    series = cursor.getString(11),
+                    genres = cursor.getString(12),
+                    duration = cleanDuration(rawDuration),
+                    bitrate = cursor.getString(14),
+                    audioCodec = cursor.getString(15),
+                    description = description,
+                    downloadsCount = if (cursor.isNull(17)) null else cursor.getInt(17),
+                    registered = formatRegistered(registered),
+                    releaseYear = extractFourDigitYear(rawTitle, description, registered),
+                )
+            }
+        }
+    }
+
+    companion object {
+        internal fun cleanDuration(raw: String): String {
+            val trimmed = raw.trim()
+            if (trimmed.isEmpty()) return ""
+            val cut = trimmed.substringBefore("Описание").substringBefore("Доп.").trim()
+            val timeMatch = Regex("\\b\\d{1,3}:\\d{2}(?::\\d{2})?\\b").find(cut)
+            if (timeMatch != null) return timeMatch.value
+            return cut.take(24).trim()
+        }
+
+        internal fun expandTwoDigitYear(twoDigits: Int): String {
+            val full = if (twoDigits <= 35) 2000 + twoDigits else 1900 + twoDigits
+            return full.toString()
+        }
+
+        internal fun formatRegistered(raw: String): String {
+            val text = raw.trim()
+            if (text.isEmpty()) return ""
+            // Convert DD-Ммм-YY -> DD-Ммм-YYYY (e.g. 21-Май-05 -> 21-Май-2005)
+            return Regex("(\\d{1,2}-[А-Яа-яA-Za-z]+-)(\\d{2})(?!\\d)").replace(text) { m ->
+                val y = m.groupValues[2].toIntOrNull() ?: return@replace m.value
+                "${m.groupValues[1]}${expandTwoDigitYear(y)}"
+            }
+        }
+
+        internal fun extractFourDigitYear(rawTitle: String, description: String, registered: String): String {
+            // 1. Explicit "Год выпуска : 2005" or "'05" in description
+            val descMatch4 = Regex("Год(?:\\s+выпуска|\\s+издания)?\\s*[:\\-]\\s*((?:19|20)\\d{2})\\b", RegexOption.IGNORE_CASE).find(description)
+            if (descMatch4 != null) return descMatch4.groupValues[1]
+
+            val descMatch2 = Regex("Год(?:\\s+выпуска|\\s+издания)?\\s*[:\\-]\\s*'?(\\d{2})\\b", RegexOption.IGNORE_CASE).find(description)
+            if (descMatch2 != null) {
+                descMatch2.groupValues[1].toIntOrNull()?.let { return expandTwoDigitYear(it) }
+            }
+
+            // 2. Bracketed metadata in rawTitle: [..., 2005, ...]
+            val brackets = Regex("\\[(.*?)\\]").find(rawTitle)?.groupValues?.get(1).orEmpty()
+            val titleYear4 = Regex("\\b((?:19|20)\\d{2})\\b").find(brackets)
+                ?: Regex("\\b((?:19|20)\\d{2})\\b").find(rawTitle)
+            if (titleYear4 != null) return titleYear4.groupValues[1]
+
+            // 3. Date DD-Ммм-YY in registered
+            val regMatch = Regex("\\d{1,2}-[А-Яа-яA-Za-z]+-(\\d{2,4})").find(registered)
+            if (regMatch != null) {
+                val rawY = regMatch.groupValues[1]
+                if (rawY.length == 4) return rawY
+                rawY.toIntOrNull()?.let { return expandTwoDigitYear(it) }
+            }
+
+            // 4. Relative age in registered ("19 лет", "5 лет 7 месяцев")
+            val ageYears = Regex("(\\d{1,2})\\s+(?:год|года|лет)").find(registered)?.groupValues?.get(1)?.toIntOrNull()
+            if (ageYears != null) {
+                val approx = java.util.Calendar.getInstance().get(java.util.Calendar.YEAR) - ageYears
+                if (approx in 1995..2035) return approx.toString()
+            }
+            return ""
+        }
+    }
+}
