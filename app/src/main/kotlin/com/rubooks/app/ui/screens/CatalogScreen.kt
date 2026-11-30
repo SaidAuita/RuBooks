@@ -66,15 +66,18 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
+import com.rubooks.app.data.library.SavedSeederCheck
 import com.rubooks.app.data.model.CatalogBook
 import com.rubooks.app.data.model.CatalogDownloadState
 import com.rubooks.app.data.model.CatalogStats
 import com.rubooks.app.data.model.HomeBookStatus
 import com.rubooks.app.data.model.HomeTrackedBook
 import com.rubooks.app.data.model.LiveSeedersResult
+import com.rubooks.app.data.model.SeederFreshnessHelper
 import com.rubooks.app.data.model.SortOrder
 import com.rubooks.app.ui.components.BookCoverImage
 import com.rubooks.app.ui.components.SeedersBadge
@@ -91,10 +94,15 @@ fun CatalogScreen(
     books: List<CatalogBook>,
     isSearching: Boolean,
     homeTrackedMap: Map<String, HomeTrackedBook>,
+    liveSeederChecks: Map<String, SavedSeederCheck>,
+    catalogBuiltAtMs: Long,
+    seederFreshnessHours: Int,
+    isBatchChecking: Boolean,
     onQueryChange: (String) -> Unit,
     onCategorySelected: (String?) -> Unit,
     onSortChange: (SortOrder) -> Unit,
     onToggleSortDirection: () -> Unit,
+    onToggleBatchCheck: () -> Unit,
     onBookClick: (CatalogBook) -> Unit,
     onPickDatabase: () -> Unit,
     onDownloadDatabaseWithCovers: () -> Unit,
@@ -190,6 +198,26 @@ fun CatalogScreen(
                         contentDescription = if (sortAscending) "По возрастанию" else "По убыванию",
                         modifier = Modifier.size(18.dp),
                     )
+                },
+            )
+            FilterChip(
+                selected = isBatchChecking,
+                onClick = onToggleBatchCheck,
+                label = {
+                    if (isBatchChecking) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            strokeWidth = 2.dp,
+                            color = Color(0xFF43A047),
+                        )
+                    } else {
+                        Icon(
+                            imageVector = Icons.Rounded.SwapVert,
+                            contentDescription = "Проверить доступность списка",
+                            tint = Color(0xFF43A047),
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
                 },
             )
         }
@@ -296,8 +324,20 @@ fun CatalogScreen(
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 items(books, key = { it.topicId }) { book ->
+                    val effective = remember(book.topicId, book.seeders, book.leechers, liveSeederChecks[book.topicId], catalogBuiltAtMs, seederFreshnessHours) {
+                        SeederFreshnessHelper.resolve(
+                            bookSeeders = book.seeders,
+                            bookLeechers = book.leechers,
+                            catalogBuiltAtMs = catalogBuiltAtMs,
+                            liveCheck = liveSeederChecks[book.topicId],
+                            freshnessHours = seederFreshnessHours,
+                        )
+                    }
                     CatalogBookCard(
                         book = book,
+                        effectiveSeeders = effective.seeders,
+                        effectiveLeechers = effective.leechers,
+                        isSeedersFresh = effective.isFresh,
                         homeStatus = homeTrackedMap[book.topicId]?.status,
                         onClick = { onBookClick(book) },
                     )
@@ -310,6 +350,9 @@ fun CatalogScreen(
 @Composable
 private fun CatalogBookCard(
     book: CatalogBook,
+    effectiveSeeders: Int,
+    effectiveLeechers: Int,
+    isSeedersFresh: Boolean,
     homeStatus: HomeBookStatus?,
     onClick: () -> Unit,
 ) {
@@ -378,7 +421,11 @@ private fun CatalogBookCard(
                         modifier = Modifier.weight(1f),
                     )
                     Spacer(Modifier.width(8.dp))
-                    SeedersBadge(seeders = book.seeders, leechers = book.leechers)
+                    SeedersBadge(
+                        seeders = effectiveSeeders,
+                        leechers = effectiveLeechers,
+                        isFresh = isSeedersFresh,
+                    )
                 }
                 if (homeStatus != null) {
                     val statusLabel = when (homeStatus) {
@@ -410,6 +457,9 @@ private fun CatalogBookCard(
 fun BookDetailSheet(
     book: CatalogBook,
     liveSeeders: LiveSeedersResult?,
+    savedLiveCheck: SavedSeederCheck?,
+    catalogBuiltAtMs: Long,
+    seederFreshnessHours: Int,
     homeTracked: HomeTrackedBook?,
     watchHostLabel: String,
     isSendingToHome: Boolean,
@@ -421,6 +471,16 @@ fun BookDetailSheet(
     onFetchFromHomeServer: (CatalogBook) -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val effective = remember(book.topicId, book.seeders, book.leechers, savedLiveCheck, catalogBuiltAtMs, seederFreshnessHours) {
+        SeederFreshnessHelper.resolve(
+            bookSeeders = book.seeders,
+            bookLeechers = book.leechers,
+            catalogBuiltAtMs = catalogBuiltAtMs,
+            liveCheck = savedLiveCheck,
+            freshnessHours = seederFreshnessHours,
+        )
+    }
+
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
@@ -434,12 +494,31 @@ fun BookDetailSheet(
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                BookCoverImage(
-                    model = book.coverModel,
-                    contentDescription = book.title,
-                    modifier = Modifier.size(width = 104.dp, height = 148.dp),
-                    cornerRadius = 12.dp,
-                )
+                Column(
+                    modifier = Modifier.width(104.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    BookCoverImage(
+                        model = book.coverModel,
+                        contentDescription = book.title,
+                        modifier = Modifier.size(width = 104.dp, height = 148.dp),
+                        cornerRadius = 12.dp,
+                    )
+                    SeedersBadge(
+                        seeders = effective.seeders,
+                        leechers = effective.leechers,
+                        isFresh = effective.isFresh,
+                    )
+                    if (effective.timestampMs > 0L) {
+                        Text(
+                            text = SeederFreshnessHelper.formatShortDate(effective.timestampMs),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = TextAlign.Center,
+                        )
+                    }
+                }
                 Column(
                     modifier = Modifier.weight(1f),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -468,17 +547,12 @@ fun BookDetailSheet(
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        SeedersBadge(seeders = book.seeders, leechers = book.leechers)
-                        if (book.size.isNotBlank()) {
-                            Text(
-                                text = book.size,
-                                style = MaterialTheme.typography.labelMedium,
-                            )
-                        }
+                    if (book.size.isNotBlank()) {
+                        Text(
+                            text = book.size,
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Medium,
+                        )
                     }
                 }
             }
@@ -505,17 +579,12 @@ fun BookDetailSheet(
                         val mutedColor = MaterialTheme.colorScheme.onSurfaceVariant
                         val infoAnnotated = buildAnnotatedString {
                             when {
-                                liveSeeders == null -> {
-                                    withStyle(SpanStyle(color = mutedColor)) {
-                                        append("В базе: сидов ${book.seeders}, личей ${book.leechers}")
-                                    }
-                                }
-                                liveSeeders.isChecking -> {
+                                liveSeeders != null && liveSeeders.isChecking -> {
                                     withStyle(SpanStyle(color = mutedColor)) {
                                         append("Опрос трекеров и DHT...")
                                     }
                                 }
-                                liveSeeders.error != null -> {
+                                liveSeeders != null && liveSeeders.error != null -> {
                                     withStyle(SpanStyle(color = redSeedColor, fontWeight = FontWeight.Bold)) {
                                         append("Сидов 0")
                                     }
@@ -523,7 +592,7 @@ fun BookDetailSheet(
                                         append(" • ${liveSeeders.error}")
                                     }
                                 }
-                                liveSeeders.source == "DHT" -> {
+                                liveSeeders != null && liveSeeders.source == "DHT" -> {
                                     if (liveSeeders.seeders > 0) {
                                         withStyle(SpanStyle(color = mutedColor)) { append("Сейчас онлайн (DHT): ") }
                                         withStyle(SpanStyle(color = greenSeedColor, fontWeight = FontWeight.Bold)) {
@@ -536,7 +605,7 @@ fun BookDetailSheet(
                                         withStyle(SpanStyle(color = mutedColor)) { append(" (DHT)") }
                                     }
                                 }
-                                else -> {
+                                liveSeeders != null -> {
                                     withStyle(SpanStyle(color = mutedColor)) { append("Сейчас онлайн: ") }
                                     if (liveSeeders.seeders > 0) {
                                         withStyle(SpanStyle(color = greenSeedColor, fontWeight = FontWeight.Bold)) {
@@ -549,6 +618,32 @@ fun BookDetailSheet(
                                     }
                                     withStyle(SpanStyle(color = mutedColor)) {
                                         append(", личей ${liveSeeders.leechers} (${liveSeeders.source})")
+                                    }
+                                }
+                                effective.isFromLiveCheck -> {
+                                    val dtStr = SeederFreshnessHelper.formatDateTime(effective.timestampMs)
+                                    withStyle(SpanStyle(color = mutedColor)) {
+                                        append("Проверено ($dtStr): ")
+                                    }
+                                    if (effective.hasError || effective.seeders == 0) {
+                                        withStyle(SpanStyle(color = redSeedColor, fontWeight = FontWeight.Bold)) {
+                                            append("Сидов 0")
+                                        }
+                                    } else {
+                                        withStyle(SpanStyle(color = greenSeedColor, fontWeight = FontWeight.Bold)) {
+                                            append(if (effective.source == "DHT") "пиров ${effective.seeders}" else "сидов ${effective.seeders}")
+                                        }
+                                    }
+                                    if (!effective.hasError && effective.source.isNotBlank()) {
+                                        withStyle(SpanStyle(color = mutedColor)) {
+                                            append(", личей ${effective.leechers} (${effective.source})")
+                                        }
+                                    }
+                                }
+                                else -> {
+                                    val dtNote = if (catalogBuiltAtMs > 0L) " от ${SeederFreshnessHelper.formatShortDate(catalogBuiltAtMs)}" else ""
+                                    withStyle(SpanStyle(color = mutedColor)) {
+                                        append("В базе$dtNote: сидов ${effective.seeders}, личей ${effective.leechers}")
                                     }
                                 }
                             }

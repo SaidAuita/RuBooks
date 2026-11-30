@@ -4,10 +4,12 @@ import com.rubooks.app.data.catalog.CatalogRepository
 import com.rubooks.app.data.catalog.DescriptionSpanStyle
 import com.rubooks.app.data.catalog.RichDescriptionParser
 import com.rubooks.app.data.library.AudioFileFormats
+import com.rubooks.app.data.library.SavedSeederCheck
 import com.rubooks.app.data.model.HomeTrackedBook
 import com.rubooks.app.data.model.LocalChapter
 import com.rubooks.app.data.model.RemoteServerAudioFile
 import com.rubooks.app.data.model.RemoteServerBook
+import com.rubooks.app.data.model.SeederFreshnessHelper
 import com.rubooks.app.data.model.SortOrder
 import com.rubooks.app.data.settings.AppSettings
 import com.rubooks.app.data.settings.SmbWatchConfig
@@ -179,5 +181,62 @@ class RuBooksUnitTest {
         assertEquals("c.title COLLATE NOCASE DESC", CatalogRepository.buildOrderSql(SortOrder.TITLE, sortAscending = false))
         assertEquals("CAST(c.topic_id AS INTEGER) DESC", CatalogRepository.buildOrderSql(SortOrder.RECENT, sortAscending = false))
         assertEquals("CAST(c.topic_id AS INTEGER) ASC", CatalogRepository.buildOrderSql(SortOrder.RECENT, sortAscending = true))
+    }
+
+    @Test
+    fun `seederFreshnessHelper picks latest between DB and user check and respects ttl`() {
+        val dbTs = SeederFreshnessHelper.parseIsoTimestampMs("2026-11-29T12:00:00Z")
+        assertTrue(dbTs > 0L)
+
+        // Within 24h from DB build -> fresh DB values
+        val dbFresh = SeederFreshnessHelper.resolve(
+            bookSeeders = 33,
+            bookLeechers = 1,
+            catalogBuiltAtMs = dbTs,
+            liveCheck = null,
+            freshnessHours = 24,
+            nowMs = dbTs + 6 * 3_600_000L,
+        )
+        assertTrue(dbFresh.isFresh)
+        assertFalse(dbFresh.isFromLiveCheck)
+        assertEquals(33, dbFresh.seeders)
+
+        // Past 24h -> stale (gray badge), unless live check is newer
+        val staleDb = SeederFreshnessHelper.resolve(
+            bookSeeders = 33,
+            bookLeechers = 1,
+            catalogBuiltAtMs = dbTs,
+            liveCheck = null,
+            freshnessHours = 24,
+            nowMs = dbTs + 30 * 3_600_000L,
+        )
+        assertFalse(staleDb.isFresh)
+
+        // Newer live check overrides stale DB and becomes fresh again
+        val liveCheck = SavedSeederCheck("123", seeders = 40, leechers = 2, source = "bt4.t-ru.org", checkedAtMs = dbTs + 29 * 3_600_000L)
+        val withLive = SeederFreshnessHelper.resolve(
+            bookSeeders = 33,
+            bookLeechers = 1,
+            catalogBuiltAtMs = dbTs,
+            liveCheck = liveCheck,
+            freshnessHours = 24,
+            nowMs = dbTs + 30 * 3_600_000L,
+        )
+        assertTrue(withLive.isFresh)
+        assertTrue(withLive.isFromLiveCheck)
+        assertEquals(40, withLive.seeders)
+
+        // Monthly catalog update newer than old liveCheck wins!
+        val newerMonthlyDbTs = dbTs + 35 * 3_600_000L
+        val withMonthlyUpdate = SeederFreshnessHelper.resolve(
+            bookSeeders = 55,
+            bookLeechers = 3,
+            catalogBuiltAtMs = newerMonthlyDbTs,
+            liveCheck = liveCheck,
+            freshnessHours = 24,
+            nowMs = newerMonthlyDbTs + 1 * 3_600_000L,
+        )
+        assertFalse(withMonthlyUpdate.isFromLiveCheck)
+        assertEquals(55, withMonthlyUpdate.seeders)
     }
 }

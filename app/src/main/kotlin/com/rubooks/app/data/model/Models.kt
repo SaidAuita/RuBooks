@@ -1,6 +1,11 @@
 package com.rubooks.app.data.model
 
+import com.rubooks.app.data.library.SavedSeederCheck
 import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.TimeZone
 
 enum class SortOrder(val label: String) {
     SEEDERS("По сидам"),
@@ -238,4 +243,82 @@ data class SmbCopyProgress(
 ) {
     val progress: Float
         get() = if (totalBytes > 0L) (copiedBytes.toFloat() / totalBytes).coerceIn(0f, 1f) else 0f
+}
+
+data class EffectiveSeederInfo(
+    val seeders: Int,
+    val leechers: Int,
+    val timestampMs: Long,
+    val source: String,
+    val isFromLiveCheck: Boolean,
+    val isFresh: Boolean,
+    val hasError: Boolean = false,
+)
+
+data class BatchAvailabilityState(
+    val isRunning: Boolean = false,
+    val total: Int = 0,
+    val checked: Int = 0,
+)
+
+object SeederFreshnessHelper {
+    fun parseIsoTimestampMs(raw: String): Long {
+        val clean = raw.trim()
+        if (clean.isEmpty()) return 0L
+        val patterns = listOf(
+            "yyyy-MM-dd'T'HH:mm:ss'Z'",
+            "yyyy-MM-dd'T'HH:mm:ss",
+            "yyyy-MM-dd HH:mm:ss",
+            "yyyy-MM-dd",
+        )
+        for (pattern in patterns) {
+            runCatching {
+                val fmt = SimpleDateFormat(pattern, Locale.US)
+                if (pattern.endsWith("'Z'")) {
+                    fmt.timeZone = TimeZone.getTimeZone("UTC")
+                }
+                fmt.parse(clean)?.time?.let { return it }
+            }
+        }
+        return 0L
+    }
+
+    fun formatShortDate(timestampMs: Long): String {
+        if (timestampMs <= 0L) return ""
+        val fmt = SimpleDateFormat("dd.MM.yy", Locale.getDefault())
+        return fmt.format(Date(timestampMs))
+    }
+
+    fun formatDateTime(timestampMs: Long): String {
+        if (timestampMs <= 0L) return ""
+        val fmt = SimpleDateFormat("dd.MM.yy HH:mm", Locale.getDefault())
+        return fmt.format(Date(timestampMs))
+    }
+
+    fun resolve(
+        bookSeeders: Int,
+        bookLeechers: Int,
+        catalogBuiltAtMs: Long,
+        liveCheck: SavedSeederCheck?,
+        freshnessHours: Int,
+        nowMs: Long = System.currentTimeMillis(),
+    ): EffectiveSeederInfo {
+        val useLive = liveCheck != null && (catalogBuiltAtMs <= 0L || liveCheck.checkedAtMs >= catalogBuiltAtMs)
+        val ts = if (useLive) liveCheck!!.checkedAtMs else catalogBuiltAtMs
+        val seeders = if (useLive) liveCheck!!.seeders else bookSeeders
+        val leechers = if (useLive) liveCheck!!.leechers else bookLeechers
+        val source = if (useLive) liveCheck!!.source else "база"
+        val hasError = if (useLive) liveCheck!!.hasError else false
+        val freshnessMs = freshnessHours.coerceAtLeast(1) * 3_600_000L
+        val isFresh = ts > 0L && (nowMs - ts) in 0L..freshnessMs
+        return EffectiveSeederInfo(
+            seeders = seeders,
+            leechers = leechers,
+            timestampMs = ts,
+            source = source,
+            isFromLiveCheck = useLive,
+            isFresh = isFresh,
+            hasError = hasError,
+        )
+    }
 }

@@ -6,6 +6,8 @@ import android.provider.DocumentsContract
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.rubooks.app.RuBooksApp
+import com.rubooks.app.data.library.SavedSeederCheck
+import com.rubooks.app.data.model.BatchAvailabilityState
 import com.rubooks.app.data.model.CatalogBook
 import com.rubooks.app.data.model.CatalogDownloadState
 import com.rubooks.app.data.model.CatalogStats
@@ -102,6 +104,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _catalogDownloadState = MutableStateFlow(CatalogDownloadState())
     val catalogDownloadState: StateFlow<CatalogDownloadState> = _catalogDownloadState.asStateFlow()
 
+    private val _liveSeederChecks = MutableStateFlow<Map<String, SavedSeederCheck>>(emptyMap())
+    val liveSeederChecks: StateFlow<Map<String, SavedSeederCheck>> = _liveSeederChecks.asStateFlow()
+
+    private val _batchCheckState = MutableStateFlow(BatchAvailabilityState())
+    val batchCheckState: StateFlow<BatchAvailabilityState> = _batchCheckState.asStateFlow()
+
     val homeTrackedBooks: StateFlow<List<HomeTrackedBook>> = container.homeServerManager.trackedBooks
     val remoteServerBooks: StateFlow<List<RemoteServerBook>> = container.homeServerManager.remoteBooks
     val smbCopyJobs: StateFlow<List<SmbCopyProgress>> = container.homeServerManager.copyJobs
@@ -113,11 +121,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val messages: SharedFlow<String> = _messages.asSharedFlow()
 
     private var searchJob: Job? = null
+    private var batchCheckJob: Job? = null
 
     init {
         container.homeServerManager.setOnLibraryUpdatedListener { refreshLibrary() }
         container.homeServerManager.start()
         refreshAll()
+        viewModelScope.launch {
+            _liveSeederChecks.value = container.userDatabase.getAllSeederChecks()
+        }
         container.torrentEngine.ensureStarted()
         observeActiveTorrentForStreaming()
     }
@@ -217,8 +229,73 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         viewModelScope.launch {
             _liveSeeders.value = LiveSeedersResult(0, 0, isChecking = true)
-            _liveSeeders.value = container.seederChecker.checkMagnetSeeders(magnet)
+            val result = container.seederChecker.checkMagnetSeeders(magnet)
+            _liveSeeders.value = result
+            val saved = SavedSeederCheck(
+                topicId = book.topicId,
+                seeders = result.seeders,
+                leechers = result.leechers,
+                source = result.source,
+                checkedAtMs = System.currentTimeMillis(),
+                hasError = result.error != null,
+            )
+            container.userDatabase.saveSeederCheck(saved)
+            _liveSeederChecks.value = _liveSeederChecks.value + (book.topicId to saved)
         }
+    }
+
+    fun startOrCancelBatchAvailabilityCheck() {
+        val existing = batchCheckJob
+        if (existing != null && existing.isActive) {
+            existing.cancel()
+            batchCheckJob = null
+            _batchCheckState.value = BatchAvailabilityState(isRunning = false)
+            _messages.tryEmit("Массовая проверка доступности отменена")
+            return
+        }
+        val targets = _catalogBooks.value.filter { !it.magnetUrl.isNullOrBlank() }
+        if (targets.isEmpty()) {
+            _messages.tryEmit("В текущем списке нет книг для проверки")
+            return
+        }
+        batchCheckJob = viewModelScope.launch {
+            _batchCheckState.value = BatchAvailabilityState(isRunning = true, total = targets.size, checked = 0)
+            var done = 0
+            try {
+                for (book in targets) {
+                    val magnet = book.magnetUrl ?: continue
+                    val result = container.seederChecker.checkMagnetSeeders(magnet)
+                    val saved = SavedSeederCheck(
+                        topicId = book.topicId,
+                        seeders = result.seeders,
+                        leechers = result.leechers,
+                        source = result.source,
+                        checkedAtMs = System.currentTimeMillis(),
+                        hasError = result.error != null,
+                    )
+                    container.userDatabase.saveSeederCheck(saved)
+                    _liveSeederChecks.value = _liveSeederChecks.value + (book.topicId to saved)
+                    done++
+                    _batchCheckState.value = BatchAvailabilityState(isRunning = true, total = targets.size, checked = done)
+                }
+                _messages.tryEmit("Проверка доступности завершена: $done / ${targets.size}")
+            } finally {
+                _batchCheckState.value = _batchCheckState.value.copy(isRunning = false)
+                batchCheckJob = null
+            }
+        }
+    }
+
+    fun dismissBatchAvailabilityStatus() {
+        if (_batchCheckState.value.isRunning) {
+            startOrCancelBatchAvailabilityCheck()
+        } else {
+            _batchCheckState.value = BatchAvailabilityState()
+        }
+    }
+
+    fun setSeederFreshnessHours(hours: Int) {
+        viewModelScope.launch { container.settingsRepository.setSeederFreshnessHours(hours) }
     }
 
     fun startDownload(book: CatalogBook) {
@@ -373,9 +450,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun playLocalBook(book: LocalBook, chapterIndex: Int = book.lastChapterIndex) {
+    fun playLocalBook(book: LocalBook, chapterIndex: Int = book.lastChapterIndex, autoPlay: Boolean = false) {
         val pos = if (chapterIndex == book.lastChapterIndex) book.lastPositionMs else 0L
-        container.playerController.playLocalBook(book, chapterIndex, pos)
+        container.playerController.playLocalBook(book, chapterIndex, pos, autoPlay = autoPlay)
     }
 
     fun togglePlayPause() = container.playerController.togglePlayPause()

@@ -243,11 +243,17 @@ class AudioPlayerController(
         _state.value = _state.value.copy(codecLabel = label)
     }
 
-    fun playLocalBook(book: LocalBook, startChapter: Int = book.lastChapterIndex, startPositionMs: Long = book.lastPositionMs) {
+    fun playLocalBook(
+        book: LocalBook,
+        startChapter: Int = book.lastChapterIndex,
+        startPositionMs: Long = book.lastPositionMs,
+        autoPlay: Boolean = true,
+    ) {
         if (book.chapters.isEmpty()) return
         activeBook = book
         val isSmb = book.chapters.firstOrNull()?.filePath?.let { SmbStreamUri.isSmbUri(it) } == true
         val safeIdx = startChapter.coerceIn(0, book.chapters.lastIndex)
+        val initialPos = startPositionMs.coerceAtLeast(0L)
         val initialCodec = BookProgressHelper.formatCodecFromMime(null, -1, book.chapters[safeIdx].filePath)
         _state.value = _state.value.copy(
             activeBookId = book.id,
@@ -257,8 +263,9 @@ class AudioPlayerController(
             coverModel = book.coverModel,
             chapters = book.chapters,
             currentChapterIndex = safeIdx,
+            positionMs = initialPos,
             isPlaying = false,
-            isBuffering = isSmb,
+            isBuffering = isSmb && autoPlay,
             bufferedPositionMs = 0L,
             bufferedFraction = 0f,
             isIncompleteTorrent = book.isIncompleteTorrent,
@@ -287,9 +294,13 @@ class AudioPlayerController(
                     )
                     .build()
             }
-            mc.setMediaItems(items, safeIdx, startPositionMs.coerceAtLeast(0L))
+            mc.setMediaItems(items, safeIdx, initialPos)
             mc.prepare()
-            mc.play()
+            if (autoPlay) {
+                mc.play()
+            } else {
+                mc.pause()
+            }
         }
     }
 

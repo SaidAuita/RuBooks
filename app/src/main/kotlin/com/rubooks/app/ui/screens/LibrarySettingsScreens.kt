@@ -22,6 +22,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.CloudDownload
 import androidx.compose.material.icons.rounded.CreateNewFolder
@@ -250,7 +251,7 @@ fun LibraryScreen(
                                     )
                                 }
                                 IconButton(onClick = { onPlayBook(book) }) {
-                                    Icon(Icons.Rounded.PlayArrow, contentDescription = "Слушать")
+                                    Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, contentDescription = "Открыть плеер")
                                 }
                             }
                         }
@@ -518,6 +519,7 @@ fun SettingsScreen(
     onTestCompletedSmbPath: (String) -> Unit,
     onClearCompletedSmbTestStatus: () -> Unit,
     onToggleHomeAutoCheck: (Boolean) -> Unit,
+    onSeederFreshnessChange: (Int) -> Unit,
     onRequestAllFilesAccess: () -> Unit,
     onToggleWifiOnly: (Boolean) -> Unit,
 ) {
@@ -732,6 +734,37 @@ fun SettingsScreen(
                         Text("Если отключено, вместо картинок отображается компактная заглушка без трафика", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                     Switch(checked = settings.showCovers, onCheckedChange = onToggleShowCovers)
+                }
+
+                HorizontalDivider()
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = "Актуальность сидов",
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.Medium,
+                    )
+                    Text(
+                        text = "Через сколько часов бейдж сидов становится серым (устаревшим) до следующей проверки",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        listOf(
+                            12 to "12 ч",
+                            24 to "1 день",
+                            72 to "3 дня",
+                            168 to "7 дней",
+                        ).forEach { (hours, title) ->
+                            FilterChip(
+                                selected = settings.seederFreshnessHours == hours,
+                                onClick = { onSeederFreshnessChange(hours) },
+                                label = { Text(title) },
+                            )
+                        }
+                    }
                 }
             }
         }

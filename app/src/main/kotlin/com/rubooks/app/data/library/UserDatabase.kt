@@ -30,7 +30,16 @@ data class SavedTorrentRecord(
     val savePath: String,
 )
 
-class UserDatabase(context: Context) : SQLiteOpenHelper(context, "rubooks_user.db", null, 3) {
+data class SavedSeederCheck(
+    val topicId: String,
+    val seeders: Int,
+    val leechers: Int,
+    val source: String,
+    val checkedAtMs: Long,
+    val hasError: Boolean = false,
+)
+
+class UserDatabase(context: Context) : SQLiteOpenHelper(context, "rubooks_user.db", null, 4) {
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL(
             """
@@ -86,6 +95,18 @@ class UserDatabase(context: Context) : SQLiteOpenHelper(context, "rubooks_user.d
                 formatted_text TEXT NOT NULL,
                 model_id TEXT NOT NULL DEFAULT '',
                 updated_at INTEGER NOT NULL DEFAULT 0
+            )
+            """.trimIndent(),
+        )
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS live_seeder_checks (
+                topic_id TEXT PRIMARY KEY NOT NULL,
+                seeders INTEGER NOT NULL DEFAULT 0,
+                leechers INTEGER NOT NULL DEFAULT 0,
+                source TEXT NOT NULL DEFAULT '',
+                checked_at_ms INTEGER NOT NULL DEFAULT 0,
+                has_error INTEGER NOT NULL DEFAULT 0
             )
             """.trimIndent(),
         )
@@ -305,5 +326,49 @@ class UserDatabase(context: Context) : SQLiteOpenHelper(context, "rubooks_user.d
 
     suspend fun deleteHomeBook(topicId: String) = withContext(Dispatchers.IO) {
         writableDatabase.delete("home_books", "topic_id = ?", arrayOf(topicId))
+    }
+
+    suspend fun saveSeederCheck(check: SavedSeederCheck) = withContext(Dispatchers.IO) {
+        writableDatabase.execSQL(
+            """
+            INSERT INTO live_seeder_checks(topic_id, seeders, leechers, source, checked_at_ms, has_error)
+            VALUES (?, ?, ?, ?, ?, ?)
+            ON CONFLICT(topic_id) DO UPDATE SET
+                seeders = excluded.seeders,
+                leechers = excluded.leechers,
+                source = excluded.source,
+                checked_at_ms = excluded.checked_at_ms,
+                has_error = excluded.has_error
+            """.trimIndent(),
+            arrayOf<Any?>(
+                check.topicId,
+                check.seeders,
+                check.leechers,
+                check.source,
+                check.checkedAtMs,
+                if (check.hasError) 1 else 0,
+            ),
+        )
+    }
+
+    suspend fun getAllSeederChecks(): Map<String, SavedSeederCheck> = withContext(Dispatchers.IO) {
+        val map = mutableMapOf<String, SavedSeederCheck>()
+        readableDatabase.rawQuery(
+            "SELECT topic_id, seeders, leechers, source, checked_at_ms, has_error FROM live_seeder_checks",
+            null,
+        ).use { c ->
+            while (c.moveToNext()) {
+                val id = c.getString(0)
+                map[id] = SavedSeederCheck(
+                    topicId = id,
+                    seeders = c.getInt(1),
+                    leechers = c.getInt(2),
+                    source = c.getString(3),
+                    checkedAtMs = c.getLong(4),
+                    hasError = c.getInt(5) != 0,
+                )
+            }
+        }
+        map
     }
 }

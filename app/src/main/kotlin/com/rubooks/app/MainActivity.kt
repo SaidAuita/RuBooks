@@ -14,11 +14,17 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.LibraryBooks
 import androidx.compose.material.icons.rounded.Search
@@ -44,11 +50,13 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.rubooks.app.data.model.SeederFreshnessHelper
 import com.rubooks.app.data.model.TorrentStateLabel
 import com.rubooks.app.ui.MainViewModel
 import com.rubooks.app.ui.components.LocalShowCovers
@@ -111,6 +119,9 @@ private fun RuBooksRoot(viewModel: MainViewModel) {
     val sendingToHomeTopicIds by viewModel.sendingToHomeTopicIds.collectAsStateWithLifecycle()
     val sendingErrorsByTopic by viewModel.sendingErrorsByTopic.collectAsStateWithLifecycle()
     val catalogDownloadState by viewModel.catalogDownloadState.collectAsStateWithLifecycle()
+    val liveSeederChecks by viewModel.liveSeederChecks.collectAsStateWithLifecycle()
+    val batchCheckState by viewModel.batchCheckState.collectAsStateWithLifecycle()
+    val catalogBuiltAtMs = remember(stats.builtAt) { SeederFreshnessHelper.parseIsoTimestampMs(stats.builtAt) }
     val homeTrackedMap = remember(homeTrackedBooks) { homeTrackedBooks.associateBy { it.topicId } }
     val watchHostLabel = settings.watchTargetHostLabel()
     val serverTabLabel = settings.serverTabLabel()
@@ -208,13 +219,37 @@ private fun RuBooksRoot(viewModel: MainViewModel) {
                                 else ->
                                     "$totalStr (${numFmt.format(books.size)})"
                             }
-                            Text(
-                                text = countText,
-                                style = MaterialTheme.typography.titleSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
+                            Column(
+                                horizontalAlignment = Alignment.End,
                                 modifier = Modifier.padding(end = 16.dp),
-                            )
+                            ) {
+                                Text(
+                                    text = countText,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                )
+                                if (batchCheckState.isRunning || batchCheckState.total > 0) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier.clickable { viewModel.dismissBatchAvailabilityStatus() },
+                                    ) {
+                                        Text(
+                                            text = "Доступность: ${batchCheckState.total} / ${batchCheckState.checked}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = androidx.compose.ui.graphics.Color(0xFF43A047),
+                                            maxLines = 1,
+                                        )
+                                        Spacer(Modifier.width(4.dp))
+                                        Icon(
+                                            imageVector = Icons.Rounded.Close,
+                                            contentDescription = if (batchCheckState.isRunning) "Отменить проверку" else "Скрыть",
+                                            tint = androidx.compose.ui.graphics.Color(0xFF43A047),
+                                            modifier = Modifier.size(14.dp),
+                                        )
+                                    }
+                                }
+                            }
                         }
                     },
                 )
@@ -285,10 +320,15 @@ private fun RuBooksRoot(viewModel: MainViewModel) {
                     books = books,
                     isSearching = isSearching,
                     homeTrackedMap = homeTrackedMap,
+                    liveSeederChecks = liveSeederChecks,
+                    catalogBuiltAtMs = catalogBuiltAtMs,
+                    seederFreshnessHours = settings.seederFreshnessHours,
+                    isBatchChecking = batchCheckState.isRunning,
                     onQueryChange = viewModel::updateSearchQuery,
                     onCategorySelected = viewModel::selectCategory,
                     onSortChange = viewModel::setSortOrder,
                     onToggleSortDirection = viewModel::toggleSortDirection,
+                    onToggleBatchCheck = viewModel::startOrCancelBatchAvailabilityCheck,
                     onBookClick = viewModel::openBookDetails,
                     onPickDatabase = { dbPicker.launch(arrayOf("*/*")) },
                     onDownloadDatabaseWithCovers = { viewModel.downloadCatalogFromGitHub(includeCovers = true) },
@@ -378,6 +418,7 @@ private fun RuBooksRoot(viewModel: MainViewModel) {
                     onTestCompletedSmbPath = viewModel::testCompletedSmbPath,
                     onClearCompletedSmbTestStatus = viewModel::clearCompletedSmbTestStatus,
                     onToggleHomeAutoCheck = viewModel::setHomeSyncAutoCheck,
+                    onSeederFreshnessChange = viewModel::setSeederFreshnessHours,
                     onRequestAllFilesAccess = {
                         val intent = Intent(
                             Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
@@ -395,6 +436,9 @@ private fun RuBooksRoot(viewModel: MainViewModel) {
         BookDetailSheet(
             book = book,
             liveSeeders = liveSeeders,
+            savedLiveCheck = liveSeederChecks[book.topicId],
+            catalogBuiltAtMs = catalogBuiltAtMs,
+            seederFreshnessHours = settings.seederFreshnessHours,
             homeTracked = homeTrackedMap[book.topicId],
             watchHostLabel = watchHostLabel,
             isSendingToHome = sendingToHomeTopicIds.contains(book.topicId),

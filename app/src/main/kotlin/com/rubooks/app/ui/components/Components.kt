@@ -77,17 +77,18 @@ private fun CoverPlaceholder(modifier: Modifier = Modifier) {
 fun SeedersBadge(
     seeders: Int,
     leechers: Int? = null,
+    isFresh: Boolean = true,
     modifier: Modifier = Modifier,
 ) {
     val bgColor = when {
-        seeders >= 5 -> Color(0xFF1B5E20).copy(alpha = 0.16f)
-        seeders > 0 -> Color(0xFFE65100).copy(alpha = 0.16f)
-        else -> MaterialTheme.colorScheme.surfaceVariant
+        !isFresh -> MaterialTheme.colorScheme.surfaceVariant
+        seeders > 0 -> Color(0xFF1B5E20).copy(alpha = 0.16f)
+        else -> Color(0xFFD32F2F).copy(alpha = 0.16f)
     }
     val textColor = when {
-        seeders >= 5 -> Color(0xFF2E7D32)
-        seeders > 0 -> Color(0xFFEF6C00)
-        else -> MaterialTheme.colorScheme.onSurfaceVariant
+        !isFresh -> MaterialTheme.colorScheme.onSurfaceVariant
+        seeders > 0 -> Color(0xFF2E7D32)
+        else -> Color(0xFFE53935)
     }
     val label = if (leechers != null) "↑$seeders ↓$leechers" else "↑$seeders"
     Surface(
