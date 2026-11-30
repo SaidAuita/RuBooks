@@ -12,8 +12,8 @@ android {
         applicationId = "com.rubooks.app"
         minSdk = 30
         targetSdk = 36
-        versionCode = 112
-        versionName = "1.12"
+        versionCode = 118
+        versionName = "1.18"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
         ndk {

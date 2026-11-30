@@ -12,9 +12,11 @@ import androidx.media3.common.Player
 import androidx.media3.common.Tracks
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
+import com.rubooks.app.data.library.EmbeddedCoverExtractor
 import com.rubooks.app.data.library.UserDatabase
 import com.rubooks.app.data.model.LocalBook
 import com.rubooks.app.data.model.LocalChapter
+import com.rubooks.app.data.model.SmbCoverKey
 import com.rubooks.app.data.model.TorrentDownloadItem
 import com.rubooks.app.data.torrent.SmbStreamTelemetry
 import com.rubooks.app.data.torrent.SmbStreamUri
@@ -128,12 +130,14 @@ class AudioPlayerController(
     private val context: Context,
     private val userDatabase: UserDatabase,
     private val smbWatchClient: SmbWatchClient,
+    private val smbCoverLookup: (suspend (folderRelPath: String, sourceId: String?) -> SmbCoverKey?)? = null,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
     private var controller: MediaController? = null
     private var activeBook: LocalBook? = null
     private var sleepJob: Job? = null
+    private var coverResolveJob: Job? = null
 
     private val _state = MutableStateFlow(PlayerUiState(volumePercent = readSystemVolumePercent()))
     val state: StateFlow<PlayerUiState> = _state.asStateFlow()
@@ -274,6 +278,29 @@ class AudioPlayerController(
             playerError = null,
             volumePercent = readSystemVolumePercent(),
         )
+        coverResolveJob?.cancel()
+        if (book.coverModel == null) {
+            coverResolveJob = scope.launch(Dispatchers.IO) {
+                val foundCover: Any? = if (isSmb) {
+                    val srcId = book.chapters.firstOrNull()?.filePath?.let { SmbStreamUri.parseSourceId(it) }
+                    smbCoverLookup?.invoke(book.folderPath, srcId)
+                } else {
+                    EmbeddedCoverExtractor.resolveLocalOrEmbeddedCover(
+                        context = context,
+                        bookDir = book.folderPath.takeIf { it.isNotBlank() }?.let { File(it) },
+                        firstAudioPath = book.chapters.firstOrNull()?.filePath,
+                        bookKey = book.id,
+                    )
+                }
+                if (foundCover != null && activeBook?.id == book.id) {
+                    launch(Dispatchers.Main) {
+                        if (activeBook?.id == book.id && _state.value.coverModel == null) {
+                            _state.value = _state.value.copy(coverModel = foundCover)
+                        }
+                    }
+                }
+            }
+        }
         connectController {
             val mc = controller ?: return@connectController
             val items = book.chapters.map { chapter ->

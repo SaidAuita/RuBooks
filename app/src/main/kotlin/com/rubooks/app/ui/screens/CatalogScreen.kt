@@ -4,6 +4,7 @@ import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -32,6 +33,7 @@ import androidx.compose.material.icons.rounded.CloudUpload
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.FolderOpen
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.SwapVert
@@ -57,6 +59,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -75,10 +78,12 @@ import androidx.compose.ui.unit.dp
 import com.rubooks.app.data.library.SavedSeederCheck
 import com.rubooks.app.data.model.CatalogBook
 import com.rubooks.app.data.model.CatalogDownloadState
+import com.rubooks.app.data.model.CatalogSearchScope
 import com.rubooks.app.data.model.CatalogStats
 import com.rubooks.app.data.model.HomeBookStatus
 import com.rubooks.app.data.model.HomeTrackedBook
 import com.rubooks.app.data.model.LiveSeedersResult
+import com.rubooks.app.data.model.LocalBook
 import com.rubooks.app.data.model.SeederFreshnessHelper
 import com.rubooks.app.data.model.SmbCopyProgress
 import com.rubooks.app.data.model.SortOrder
@@ -95,8 +100,11 @@ fun CatalogScreen(
     selectedCategory: String?,
     sortOrder: SortOrder,
     sortAscending: Boolean,
+    searchScope: CatalogSearchScope = CatalogSearchScope.ALL,
     books: List<CatalogBook>,
+    totalFilteredCount: Int = books.size,
     isSearching: Boolean,
+    isLoadingMore: Boolean = false,
     homeTrackedMap: Map<String, HomeTrackedBook>,
     liveSeederChecks: Map<String, SavedSeederCheck>,
     checkingTopicIds: Set<String>,
@@ -104,9 +112,11 @@ fun CatalogScreen(
     seederFreshnessHours: Int,
     isBatchChecking: Boolean,
     onQueryChange: (String) -> Unit,
+    onSearchScopeChange: (CatalogSearchScope) -> Unit = {},
     onCategorySelected: (String?) -> Unit,
     onSortChange: (SortOrder) -> Unit,
     onToggleSortDirection: () -> Unit,
+    onLoadMore: () -> Unit = {},
     onToggleBatchCheck: () -> Unit,
     onCheckBookSeeders: (CatalogBook) -> Unit,
     onBookClick: (CatalogBook) -> Unit,
@@ -114,6 +124,7 @@ fun CatalogScreen(
     onDownloadDatabaseWithCovers: () -> Unit,
     onDownloadDatabaseWithoutCovers: () -> Unit,
 ) {
+    var showScopeMenu by remember { mutableStateOf(false) }
     var showCategoryMenu by remember { mutableStateOf(false) }
     var showSortMenu by remember { mutableStateOf(false) }
 
@@ -145,6 +156,35 @@ fun CatalogScreen(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
+            Box {
+                FilterChip(
+                    selected = searchScope != CatalogSearchScope.ALL,
+                    onClick = { showScopeMenu = true },
+                    label = {
+                        Text(
+                            if (searchScope == CatalogSearchScope.ALL) {
+                                "Искать: везде"
+                            } else {
+                                "Искать: ${searchScope.label.lowercase()}"
+                            },
+                        )
+                    },
+                )
+                DropdownMenu(
+                    expanded = showScopeMenu,
+                    onDismissRequest = { showScopeMenu = false },
+                ) {
+                    CatalogSearchScope.entries.forEach { scope ->
+                        DropdownMenuItem(
+                            text = { Text(scope.label) },
+                            onClick = {
+                                onSearchScopeChange(scope)
+                                showScopeMenu = false
+                            },
+                        )
+                    }
+                }
+            }
             Box {
                 FilterChip(
                     selected = selectedCategory != null,
@@ -230,6 +270,19 @@ fun CatalogScreen(
 
         if (isSearching) {
             LinearProgressIndicator(modifier = Modifier.fillMaxWidth().padding(top = 4.dp))
+        }
+
+        if (stats.dbPath != null && (query.isNotBlank() || selectedCategory != null || books.size < totalFilteredCount)) {
+            Text(
+                text = if (books.size < totalFilteredCount) {
+                    "Найдено: $totalFilteredCount • показано ${books.size}"
+                } else {
+                    "Найдено: $totalFilteredCount"
+                },
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 18.dp, vertical = 2.dp),
+            )
         }
 
         if (stats.dbPath == null) {
@@ -341,6 +394,7 @@ fun CatalogScreen(
                     }
                     CatalogBookCard(
                         book = book,
+                        showRegisteredAge = sortOrder == SortOrder.RECENT,
                         effectiveSeeders = effective.seeders,
                         effectiveLeechers = if (effective.isPeersOnly) null else effective.leechers,
                         isSeedersFresh = effective.isFresh,
@@ -350,6 +404,38 @@ fun CatalogScreen(
                         onClick = { onBookClick(book) },
                     )
                 }
+                if (books.size < totalFilteredCount) {
+                    item(key = "catalog_load_more") {
+                        LaunchedEffect(books.size, totalFilteredCount) {
+                            if (!isSearching && !isLoadingMore) {
+                                onLoadMore()
+                            }
+                        }
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 8.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            OutlinedButton(
+                                onClick = onLoadMore,
+                                enabled = !isLoadingMore && !isSearching,
+                                shape = RoundedCornerShape(12.dp),
+                            ) {
+                                if (isLoadingMore) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(16.dp),
+                                        strokeWidth = 2.dp,
+                                    )
+                                    Spacer(Modifier.width(8.dp))
+                                    Text("Загружаю ещё...")
+                                } else {
+                                    Text("Показать ещё (${books.size} из $totalFilteredCount)")
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
     }
@@ -358,6 +444,7 @@ fun CatalogScreen(
 @Composable
 private fun CatalogBookCard(
     book: CatalogBook,
+    showRegisteredAge: Boolean = false,
     effectiveSeeders: Int,
     effectiveLeechers: Int?,
     isSeedersFresh: Boolean,
@@ -427,6 +514,15 @@ private fun CatalogBookCard(
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                if (showRegisteredAge && book.registered.isNotBlank()) {
+                    Text(
+                        text = "Раздача: ${book.registered}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.secondary,
+                        maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
@@ -500,6 +596,7 @@ fun BookDetailSheet(
     catalogBuiltAtMs: Long,
     seederFreshnessHours: Int,
     homeTracked: HomeTrackedBook?,
+    localMatch: LocalBook?,
     hasWatchTarget: Boolean,
     watchHostLabel: String,
     isSendingToHome: Boolean,
@@ -509,8 +606,10 @@ fun BookDetailSheet(
     onDismiss: () -> Unit,
     onCheckSeeders: (CatalogBook) -> Unit,
     onStartDownload: (CatalogBook) -> Unit,
+    onPlayLocalBook: (LocalBook) -> Unit,
     onSendToHomeSeedbox: (CatalogBook) -> Unit,
     onFetchFromHomeServer: (CatalogBook) -> Unit,
+    onSearchByPerformer: (String) -> Unit = {},
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val effective = remember(book.topicId, book.seeders, book.leechers, savedLiveCheck, catalogBuiltAtMs, seederFreshnessHours) {
@@ -580,11 +679,24 @@ fun BookDetailSheet(
                         )
                     }
                     if (book.performer.isNotBlank()) {
-                        Text(
-                            text = "Читает: ${book.performer}",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            modifier = Modifier.clickable { onSearchByPerformer(book.performer) },
+                        ) {
+                            Text(
+                                text = "Читает: ${book.performer}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.weight(1f, fill = false),
+                            )
+                            Icon(
+                                imageVector = Icons.Rounded.Search,
+                                contentDescription = "Найти книги этого чтеца",
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(14.dp),
+                            )
+                        }
                     }
                     Text(
                         text = book.category,
@@ -724,7 +836,20 @@ fun BookDetailSheet(
                 }
             }
 
-            if (book.hasMagnet) {
+            if (localMatch != null) {
+                Button(
+                    onClick = { onPlayLocalBook(localMatch) },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = Color(0xFF2E7D32),
+                        contentColor = Color.White,
+                    ),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(20.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Воспроизвести")
+                }
+            } else if (book.hasMagnet) {
                 Column(
                     modifier = Modifier.fillMaxWidth(),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -740,9 +865,10 @@ fun BookDetailSheet(
                         Spacer(Modifier.width(6.dp))
                         Text("Скачать на телефон")
                     }
-                    val sentGreenBg = Color(0xFFDFF5E3)
-                    val sentGreenFg = Color(0xFF1B5E20)
-                    val sentGreenBorder = Color(0xFF81C784)
+                    val isDark = isSystemInDarkTheme()
+                    val sentGreenBg = if (isDark) Color(0xFF132E22) else Color(0xFFDFF5E3)
+                    val sentGreenFg = if (isDark) Color(0xFF81C784) else Color(0xFF1B5E20)
+                    val sentGreenBorder = if (isDark) Color(0xFF2E6F4E) else Color(0xFF81C784)
                     val errRedBg = Color(0xFFFFEBEE)
                     val errRedFg = Color(0xFFB71C1C)
                     val errRedBorder = Color(0xFFE57373)

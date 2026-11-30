@@ -2,6 +2,7 @@ package com.rubooks.app.ui.screens.settings
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -9,6 +10,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -21,6 +23,7 @@ import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Dns
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Folder
+import androidx.compose.material.icons.rounded.Lan
 import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.Visibility
@@ -33,6 +36,7 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -56,9 +60,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
+import com.rubooks.app.data.settings.RemoteLibraryDraft
+import com.rubooks.app.data.settings.RemoteLibraryVerificationState
 import com.rubooks.app.data.settings.ServerDraft
 import com.rubooks.app.data.settings.ServerVerificationState
-import com.rubooks.app.data.settings.SmbWatchConfig
 import com.rubooks.app.data.settings.WatchExportFormat
 
 @Composable
@@ -68,6 +73,11 @@ fun ServerEditorScreen(
     isExisting: Boolean,
     onDraftChange: (ServerDraft) -> Unit,
     onTestConnection: () -> Unit,
+    onTestInbox: () -> Unit,
+    onTestCompleted: () -> Unit,
+    onClearInboxVerification: () -> Unit,
+    onClearCompletedVerification: () -> Unit,
+    onClearAllVerification: () -> Unit,
     onSave: () -> Unit,
     onDelete: () -> Unit,
 ) {
@@ -86,6 +96,11 @@ fun ServerEditorScreen(
                     showActiveSwitch = true,
                     onDraftChange = onDraftChange,
                     onTestConnection = onTestConnection,
+                    onTestInbox = onTestInbox,
+                    onTestCompleted = onTestCompleted,
+                    onClearInboxVerification = onClearInboxVerification,
+                    onClearCompletedVerification = onClearCompletedVerification,
+                    onClearAllVerification = onClearAllVerification,
                 )
             }
 
@@ -157,6 +172,11 @@ fun ServerEditorForm(
     showActiveSwitch: Boolean,
     onDraftChange: (ServerDraft) -> Unit,
     onTestConnection: () -> Unit,
+    onTestInbox: () -> Unit = {},
+    onTestCompleted: () -> Unit = {},
+    onClearInboxVerification: () -> Unit = {},
+    onClearCompletedVerification: () -> Unit = {},
+    onClearAllVerification: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     var passwordVisible by remember { mutableStateOf(false) }
@@ -197,54 +217,104 @@ fun ServerEditorForm(
             }
         }
 
-        // 2. Подключение (SMB)
+        // 2. Папки сервера (полные SMB-пути)
         EditorGroupCard(
-            icon = Icons.Rounded.Dns,
-            title = "Подключение (SMB)",
+            icon = Icons.Rounded.Folder,
+            title = "Папки сервера (полные SMB-пути)",
         ) {
             OutlinedTextField(
-                value = draft.host,
+                value = draft.inboxPath,
                 onValueChange = { input ->
-                    val trimmed = input.trim()
-                    if (trimmed.startsWith("\\\\") || trimmed.startsWith("smb://", true)) {
-                        val parsed = SmbWatchConfig.parsePath(trimmed)
-                        if (parsed != null) {
-                            onDraftChange(
-                                draft.copy(
-                                    host = parsed.first,
-                                    share = draft.share.ifBlank { parsed.second },
-                                    inboxSubPath = draft.inboxSubPath.ifBlank { parsed.third },
-                                ),
-                            )
-                            return@OutlinedTextField
-                        }
-                    }
-                    onDraftChange(draft.copy(host = input))
+                    onDraftChange(draft.copy(inboxPath = input))
+                    onClearInboxVerification()
                 },
-                label = { Text("Адрес сервера (IP или имя в локальной сети)") },
-                placeholder = { Text("192.168.1.30 или SERVER") },
+                label = { Text("Папка для .torrent / .magnet") },
+                placeholder = { Text("\\\\192.168.1.30\\torrent\\.torrent_inbox") },
                 singleLine = true,
+                isError = draft.inboxPath.isNotBlank() && !draft.isInboxSyntaxValid,
+                supportingText = if (draft.inboxPath.isNotBlank() && !draft.isInboxSyntaxValid) {
+                    { Text("Укажите полный путь вида \\\\сервер\\общая_папка") }
+                } else {
+                    null
+                },
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(12.dp),
             )
-            OutlinedTextField(
-                value = draft.share,
-                onValueChange = { onDraftChange(draft.copy(share = it.trim('\\', '/'))) },
-                label = { Text("Общая папка (Share)") },
-                placeholder = { Text("torrent или Audiobooks") },
-                singleLine = true,
+
+            Row(
                 modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(12.dp),
-            )
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                OutlinedTextField(
+                    value = draft.completedPath,
+                    onValueChange = { input ->
+                        onDraftChange(draft.copy(completedPath = input))
+                        onClearCompletedVerification()
+                    },
+                    label = { Text("Папка готовых книг") },
+                    placeholder = { Text("\\\\192.168.1.30\\torrent_done") },
+                    singleLine = true,
+                    isError = draft.completedPath.isNotBlank() && !draft.isCompletedSyntaxValid,
+                    modifier = Modifier.weight(1f),
+                    shape = RoundedCornerShape(12.dp),
+                )
+                FilledTonalButton(
+                    onClick = {
+                        val src = draft.inboxPath.trim()
+                        if (src.isNotEmpty()) {
+                            onDraftChange(draft.copy(completedPath = src))
+                            onClearCompletedVerification()
+                        }
+                    },
+                    enabled = draft.inboxPath.isNotBlank(),
+                    shape = RoundedCornerShape(12.dp),
+                    contentPadding = PaddingValues(horizontal = 14.dp),
+                    modifier = Modifier.height(54.dp),
+                ) {
+                    Text(
+                        text = ">",
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
+            }
+
+            if (draft.completedPath.isNotBlank() && !draft.isCompletedSyntaxValid) {
+                Text(
+                    text = "Укажите полный путь вида \\\\сервер\\общая_папка",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.error,
+                )
+            } else {
+                Text(
+                    text = "Указывайте полный путь для обеих папок (они не обязаны быть в одной шаре). Кнопка «>» копирует путь из поля для торрентов — останется поправить конец.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+
+        // 3. Доступ (SMB) и проверка обоих путей
+        EditorGroupCard(
+            icon = Icons.Rounded.Dns,
+            title = "Доступ и проверка (SMB)",
+        ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clickable { onDraftChange(draft.copy(anonymous = !draft.anonymous)) },
+                    .clickable {
+                        onDraftChange(draft.copy(anonymous = !draft.anonymous))
+                        onClearAllVerification()
+                    },
             ) {
                 Checkbox(
                     checked = draft.anonymous,
-                    onCheckedChange = { onDraftChange(draft.copy(anonymous = it)) },
+                    onCheckedChange = {
+                        onDraftChange(draft.copy(anonymous = it))
+                        onClearAllVerification()
+                    },
                 )
                 Text(
                     text = "Гостевой вход (без логина и пароля)",
@@ -254,7 +324,10 @@ fun ServerEditorForm(
             if (!draft.anonymous) {
                 OutlinedTextField(
                     value = draft.username,
-                    onValueChange = { onDraftChange(draft.copy(username = it)) },
+                    onValueChange = {
+                        onDraftChange(draft.copy(username = it))
+                        onClearAllVerification()
+                    },
                     label = { Text("Пользователь") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
@@ -262,7 +335,10 @@ fun ServerEditorForm(
                 )
                 OutlinedTextField(
                     value = draft.password,
-                    onValueChange = { onDraftChange(draft.copy(password = it)) },
+                    onValueChange = {
+                        onDraftChange(draft.copy(password = it))
+                        onClearAllVerification()
+                    },
                     label = { Text("Пароль") },
                     singleLine = true,
                     visualTransformation = if (passwordVisible) VisualTransformation.None else PasswordVisualTransformation(),
@@ -281,7 +357,10 @@ fun ServerEditorForm(
             if (showDomainField) {
                 OutlinedTextField(
                     value = draft.domain,
-                    onValueChange = { onDraftChange(draft.copy(domain = it)) },
+                    onValueChange = {
+                        onDraftChange(draft.copy(domain = it))
+                        onClearAllVerification()
+                    },
                     label = { Text("Домен / Workgroup (опционально)") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
@@ -296,53 +375,56 @@ fun ServerEditorForm(
                 }
             }
 
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                OutlinedButton(
+                    onClick = onTestInbox,
+                    enabled = draft.parsedInbox() != null && !verification.isTesting,
+                    modifier = Modifier.weight(1f),
+                    shape = RoundedCornerShape(12.dp),
+                ) {
+                    if (verification.isTestingInbox) {
+                        CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
+                        Spacer(Modifier.width(6.dp))
+                    }
+                    Text("Тест .torrent", maxLines = 1)
+                }
+                OutlinedButton(
+                    onClick = onTestCompleted,
+                    enabled = draft.completedPath.isNotBlank() && !verification.isTesting,
+                    modifier = Modifier.weight(1f),
+                    shape = RoundedCornerShape(12.dp),
+                ) {
+                    if (verification.isTestingCompleted) {
+                        CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
+                        Spacer(Modifier.width(6.dp))
+                    }
+                    Text("Тест готовых", maxLines = 1)
+                }
+            }
+
             OutlinedButton(
                 onClick = onTestConnection,
-                enabled = draft.host.isNotBlank() && draft.share.isNotBlank() && !verification.isTesting,
+                enabled = draft.parsedInbox() != null && !verification.isTesting,
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(12.dp),
             ) {
                 if (verification.isTesting) {
                     CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
                     Spacer(Modifier.width(8.dp))
-                    Text("Проверяю...")
+                    Text("Проверяю пути...")
                 } else {
                     Icon(Icons.Rounded.Wifi, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(8.dp))
-                    Text("Проверить соединение")
+                    Text("Проверить оба пути")
                 }
             }
 
-            VerificationStatusBanner(verification = verification)
-        }
-
-        // 3. Папки сервера
-        EditorGroupCard(
-            icon = Icons.Rounded.Folder,
-            title = "Папки сервера",
-        ) {
-            OutlinedTextField(
-                value = draft.inboxSubPath,
-                onValueChange = { onDraftChange(draft.copy(inboxSubPath = it)) },
-                label = { Text("Папка входящих раздач (подпапка в шаре)") },
-                placeholder = { Text(".torrent_inbox (оставьте пустым для корня шары)") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(12.dp),
-            )
-            OutlinedTextField(
-                value = draft.completedPath,
-                onValueChange = { onDraftChange(draft.copy(completedPath = it)) },
-                label = { Text("Папка готовых книг") },
-                placeholder = { Text("torrent_done/books или \\\\server\\books") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(12.dp),
-            )
-            Text(
-                text = "Можно указать относительную шару (torrent_done/books) или полный UNC-путь.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            VerificationStatusBanner(
+                verification = verification,
+                hasCompletedPath = draft.completedPath.isNotBlank(),
             )
         }
 
@@ -404,75 +486,108 @@ fun ServerEditorForm(
 }
 
 @Composable
-private fun VerificationStatusBanner(verification: ServerVerificationState) {
+private fun VerificationStatusBanner(
+    verification: ServerVerificationState,
+    hasCompletedPath: Boolean,
+) {
     if (verification.inboxMessage.isNullOrBlank() && verification.completedMessage.isNullOrBlank()) return
 
-    val ok = verification.isOverallSuccess == true
-    val bg = when (verification.isOverallSuccess) {
-        true -> Color(0xFF143120)
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (!verification.inboxMessage.isNullOrBlank()) {
+            SinglePathVerificationCard(
+                label = "Папка для .torrent / .magnet",
+                ok = verification.inboxOk,
+                isTesting = verification.isTestingInbox,
+                message = verification.inboxMessage,
+            )
+        }
+        if (!verification.completedMessage.isNullOrBlank()) {
+            SinglePathVerificationCard(
+                label = "Папка готовых книг",
+                ok = verification.completedOk,
+                isTesting = verification.isTestingCompleted,
+                message = verification.completedMessage,
+            )
+        } else if (verification.inboxOk == true && !hasCompletedPath) {
+            Text(
+                text = "Папка готовых книг не указана (проверка пропущена)",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
+}
+
+@Composable
+private fun SinglePathVerificationCard(
+    label: String,
+    ok: Boolean?,
+    isTesting: Boolean,
+    message: String,
+) {
+    val isDark = isSystemInDarkTheme()
+    val bg = when (ok) {
+        true -> if (isDark) Color(0xFF143120) else Color(0xFFE8F5E9)
         false -> MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.7f)
         null -> MaterialTheme.colorScheme.surface
     }
-    val fg = when (verification.isOverallSuccess) {
-        true -> Color(0xFFA5D6A7)
+    val fg = when (ok) {
+        true -> if (isDark) Color(0xFFA5D6A7) else Color(0xFF1B5E20)
         false -> MaterialTheme.colorScheme.onErrorContainer
         null -> MaterialTheme.colorScheme.onSurfaceVariant
+    }
+    val iconTint = when (ok) {
+        true -> if (isDark) Color(0xFF66BB6A) else Color(0xFF2E7D32)
+        false -> MaterialTheme.colorScheme.error
+        null -> MaterialTheme.colorScheme.primary
     }
 
     Surface(
         shape = RoundedCornerShape(12.dp),
         color = bg,
+        border = BorderStroke(
+            width = 1.dp,
+            color = when (ok) {
+                true -> if (isDark) Color(0xFF2E6F4E) else Color(0xFF81C784)
+                false -> MaterialTheme.colorScheme.error.copy(alpha = 0.45f)
+                null -> MaterialTheme.colorScheme.outlineVariant
+            },
+        ),
         modifier = Modifier.fillMaxWidth(),
     ) {
-        Column(
-            modifier = Modifier.padding(12.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp),
+        Row(
+            modifier = Modifier.padding(10.dp),
+            verticalAlignment = Alignment.Top,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            verification.inboxMessage?.let { msg ->
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    if (verification.inboxOk != null) {
-                        Icon(
-                            imageVector = if (verification.inboxOk) Icons.Rounded.CheckCircle else Icons.Rounded.ErrorOutline,
-                            contentDescription = null,
-                            tint = if (verification.inboxOk) Color(0xFF66BB6A) else MaterialTheme.colorScheme.error,
-                            modifier = Modifier.size(16.dp),
-                        )
-                    }
-                    Text(
-                        text = msg,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = fg,
-                    )
-                }
+            if (isTesting) {
+                CircularProgressIndicator(
+                    modifier = Modifier
+                        .padding(top = 2.dp)
+                        .size(16.dp),
+                    strokeWidth = 2.dp,
+                )
+            } else if (ok != null) {
+                Icon(
+                    imageVector = if (ok) Icons.Rounded.CheckCircle else Icons.Rounded.ErrorOutline,
+                    contentDescription = null,
+                    tint = iconTint,
+                    modifier = Modifier
+                        .padding(top = 1.dp)
+                        .size(16.dp),
+                )
             }
-            verification.completedMessage?.let { msg ->
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    if (verification.completedOk != null) {
-                        Icon(
-                            imageVector = if (verification.completedOk) Icons.Rounded.CheckCircle else Icons.Rounded.ErrorOutline,
-                            contentDescription = null,
-                            tint = if (verification.completedOk) Color(0xFF66BB6A) else MaterialTheme.colorScheme.error,
-                            modifier = Modifier.size(16.dp),
-                        )
-                    }
-                    Text(
-                        text = "Готовые книги: $msg",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = if (verification.completedOk == false) MaterialTheme.colorScheme.error else fg,
-                    )
-                }
-            }
-            if (ok && verification.completedMessage == null) {
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(
-                    text = "Папка готовых книг не указана (проверка пропущена)",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    text = label,
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = fg,
+                )
+                Text(
+                    text = message,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = fg,
                 )
             }
         }
@@ -559,5 +674,243 @@ private fun FormatChoiceChip(
                 )
             }
         }
+    }
+}
+
+@Composable
+fun RemoteLibraryEditorScreen(
+    draft: RemoteLibraryDraft,
+    verification: RemoteLibraryVerificationState,
+    isExisting: Boolean,
+    onDraftChange: (RemoteLibraryDraft) -> Unit,
+    onTestConnection: () -> Unit,
+    onClearVerification: () -> Unit,
+    onSave: () -> Unit,
+    onDelete: () -> Unit,
+) {
+    var passwordVisible by remember { mutableStateOf(false) }
+    var showAdvanced by remember(draft.domain) { mutableStateOf(draft.domain.isNotBlank()) }
+    var confirmDelete by remember { mutableStateOf(false) }
+
+    Column(modifier = Modifier.fillMaxSize()) {
+        LazyColumn(
+            modifier = Modifier.weight(1f),
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            item {
+                EditorGroupCard(icon = Icons.Rounded.Lan, title = "Сетевая библиотека (полка)") {
+                    OutlinedTextField(
+                        value = draft.name,
+                        onValueChange = { onDraftChange(draft.copy(name = it)) },
+                        label = { Text("Название вкладки") },
+                        placeholder = { Text("Например: Архив, NAS, Классика") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(14.dp),
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                            Text(
+                                text = "Показывать в «Моих книгах»",
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.Medium,
+                            )
+                            Text(
+                                text = "Отключите, если сервер временно недоступен — настройки и кэш сохранятся",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Switch(
+                            checked = draft.enabled,
+                            onCheckedChange = { onDraftChange(draft.copy(enabled = it)) },
+                        )
+                    }
+                }
+            }
+
+            item {
+                EditorGroupCard(icon = Icons.Rounded.Folder, title = "Папка с аудиокнигами (SMB)") {
+                    OutlinedTextField(
+                        value = draft.uncPath,
+                        onValueChange = {
+                            onClearVerification()
+                            onDraftChange(draft.copy(uncPath = it))
+                        },
+                        label = { Text("Полный UNC-путь к библиотеке") },
+                        placeholder = { Text("\\\\192.168.1.50\\Audiobooks") },
+                        isError = !draft.isUncSyntaxValid,
+                        supportingText = if (!draft.isUncSyntaxValid) {
+                            { Text("Укажите полный путь вида \\\\сервер\\папка") }
+                        } else {
+                            { Text("Можно указать корневую шару или подпапку с книгами (\\\\ip\\share\\sub). Торренты сюда не отправляются.") }
+                        },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(14.dp),
+                    )
+                }
+            }
+
+            item {
+                EditorGroupCard(icon = Icons.Rounded.Wifi, title = "Доступ (SMB)") {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                onClearVerification()
+                                onDraftChange(draft.copy(anonymous = !draft.anonymous))
+                            },
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Checkbox(
+                            checked = draft.anonymous,
+                            onCheckedChange = {
+                                onClearVerification()
+                                onDraftChange(draft.copy(anonymous = it))
+                            },
+                        )
+                        Text(
+                            text = "Гостевой вход (без логина и пароля)",
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                    }
+
+                    if (!draft.anonymous) {
+                        OutlinedTextField(
+                            value = draft.username,
+                            onValueChange = {
+                                onClearVerification()
+                                onDraftChange(draft.copy(username = it))
+                            },
+                            label = { Text("Пользователь") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(14.dp),
+                        )
+                        OutlinedTextField(
+                            value = draft.password,
+                            onValueChange = {
+                                onClearVerification()
+                                onDraftChange(draft.copy(password = it))
+                            },
+                            label = { Text("Пароль") },
+                            singleLine = true,
+                            visualTransformation = if (passwordVisible) VisualTransformation.None else PasswordVisualTransformation(),
+                            trailingIcon = {
+                                IconButton(onClick = { passwordVisible = !passwordVisible }) {
+                                    Icon(
+                                        imageVector = if (passwordVisible) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                                        contentDescription = "Показать пароль",
+                                    )
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(14.dp),
+                        )
+                    }
+
+                    if (showAdvanced) {
+                        OutlinedTextField(
+                            value = draft.domain,
+                            onValueChange = {
+                                onClearVerification()
+                                onDraftChange(draft.copy(domain = it))
+                            },
+                            label = { Text("Домен / Workgroup (опционально)") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(14.dp),
+                        )
+                    } else {
+                        TextButton(onClick = { showAdvanced = true }) {
+                            Text("+ Указать домен / Workgroup")
+                        }
+                    }
+
+                    val previewMsg = when {
+                        verification.message != null -> verification.message
+                        draft.isValid -> "Проверка только чтения папки: ${draft.toSmbConfig()?.formattedUncPath()}"
+                        else -> "Укажите корректный SMB-путь вида \\\\сервер\\папка"
+                    }
+                    SinglePathVerificationCard(
+                        label = "Папка библиотеки",
+                        ok = verification.isOk,
+                        isTesting = verification.isTesting,
+                        message = previewMsg,
+                    )
+
+                    FilledTonalButton(
+                        onClick = onTestConnection,
+                        enabled = !verification.isTesting && draft.isValid,
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(12.dp),
+                    ) {
+                        Text("Проверить доступ к папке")
+                    }
+                }
+            }
+
+            if (isExisting) {
+                item {
+                    OutlinedButton(
+                        onClick = { confirmDelete = true },
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(14.dp),
+                        colors = ButtonDefaults.outlinedButtonColors(
+                            contentColor = MaterialTheme.colorScheme.error,
+                        ),
+                    ) {
+                        Icon(Icons.Rounded.Delete, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("Удалить библиотеку")
+                    }
+                }
+            }
+        }
+
+        Surface(
+            tonalElevation = 3.dp,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Button(
+                onClick = onSave,
+                enabled = draft.isValid,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                shape = RoundedCornerShape(14.dp),
+            ) {
+                Text("Сохранить библиотеку")
+            }
+        }
+    }
+
+    if (confirmDelete) {
+        AlertDialog(
+            onDismissRequest = { confirmDelete = false },
+            title = { Text("Удалить библиотеку «${draft.name}»?") },
+            text = { Text("Профиль библиотеки и сохранённый пароль будут удалены.") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        confirmDelete = false
+                        onDelete()
+                    },
+                ) {
+                    Text("Удалить", color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmDelete = false }) {
+                    Text("Отмена")
+                }
+            },
+        )
     }
 }

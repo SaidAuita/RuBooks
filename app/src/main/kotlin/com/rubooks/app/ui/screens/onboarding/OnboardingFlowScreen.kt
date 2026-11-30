@@ -82,7 +82,11 @@ fun OnboardingFlowScreen(
     onChooseNoServer: () -> Unit,
     onChooseConfigureServer: () -> Unit,
     onTestServerDraft: (ServerDraft) -> Unit,
+    onTestInboxDraft: (ServerDraft) -> Unit = {},
+    onTestCompletedDraft: (ServerDraft) -> Unit = {},
     onClearServerVerification: () -> Unit,
+    onClearInboxVerification: () -> Unit = {},
+    onClearCompletedVerification: () -> Unit = {},
     onSaveServerAndContinue: (ServerDraft) -> Unit,
     onCompleteOnboarding: () -> Unit,
     onImportSettings: () -> Unit = {},
@@ -196,6 +200,11 @@ fun OnboardingFlowScreen(
                     verification = serverVerification,
                     onDraftChange = { serverDraft = it },
                     onTestConnection = { onTestServerDraft(serverDraft) },
+                    onTestInbox = { onTestInboxDraft(serverDraft) },
+                    onTestCompleted = { onTestCompletedDraft(serverDraft) },
+                    onClearInboxVerification = onClearInboxVerification,
+                    onClearCompletedVerification = onClearCompletedVerification,
+                    onClearAllVerification = onClearServerVerification,
                     onSkipServer = onChooseNoServer,
                     onSaveAndContinue = { onSaveServerAndContinue(serverDraft) },
                     modifier = Modifier.weight(1f),
@@ -417,6 +426,11 @@ private fun ServerSetupStep(
     verification: ServerVerificationState,
     onDraftChange: (ServerDraft) -> Unit,
     onTestConnection: () -> Unit,
+    onTestInbox: () -> Unit,
+    onTestCompleted: () -> Unit,
+    onClearInboxVerification: () -> Unit,
+    onClearCompletedVerification: () -> Unit,
+    onClearAllVerification: () -> Unit,
     onSkipServer: () -> Unit,
     onSaveAndContinue: () -> Unit,
     modifier: Modifier = Modifier,
@@ -434,7 +448,7 @@ private fun ServerSetupStep(
                     fontWeight = FontWeight.Bold,
                 )
                 Text(
-                    text = "Укажите адрес NAS или ПК в сети. После ввода проверьте соединение перед продолжением.",
+                    text = "Укажите полные пути к папкам и доступ к серверу. После ввода проверьте оба пути перед продолжением.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -446,6 +460,11 @@ private fun ServerSetupStep(
                     showActiveSwitch = false,
                     onDraftChange = onDraftChange,
                     onTestConnection = onTestConnection,
+                    onTestInbox = onTestInbox,
+                    onTestCompleted = onTestCompleted,
+                    onClearInboxVerification = onClearInboxVerification,
+                    onClearCompletedVerification = onClearCompletedVerification,
+                    onClearAllVerification = onClearAllVerification,
                 )
             }
         }
@@ -532,7 +551,7 @@ private fun SummaryStep(
                     if (active != null && settings.watchTargetMode == WatchTargetMode.SMB) {
                         SummaryRow(label = "Сервер", value = "${active.name} (${active.host})")
                         SummaryRow(label = "Входящие", value = active.displayInboxUnc())
-                        SummaryRow(label = "Готовые книги", value = active.completedRelativeDisplay())
+                        SummaryRow(label = "Готовые книги", value = active.displayCompletedUnc().ifBlank { "Не задана" })
                     } else {
                         SummaryRow(label = "Режим", value = "Без сервера — только на телефон")
                     }

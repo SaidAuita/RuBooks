@@ -11,6 +11,7 @@ import com.rubooks.app.data.library.SavedSeederCheck
 import com.rubooks.app.data.model.BatchAvailabilityState
 import com.rubooks.app.data.model.CatalogBook
 import com.rubooks.app.data.model.CatalogDownloadState
+import com.rubooks.app.data.model.CatalogSearchScope
 import com.rubooks.app.data.model.CatalogStats
 import com.rubooks.app.data.model.HomeBookStatus
 import com.rubooks.app.data.model.HomeTrackedBook
@@ -25,6 +26,9 @@ import com.rubooks.app.data.model.SortOrder
 import com.rubooks.app.data.model.TorrentDownloadItem
 import com.rubooks.app.data.settings.AppSettings
 import com.rubooks.app.data.settings.OnboardingStep
+import com.rubooks.app.data.settings.RemoteLibraryDraft
+import com.rubooks.app.data.settings.RemoteLibraryProfile
+import com.rubooks.app.data.settings.RemoteLibraryVerificationState
 import com.rubooks.app.data.settings.ServerConnectionStatus
 import com.rubooks.app.data.settings.ServerDraft
 import com.rubooks.app.data.settings.ServerProfile
@@ -32,6 +36,7 @@ import com.rubooks.app.data.settings.ServerVerificationState
 import com.rubooks.app.data.settings.SmbWatchConfig
 import com.rubooks.app.data.settings.WatchExportFormat
 import com.rubooks.app.data.settings.WatchTargetMode
+import com.rubooks.app.data.torrent.RemoteLibraryState
 import com.rubooks.app.data.torrent.SmbStreamUri
 import com.rubooks.app.player.PlayerUiState
 import kotlinx.coroutines.Dispatchers
@@ -80,6 +85,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _sortAscending = MutableStateFlow(false)
     val sortAscending: StateFlow<Boolean> = _sortAscending.asStateFlow()
 
+    private val _searchScope = MutableStateFlow(CatalogSearchScope.ALL)
+    val searchScope: StateFlow<CatalogSearchScope> = _searchScope.asStateFlow()
+
     private val _catalogBooks = MutableStateFlow<List<CatalogBook>>(emptyList())
     val catalogBooks: StateFlow<List<CatalogBook>> = _catalogBooks.asStateFlow()
 
@@ -88,6 +96,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _isSearching = MutableStateFlow(false)
     val isSearching: StateFlow<Boolean> = _isSearching.asStateFlow()
+
+    private val _isLoadingMoreCatalog = MutableStateFlow(false)
+    val isLoadingMoreCatalog: StateFlow<Boolean> = _isLoadingMoreCatalog.asStateFlow()
 
     private val _selectedBook = MutableStateFlow<CatalogBook?>(null)
     val selectedBook: StateFlow<CatalogBook?> = _selectedBook.asStateFlow()
@@ -109,6 +120,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _verifyingServerId = MutableStateFlow<String?>(null)
     val verifyingServerId: StateFlow<String?> = _verifyingServerId.asStateFlow()
+
+    private val _libraryVerificationState = MutableStateFlow(RemoteLibraryVerificationState())
+    val libraryVerificationState: StateFlow<RemoteLibraryVerificationState> = _libraryVerificationState.asStateFlow()
+
+    private val _verifyingLibraryId = MutableStateFlow<String?>(null)
+    val verifyingLibraryId: StateFlow<String?> = _verifyingLibraryId.asStateFlow()
 
     private val _onboardingReopened = MutableStateFlow(false)
     val onboardingReopened: StateFlow<Boolean> = _onboardingReopened.asStateFlow()
@@ -141,11 +158,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val homeServerError: StateFlow<String?> = container.homeServerManager.lastError
     val lastHomeCheckedAtMs: StateFlow<Long> = container.homeServerManager.lastCheckedAtMs
     val isServerBooksFromCache: StateFlow<Boolean> = container.homeServerManager.isFromCache
+    val libraryStates: StateFlow<Map<String, RemoteLibraryState>> = container.homeServerManager.libraryStates
 
     private val _messages = MutableSharedFlow<String>(extraBufferCapacity = 16)
     val messages: SharedFlow<String> = _messages.asSharedFlow()
 
     private var searchJob: Job? = null
+    private var loadMoreJob: Job? = null
     private var batchCheckJob: Job? = null
 
     init {
@@ -202,7 +221,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setSortOrder(order: SortOrder) {
         _sortOrder.value = order
-        _sortAscending.value = (order == SortOrder.TITLE)
+        _sortAscending.value = (order == SortOrder.TITLE || order == SortOrder.PERFORMER)
         runSearch(immediate = true)
     }
 
@@ -211,13 +230,31 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         runSearch(immediate = true)
     }
 
+    fun setSearchScope(scope: CatalogSearchScope) {
+        _searchScope.value = scope
+        runSearch(immediate = true)
+    }
+
+    fun searchByPerformer(performer: String) {
+        val clean = performer.trim()
+        if (clean.isEmpty()) return
+        _searchScope.value = CatalogSearchScope.PERFORMER
+        _searchQuery.value = clean
+        _sortOrder.value = SortOrder.RECENT
+        _sortAscending.value = false
+        _selectedBook.value = null
+        runSearch(immediate = true)
+    }
+
     private fun runSearch(immediate: Boolean) {
         searchJob?.cancel()
+        loadMoreJob?.cancel()
+        _isLoadingMoreCatalog.value = false
         searchJob = viewModelScope.launch {
             if (!immediate) delay(220L)
             _isSearching.value = true
             try {
-                val hasActiveFilter = _searchQuery.value.isNotBlank() || !_selectedCategory.value.isNullOrBlank()
+                val pageSize = 120
                 val res = container.catalogRepository.searchBooks(
                     query = _searchQuery.value,
                     category = _selectedCategory.value,
@@ -225,12 +262,45 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     onlyWithCover = _onlyWithCover.value,
                     sortOrder = _sortOrder.value,
                     sortAscending = _sortAscending.value,
-                    limit = if (hasActiveFilter) 500 else 100,
+                    searchScope = _searchScope.value,
+                    limit = pageSize,
+                    offset = 0,
                 )
                 _catalogBooks.value = res.books
                 _filteredCatalogCount.value = res.totalCount
             } finally {
                 _isSearching.value = false
+            }
+        }
+    }
+
+    fun loadMoreCatalogBooks() {
+        if (_isSearching.value || _isLoadingMoreCatalog.value) return
+        val current = _catalogBooks.value
+        val total = _filteredCatalogCount.value
+        if (current.size >= total) return
+        loadMoreJob = viewModelScope.launch {
+            _isLoadingMoreCatalog.value = true
+            try {
+                val res = container.catalogRepository.searchBooks(
+                    query = _searchQuery.value,
+                    category = _selectedCategory.value,
+                    onlyWithMagnet = _onlyWithMagnet.value,
+                    onlyWithCover = _onlyWithCover.value,
+                    sortOrder = _sortOrder.value,
+                    sortAscending = _sortAscending.value,
+                    searchScope = _searchScope.value,
+                    limit = 120,
+                    offset = current.size,
+                    knownTotalCount = total,
+                )
+                if (res.books.isNotEmpty()) {
+                    val existingIds = current.asSequence().map { it.topicId }.toHashSet()
+                    val nextPage = res.books.filterNot { existingIds.contains(it.topicId) }
+                    _catalogBooks.value = current + nextPage
+                }
+            } finally {
+                _isLoadingMoreCatalog.value = false
             }
         }
     }
@@ -446,7 +516,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
         viewModelScope.launch {
-            val bookId = "smb:${remote.relativePath}"
+            val bookId = if (remote.sourceId.isNullOrBlank()) {
+                "smb:${remote.relativePath}"
+            } else {
+                "smb:${remote.sourceId}:${remote.relativePath}"
+            }
             val saved = container.userDatabase.getAllProgress()[bookId]
             val catPerformer = remote.matchedPerformer
                 ?: remote.matchedTopicId?.let { container.catalogRepository.getBookById(it)?.performer }
@@ -455,7 +529,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 LocalChapter(
                     index = idx,
                     title = file.name.substringBeforeLast('.'),
-                    filePath = SmbStreamUri.buildString(file.relativePath, file.name, file.sizeBytes),
+                    filePath = SmbStreamUri.buildString(file.relativePath, file.name, file.sizeBytes, remote.sourceId),
                     sizeBytes = file.sizeBytes,
                 )
             }
@@ -465,7 +539,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 author = remote.matchedAuthor.orEmpty(),
                 performer = catPerformer,
                 folderPath = remote.relativePath,
-                coverModel = remote.coverModel,
+                coverModel = remote.coverModel ?: remote.coverRelativePath?.takeIf { it.isNotBlank() }?.let {
+                    com.rubooks.app.data.model.SmbCoverKey(it, remote.sourceId)
+                },
                 chapters = chapters,
                 lastChapterIndex = (saved?.lastChapterIndex ?: 0).coerceIn(0, (chapters.size - 1).coerceAtLeast(0)),
                 lastPositionMs = saved?.lastPositionMs ?: 0L,
@@ -830,6 +906,236 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun deleteLocalBooks(books: List<LocalBook>) {
+        if (books.isEmpty()) return
+        viewModelScope.launch {
+            val snap = container.settingsRepository.getSnapshot()
+            val deleted = withContext(Dispatchers.IO) {
+                val app = getApplication<Application>()
+                val protectedRoots = buildProtectedRoots(snap)
+                var count = 0
+                for (book in books) {
+                    var bookDeletedAny = false
+                    for (ch in book.chapters) {
+                        if (deleteFileRobust(app, File(ch.filePath))) {
+                            bookDeletedAny = true
+                        }
+                    }
+                    val bookDir = File(book.folderPath)
+                    val isRoot = runCatching { bookDir.canonicalPath }.getOrDefault(bookDir.absolutePath) in protectedRoots
+                    if (!isRoot && bookDir.exists() && bookDir.isDirectory) {
+                        cleanupBookDirIfEmptyOfAudio(app, bookDir)
+                        bookDeletedAny = true
+                    } else if (book.coverModel is File && book.coverModel.parentFile?.absolutePath == bookDir.absolutePath) {
+                        runCatching { book.coverModel.delete() }
+                    }
+                    if (bookDeletedAny) {
+                        container.userDatabase.onLocalBookDeleted(book.id, book.folderPath)
+                        count++
+                    }
+                }
+                count
+            }
+            refreshLibrary()
+            container.homeServerManager.reloadTrackedFromDb()
+            _messages.tryEmit(if (deleted > 0) "Удалено книг: $deleted" else "Не удалось удалить выбранные книги")
+        }
+    }
+
+    fun moveLocalBooksFromTreeUri(books: List<LocalBook>, treeUri: Uri) {
+        val resolved = resolvePrimaryStoragePath(treeUri)
+        if (resolved == null) {
+            _messages.tryEmit("Выберите папку во внутренней памяти устройства")
+            return
+        }
+        moveLocalBooksToPath(books, resolved)
+    }
+
+    fun moveLocalBooksToPath(books: List<LocalBook>, targetRootPath: String) {
+        if (books.isEmpty() || targetRootPath.isBlank()) return
+        viewModelScope.launch {
+            val snap = container.settingsRepository.getSnapshot()
+            val targetRoot = File(targetRootPath.trim())
+            val directTarget = com.rubooks.app.data.settings.StorageAccessHelper.isDirectoryActuallyWritable(targetRoot)
+            val mediaTarget = com.rubooks.app.data.settings.StorageAccessHelper.resolveMediaStoreSpec(targetRoot)
+            if (!directTarget && mediaTarget == null) {
+                _messages.tryEmit("Нет прав записи в $targetRootPath. Разрешите «Доступ ко всем файлам» в Настройках.")
+                return@launch
+            }
+
+            val movedCount = withContext(Dispatchers.IO) {
+                val app = getApplication<Application>()
+                val protectedRoots = buildProtectedRoots(snap)
+                var count = 0
+
+                for (book in books) {
+                    val srcDir = File(book.folderPath)
+                    val srcCanon = runCatching { srcDir.canonicalPath }.getOrDefault(srcDir.absolutePath)
+                    val destFolderName = if (srcCanon !in protectedRoots && srcDir.name.isNotBlank()) {
+                        srcDir.name
+                    } else {
+                        book.title
+                            .replace(Regex("[<>:\"/\\\\|?*]"), "_")
+                            .replace(Regex("\\s+"), "_")
+                            .take(70)
+                            .trim('_')
+                            .ifEmpty { "book_${System.currentTimeMillis()}" }
+                    }
+                    val destDir = File(targetRoot, destFolderName)
+                    val destCanon = runCatching { destDir.canonicalPath }.getOrDefault(destDir.absolutePath)
+                    if (srcCanon == destCanon) continue
+
+                    val canDirectDest = com.rubooks.app.data.settings.StorageAccessHelper.isDirectoryActuallyWritable(destDir)
+                    val destMediaSpec = if (!canDirectDest) {
+                        com.rubooks.app.data.settings.StorageAccessHelper.resolveMediaStoreSpec(destDir)
+                    } else {
+                        null
+                    }
+                    if (!canDirectDest && destMediaSpec == null) continue
+
+                    var allOk = true
+                    for (ch in book.chapters) {
+                        val srcFile = File(ch.filePath)
+                        if (!srcFile.exists() || !srcFile.isFile) continue
+                        val movedOk = runCatching {
+                            if (canDirectDest) {
+                                destDir.mkdirs()
+                                val dstFile = File(destDir, srcFile.name)
+                                if (!srcFile.renameTo(dstFile)) {
+                                    srcFile.inputStream().buffered().use { inp ->
+                                        dstFile.outputStream().buffered().use { out ->
+                                            inp.copyTo(out)
+                                            out.flush()
+                                        }
+                                    }
+                                    deleteFileRobust(app, srcFile)
+                                }
+                            } else {
+                                com.rubooks.app.data.settings.StorageAccessHelper.writeFileViaMediaStore(
+                                    context = app,
+                                    rootSpec = destMediaSpec!!,
+                                    relSubDir = "",
+                                    fileName = srcFile.name,
+                                ) { out ->
+                                    srcFile.inputStream().buffered().use { inp ->
+                                        inp.copyTo(out)
+                                    }
+                                }
+                                deleteFileRobust(app, srcFile)
+                            }
+                            true
+                        }.getOrDefault(false)
+                        if (!movedOk) {
+                            allOk = false
+                        }
+                    }
+
+                    // Move folder cover image as cover.jpg (if writable directly)
+                    val srcCover = if (srcCanon !in protectedRoots) {
+                        com.rubooks.app.data.library.AudioFileFormats.findFolderCover(srcDir)
+                    } else {
+                        book.coverModel as? File
+                    }
+                    if (srcCover != null && srcCover.exists() && canDirectDest) {
+                        runCatching {
+                            val coverTargetName = if (srcCover.extension.equals("jpg", true) || srcCover.extension.equals("jpeg", true)) {
+                                srcCover.name
+                            } else {
+                                srcCover.name
+                            }
+                            val dstCover = File(destDir, coverTargetName)
+                            if (!dstCover.exists()) {
+                                srcCover.copyTo(dstCover, overwrite = false)
+                            }
+                            if (srcCanon !in protectedRoots) {
+                                deleteFileRobust(app, srcCover)
+                            }
+                        }
+                    }
+
+                    if (srcCanon !in protectedRoots) {
+                        cleanupBookDirIfEmptyOfAudio(app, srcDir)
+                    }
+                    container.userDatabase.onLocalBookMoved(book.folderPath, destDir.absolutePath)
+                    if (allOk) count++
+                }
+                count
+            }
+
+            // Ensure target root is visible in Library if outside currently scanned folders
+            val alreadyScanned = listOfNotNull(
+                snap.downloadFolderPath.takeIf { it.isNotBlank() },
+                container.settingsRepository.defaultDownloadDir().absolutePath,
+            ).any { root ->
+                targetRootPath.equals(root, ignoreCase = true) ||
+                    targetRootPath.startsWith(root.trimEnd(File.separatorChar) + File.separatorChar)
+            } || snap.extraLibraryFolders.any { root ->
+                targetRootPath.equals(root, ignoreCase = true) ||
+                    targetRootPath.startsWith(root.trimEnd(File.separatorChar) + File.separatorChar)
+            }
+            if (!alreadyScanned && movedCount > 0) {
+                container.settingsRepository.addExtraLibraryFolder(targetRootPath)
+            }
+
+            refreshLibrary()
+            container.homeServerManager.reloadTrackedFromDb()
+            _messages.tryEmit(
+                if (movedCount > 0) "Перемещено книг: $movedCount" else "Не удалось переместить выбранные книги",
+            )
+        }
+    }
+
+    private fun buildProtectedRoots(snap: AppSettings): Set<String> {
+        val raw = buildList {
+            add(android.os.Environment.getExternalStorageDirectory().absolutePath)
+            add(android.os.Environment.getExternalStoragePublicDirectory(android.os.Environment.DIRECTORY_DOWNLOADS).absolutePath)
+            add(android.os.Environment.getExternalStoragePublicDirectory(android.os.Environment.DIRECTORY_AUDIOBOOKS).absolutePath)
+            add(android.os.Environment.getExternalStoragePublicDirectory(android.os.Environment.DIRECTORY_MUSIC).absolutePath)
+            add(File(android.os.Environment.getExternalStoragePublicDirectory(android.os.Environment.DIRECTORY_DOWNLOADS), "RuBooks/Books").absolutePath)
+            add(File(android.os.Environment.getExternalStoragePublicDirectory(android.os.Environment.DIRECTORY_DOWNLOADS), "JabookAudio").absolutePath)
+            getApplication<Application>().getExternalFilesDir("Books")?.let { add(it.absolutePath) }
+            if (snap.downloadFolderPath.isNotBlank()) add(snap.downloadFolderPath)
+            snap.extraLibraryFolders.forEach { add(it) }
+        }
+        return raw.mapTo(HashSet()) { p ->
+            runCatching { File(p).canonicalPath }.getOrDefault(File(p).absolutePath)
+        }
+    }
+
+    private fun deleteFileRobust(app: Application, file: File): Boolean {
+        if (!file.exists()) return true
+        if (runCatching { file.delete() }.getOrDefault(false)) return true
+        if (!file.exists()) return true
+        // Scoped Storage fallback via MediaStore
+        val path = file.absolutePath
+        for (uri in listOf(
+            android.provider.MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
+            android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+            android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+            android.provider.MediaStore.Files.getContentUri("external"),
+        )) {
+            val rows = runCatching {
+                app.contentResolver.delete(uri, "_data = ?", arrayOf(path))
+            }.getOrDefault(0)
+            if (rows > 0 || !file.exists()) return true
+        }
+        return !file.exists()
+    }
+
+    private fun cleanupBookDirIfEmptyOfAudio(app: Application, dir: File) {
+        if (!dir.exists() || !dir.isDirectory) return
+        val hasAudio = dir.walkTopDown().any { it.isFile && com.rubooks.app.data.library.AudioFileFormats.isAudioFile(it.name) }
+        if (hasAudio) return
+        dir.listFiles()?.forEach { child ->
+            if (child.isFile) {
+                deleteFileRobust(app, child)
+            } else if (child.isDirectory) {
+                cleanupBookDirIfEmptyOfAudio(app, child)
+            }
+        }
+        runCatching { dir.delete() }
+    }
+
     fun setWifiOnly(enabled: Boolean) {
         viewModelScope.launch { container.settingsRepository.setWifiOnly(enabled) }
     }
@@ -851,11 +1157,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun isDownloadFolderWritable(path: String): Boolean {
         if (path.isBlank()) return false
-        return runCatching {
-            val dir = File(path)
-            dir.mkdirs()
-            dir.exists() && dir.isDirectory && dir.canWrite()
-        }.getOrDefault(false)
+        val dir = File(path)
+        return com.rubooks.app.data.settings.StorageAccessHelper.isDirectoryActuallyWritable(dir) ||
+            com.rubooks.app.data.settings.StorageAccessHelper.canWriteViaMediaStore(dir)
     }
 
     fun getServerDraft(serverId: String?): ServerDraft {
@@ -884,47 +1188,128 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _serverVerificationState.value = ServerVerificationState()
     }
 
+    fun clearInboxVerificationStatus() {
+        _serverVerificationState.value = _serverVerificationState.value.copy(
+            isTestingInbox = false,
+            inboxOk = null,
+            inboxMessage = null,
+        )
+    }
+
+    fun clearCompletedVerificationStatus() {
+        _serverVerificationState.value = _serverVerificationState.value.copy(
+            isTestingCompleted = false,
+            completedOk = null,
+            completedMessage = null,
+            hasCompletedTarget = false,
+        )
+    }
+
+    private suspend fun runInboxCheck(draft: ServerDraft) {
+        val inboxCfg = draft.toSmbConfig()
+        if (!inboxCfg.isValid) {
+            _serverVerificationState.value = _serverVerificationState.value.copy(
+                isTestingInbox = false,
+                inboxOk = false,
+                inboxMessage = "Укажите полный путь вида \\\\сервер\\папка",
+            )
+            return
+        }
+        _serverVerificationState.value = _serverVerificationState.value.copy(
+            isTestingInbox = true,
+            inboxOk = null,
+            inboxMessage = "Проверяю ${inboxCfg.formattedUncPath()}...",
+        )
+        val res = container.smbWatchClient.testConnection(inboxCfg)
+        _serverVerificationState.value = _serverVerificationState.value.copy(
+            isTestingInbox = false,
+            inboxOk = res.isSuccess,
+            inboxMessage = res.getOrNull() ?: res.exceptionOrNull()?.message ?: "Ошибка подключения SMB",
+        )
+    }
+
+    private suspend fun runCompletedCheck(draft: ServerDraft) {
+        val hasCompleted = draft.completedPath.isNotBlank()
+        if (!hasCompleted) {
+            _serverVerificationState.value = _serverVerificationState.value.copy(
+                isTestingCompleted = false,
+                completedOk = null,
+                completedMessage = null,
+                hasCompletedTarget = false,
+            )
+            return
+        }
+        val completedCfg = draft.toCompletedSmbConfig()
+        if (completedCfg == null || !completedCfg.isValid) {
+            _serverVerificationState.value = _serverVerificationState.value.copy(
+                isTestingCompleted = false,
+                completedOk = false,
+                completedMessage = "Укажите полный путь вида \\\\сервер\\папка",
+                hasCompletedTarget = true,
+            )
+            return
+        }
+        _serverVerificationState.value = _serverVerificationState.value.copy(
+            isTestingCompleted = true,
+            completedOk = null,
+            completedMessage = "Проверяю ${completedCfg.formattedUncPath()}...",
+            hasCompletedTarget = true,
+        )
+        val res = container.smbWatchClient.testReadFolder(completedCfg)
+        _serverVerificationState.value = _serverVerificationState.value.copy(
+            isTestingCompleted = false,
+            completedOk = res.isSuccess,
+            completedMessage = res.getOrNull() ?: res.exceptionOrNull()?.message ?: "Папка готовых книг недоступна",
+            hasCompletedTarget = true,
+        )
+    }
+
+    private suspend fun persistDraftVerificationIfSaved(draft: ServerDraft) {
+        val id = draft.id
+        val state = _serverVerificationState.value
+        if (!id.isNullOrBlank() && state.isOverallSuccess != null) {
+            val status = if (state.isOverallSuccess == true) {
+                ServerConnectionStatus.CONNECTED
+            } else {
+                ServerConnectionStatus.ERROR
+            }
+            container.settingsRepository.updateServerStatus(id, status, state.summaryMessage())
+        }
+    }
+
+    fun testServerInboxDraft(draft: ServerDraft) {
+        viewModelScope.launch {
+            runInboxCheck(draft)
+            persistDraftVerificationIfSaved(draft)
+        }
+    }
+
+    fun testServerCompletedDraft(draft: ServerDraft) {
+        viewModelScope.launch {
+            runCompletedCheck(draft)
+            persistDraftVerificationIfSaved(draft)
+        }
+    }
+
     fun testServerDraft(draft: ServerDraft) {
         if (!draft.isValid) {
             _serverVerificationState.value = ServerVerificationState(
-                isTesting = false,
                 inboxOk = false,
-                inboxMessage = "Укажите название, адрес сервера и имя общей папки",
+                inboxMessage = "Укажите название и полный путь для .torrent (\\\\сервер\\папка)",
+                completedOk = if (draft.completedPath.isNotBlank() && !draft.isCompletedSyntaxValid) false else null,
+                completedMessage = if (draft.completedPath.isNotBlank() && !draft.isCompletedSyntaxValid) {
+                    "Укажите полный путь вида \\\\сервер\\папка"
+                } else {
+                    null
+                },
+                hasCompletedTarget = draft.completedPath.isNotBlank(),
             )
             return
         }
         viewModelScope.launch {
-            val inboxCfg = draft.toSmbConfig()
-            val completedCfg = draft.toCompletedSmbConfig()
-            _serverVerificationState.value = ServerVerificationState(
-                isTesting = true,
-                inboxMessage = "Проверяю ${inboxCfg.formattedUncPath()}...",
-            )
-            val inboxRes = container.smbWatchClient.testConnection(inboxCfg)
-            val completedRes = if (inboxRes.isSuccess && completedCfg != null) {
-                container.smbWatchClient.testReadFolder(completedCfg)
-            } else {
-                null
-            }
-            val resultState = ServerVerificationState(
-                isTesting = false,
-                inboxOk = inboxRes.isSuccess,
-                inboxMessage = inboxRes.getOrNull() ?: inboxRes.exceptionOrNull()?.message ?: "Ошибка подключения SMB",
-                completedOk = completedRes?.isSuccess,
-                completedMessage = completedRes?.let { res ->
-                    res.getOrNull() ?: res.exceptionOrNull()?.message ?: "Папка готовых книг недоступна"
-                },
-            )
-            _serverVerificationState.value = resultState
-            val id = draft.id
-            if (!id.isNullOrBlank()) {
-                val status = if (resultState.isOverallSuccess == true) {
-                    ServerConnectionStatus.CONNECTED
-                } else {
-                    ServerConnectionStatus.ERROR
-                }
-                container.settingsRepository.updateServerStatus(id, status, resultState.summaryMessage())
-            }
+            runInboxCheck(draft)
+            runCompletedCheck(draft)
+            persistDraftVerificationIfSaved(draft)
         }
     }
 
@@ -935,17 +1320,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             try {
                 val pwd = container.settingsRepository.getServerPassword(serverId)
                 val inboxRes = container.smbWatchClient.testConnection(profile.toInboxSmbConfig(pwd))
-                val completedCfg = profile.toCompletedSmbConfig(pwd)
-                val completedRes = if (inboxRes.isSuccess && completedCfg != null) {
-                    container.smbWatchClient.testReadFolder(completedCfg)
+                val hasCompleted = profile.completedPath.isNotBlank()
+                val completedRes = if (hasCompleted) {
+                    val cfg = profile.toCompletedSmbConfig(pwd)
+                    if (cfg == null || !cfg.isValid) {
+                        Result.failure(IllegalStateException("Некорректный путь: ${profile.completedPath}"))
+                    } else {
+                        container.smbWatchClient.testReadFolder(cfg)
+                    }
                 } else {
                     null
                 }
                 val ok = inboxRes.isSuccess && (completedRes == null || completedRes.isSuccess)
                 val msg = buildString {
+                    append("Входящие: ")
                     append(inboxRes.getOrNull() ?: inboxRes.exceptionOrNull()?.message ?: "Ошибка SMB")
                     if (completedRes != null) {
-                        append('\n').append("Готовые книги: ")
+                        append('\n').append("Готовые: ")
                         append(completedRes.getOrNull() ?: completedRes.exceptionOrNull()?.message ?: "ошибка")
                     }
                 }
@@ -1002,6 +1393,130 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val copy = container.settingsRepository.duplicateServerProfile(serverId)
             if (copy != null) {
                 _messages.tryEmit("Создана копия: ${copy.name}")
+            }
+        }
+    }
+
+    fun getLibraryDraft(libraryId: String?): RemoteLibraryDraft {
+        val currentSettings = settings.value
+        val existing = libraryId?.let { id ->
+            currentSettings.libraryServers.firstOrNull { it.id == id }
+        }
+        if (existing != null) {
+            return RemoteLibraryDraft.fromProfile(
+                profile = existing,
+                password = container.settingsRepository.getLibraryPassword(existing.id),
+            )
+        }
+        val defaultName = if (currentSettings.libraryServers.isEmpty()) {
+            "Полка"
+        } else {
+            "Полка ${currentSettings.libraryServers.size + 1}"
+        }
+        return RemoteLibraryDraft(name = defaultName)
+    }
+
+    fun clearLibraryVerificationStatus() {
+        _libraryVerificationState.value = RemoteLibraryVerificationState()
+    }
+
+    fun testLibraryDraft(draft: RemoteLibraryDraft) {
+        val cfg = draft.toSmbConfig()
+        if (cfg == null || !cfg.isValid) {
+            _libraryVerificationState.value = RemoteLibraryVerificationState(
+                isTesting = false,
+                isOk = false,
+                message = "Укажите название и полный SMB-путь (\\\\сервер\\папка)",
+            )
+            return
+        }
+        viewModelScope.launch {
+            _libraryVerificationState.value = RemoteLibraryVerificationState(
+                isTesting = true,
+                isOk = null,
+                message = "Проверяю ${cfg.formattedUncPath()}...",
+            )
+            val res = container.smbWatchClient.testReadFolder(cfg)
+            val ok = res.isSuccess
+            val msg = res.getOrNull() ?: res.exceptionOrNull()?.message ?: "Папка библиотеки недоступна"
+            _libraryVerificationState.value = RemoteLibraryVerificationState(
+                isTesting = false,
+                isOk = ok,
+                message = msg,
+            )
+            val id = draft.id
+            if (!id.isNullOrBlank()) {
+                val status = if (ok) ServerConnectionStatus.CONNECTED else ServerConnectionStatus.ERROR
+                container.settingsRepository.updateLibraryStatus(id, status, msg)
+            }
+        }
+    }
+
+    fun verifyLibraryProfile(libraryId: String) {
+        val profile = settings.value.libraryServers.firstOrNull { it.id == libraryId } ?: return
+        viewModelScope.launch {
+            _verifyingLibraryId.value = libraryId
+            try {
+                val pwd = container.settingsRepository.getLibraryPassword(libraryId)
+                val cfg = profile.toSmbConfig(pwd)
+                val res = if (cfg == null || !cfg.isValid) {
+                    Result.failure(IllegalStateException("Некорректный путь: ${profile.uncPath}"))
+                } else {
+                    container.smbWatchClient.testReadFolder(cfg)
+                }
+                val ok = res.isSuccess
+                val msg = res.getOrNull() ?: res.exceptionOrNull()?.message ?: "Ошибка SMB"
+                val status = if (ok) ServerConnectionStatus.CONNECTED else ServerConnectionStatus.ERROR
+                container.settingsRepository.updateLibraryStatus(libraryId, status, msg)
+                _messages.tryEmit(if (ok) "${profile.name}: соединение установлено" else "${profile.name}: ошибка подключения")
+            } finally {
+                _verifyingLibraryId.value = null
+            }
+        }
+    }
+
+    fun saveLibraryDraft(draft: RemoteLibraryDraft, onSaved: (RemoteLibraryProfile) -> Unit = {}) {
+        viewModelScope.launch {
+            val verification = _libraryVerificationState.value.takeIf { it.isOk != null }
+            val saved = container.settingsRepository.saveLibraryProfile(draft, verification)
+            _libraryVerificationState.value = RemoteLibraryVerificationState()
+            _messages.tryEmit("Библиотека «${saved.name}» сохранена")
+            onSaved(saved)
+            if (saved.enabled) {
+                container.homeServerManager.refreshRemoteLibrary(saved.id, forceFullScan = false)
+            }
+        }
+    }
+
+    fun setLibraryEnabled(libraryId: String, enabled: Boolean) {
+        viewModelScope.launch {
+            container.settingsRepository.setLibraryEnabled(libraryId, enabled)
+            val name = settings.value.libraryServers.firstOrNull { it.id == libraryId }?.name ?: "Библиотека"
+            _messages.tryEmit(if (enabled) "Включена: $name" else "Отключена: $name")
+        }
+    }
+
+    fun deleteLibraryProfile(libraryId: String) {
+        viewModelScope.launch {
+            container.settingsRepository.deleteLibraryProfile(libraryId)
+            _messages.tryEmit("Библиотека удалена")
+        }
+    }
+
+    fun duplicateLibraryProfile(libraryId: String) {
+        viewModelScope.launch {
+            val copy = container.settingsRepository.duplicateLibraryProfile(libraryId)
+            if (copy != null) {
+                _messages.tryEmit("Создана копия: ${copy.name}")
+            }
+        }
+    }
+
+    fun refreshRemoteLibrary(libraryId: String, forceFullScan: Boolean = false) {
+        viewModelScope.launch {
+            val res = container.homeServerManager.refreshRemoteLibrary(libraryId, forceFullScan)
+            res.onFailure { err ->
+                _messages.tryEmit("Ошибка сканирования библиотеки: ${err.message}")
             }
         }
     }
@@ -1112,10 +1627,38 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 refreshLibrary()
                 container.homeServerManager.onActiveServerChanged()
                 val srvPart = if (summary.serverCount > 0) "серверов: ${summary.serverCount}" else "без серверов"
+                val libPart = if (summary.libraryCount > 0) ", библиотек: ${summary.libraryCount}" else ""
                 val foldersPart = if (summary.extraFolderCount > 0) ", доп. папок: ${summary.extraFolderCount}" else ""
-                _messages.tryEmit("Настройки импортированы ($srvPart$foldersPart)")
+                _messages.tryEmit("Настройки импортированы ($srvPart$libPart$foldersPart)")
             }.onFailure { err ->
                 _messages.tryEmit("Ошибка импорта настроек: ${err.message}")
+            }
+        }
+    }
+
+    fun exportDebugLogToUri(uri: Uri) {
+        viewModelScope.launch {
+            runCatching {
+                val app = getApplication<Application>()
+                val snap = container.settingsRepository.getSnapshot()
+                val report = withContext(Dispatchers.IO) {
+                    com.rubooks.app.data.diagnostics.AppDebugLog.buildDiagnosticReport(
+                        context = app,
+                        settings = snap,
+                        lastHomeServerError = container.homeServerManager.lastError.value,
+                        defaultDownloadDir = container.settingsRepository.defaultDownloadDir(),
+                    )
+                }
+                withContext(Dispatchers.IO) {
+                    app.contentResolver.openOutputStream(uri)?.use { out ->
+                        out.write(report.toByteArray(Charsets.UTF_8))
+                        out.flush()
+                    } ?: error("Не удалось открыть файл для записи")
+                }
+            }.onSuccess {
+                _messages.tryEmit("Отладочный лог экспортирован")
+            }.onFailure { err ->
+                _messages.tryEmit("Ошибка экспорта лога: ${err.message}")
             }
         }
     }

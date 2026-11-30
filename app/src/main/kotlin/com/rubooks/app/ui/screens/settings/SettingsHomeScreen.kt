@@ -63,6 +63,9 @@ import com.rubooks.app.BuildConfig
 import com.rubooks.app.data.model.CatalogDownloadState
 import com.rubooks.app.data.model.CatalogStats
 import com.rubooks.app.data.settings.AppSettings
+import com.rubooks.app.data.settings.RemoteLibraryDraft
+import com.rubooks.app.data.settings.RemoteLibraryProfile
+import com.rubooks.app.data.settings.RemoteLibraryVerificationState
 import com.rubooks.app.data.settings.ServerDraft
 import com.rubooks.app.data.settings.ServerProfile
 import com.rubooks.app.data.settings.ServerVerificationState
@@ -74,6 +77,7 @@ enum class SettingsSection {
     HOME,
     SERVERS,
     SERVER_EDITOR,
+    LIBRARY_SERVER_EDITOR,
     LIBRARY,
     FOLDERS,
     GENERAL,
@@ -88,15 +92,29 @@ fun SettingsNavRoot(
     downloadState: CatalogDownloadState,
     serverVerification: ServerVerificationState,
     verifyingServerId: String?,
+    libraryVerification: RemoteLibraryVerificationState,
+    verifyingLibraryId: String?,
     hasAllFilesAccess: Boolean,
     getServerDraft: (String?) -> ServerDraft,
     onClearServerVerification: () -> Unit,
+    onClearInboxVerification: () -> Unit,
+    onClearCompletedVerification: () -> Unit,
     onTestServerDraft: (ServerDraft) -> Unit,
+    onTestInboxDraft: (ServerDraft) -> Unit,
+    onTestCompletedDraft: (ServerDraft) -> Unit,
     onSaveServerDraft: (ServerDraft, onSaved: (ServerProfile) -> Unit) -> Unit,
     onVerifyServerProfile: (String) -> Unit,
     onSelectActiveServer: (String?) -> Unit,
     onDuplicateServer: (String) -> Unit,
     onDeleteServer: (String) -> Unit,
+    getLibraryDraft: (String?) -> RemoteLibraryDraft,
+    onClearLibraryVerification: () -> Unit,
+    onTestLibraryDraft: (RemoteLibraryDraft) -> Unit,
+    onSaveLibraryDraft: (RemoteLibraryDraft, onSaved: (RemoteLibraryProfile) -> Unit) -> Unit,
+    onVerifyLibraryProfile: (String) -> Unit,
+    onToggleLibraryEnabled: (String, Boolean) -> Unit,
+    onDuplicateLibrary: (String) -> Unit,
+    onDeleteLibrary: (String) -> Unit,
     onPickWatchFolder: () -> Unit,
     onClearWatchFolder: () -> Unit,
     onImportDatabase: () -> Unit,
@@ -117,11 +135,13 @@ fun SettingsNavRoot(
     onToggleWifiOnly: (Boolean) -> Unit,
     onExportSettings: () -> Unit,
     onImportSettings: () -> Unit,
+    onExportDebugLog: () -> Unit,
     onReopenOnboarding: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     var section by rememberSaveable { mutableStateOf(SettingsSection.HOME) }
     var editingServerId by rememberSaveable { mutableStateOf<String?>(null) }
+    var editingLibraryId by rememberSaveable { mutableStateOf<String?>(null) }
     var searchOpen by rememberSaveable { mutableStateOf(false) }
     var searchQuery by rememberSaveable { mutableStateOf("") }
 
@@ -135,10 +155,24 @@ fun SettingsNavRoot(
         )
     }
 
+    var libraryDraft by remember(section, editingLibraryId) {
+        mutableStateOf(
+            if (section == SettingsSection.LIBRARY_SERVER_EDITOR) {
+                getLibraryDraft(editingLibraryId)
+            } else {
+                RemoteLibraryDraft()
+            },
+        )
+    }
+
     val navigateBack: () -> Unit = {
         when (section) {
             SettingsSection.SERVER_EDITOR -> {
                 onClearServerVerification()
+                section = SettingsSection.SERVERS
+            }
+            SettingsSection.LIBRARY_SERVER_EDITOR -> {
+                onClearLibraryVerification()
                 section = SettingsSection.SERVERS
             }
             SettingsSection.SERVERS,
@@ -164,8 +198,9 @@ fun SettingsNavRoot(
                 title = {
                     val title = when (section) {
                         SettingsSection.HOME -> "Настройки"
-                        SettingsSection.SERVERS -> "Серверы"
+                        SettingsSection.SERVERS -> "Серверы и библиотеки"
                         SettingsSection.SERVER_EDITOR -> if (editingServerId == null) "Новый сервер" else "Настройка сервера"
+                        SettingsSection.LIBRARY_SERVER_EDITOR -> if (editingLibraryId == null) "Новая библиотека" else "Настройка библиотеки"
                         SettingsSection.LIBRARY -> "Библиотека"
                         SettingsSection.FOLDERS -> "Папки и загрузки"
                         SettingsSection.GENERAL -> "Общие настройки"
@@ -219,6 +254,18 @@ fun SettingsNavRoot(
                                 Icon(Icons.Rounded.Check, contentDescription = "Сохранить")
                             }
                         }
+                        SettingsSection.LIBRARY_SERVER_EDITOR -> {
+                            IconButton(
+                                enabled = libraryDraft.isValid,
+                                onClick = {
+                                    onSaveLibraryDraft(libraryDraft) {
+                                        section = SettingsSection.SERVERS
+                                    }
+                                },
+                            ) {
+                                Icon(Icons.Rounded.Check, contentDescription = "Сохранить")
+                            }
+                        }
                         else -> Unit
                     }
                 },
@@ -243,6 +290,7 @@ fun SettingsNavRoot(
                 SettingsSection.SERVERS -> ServersListScreen(
                     settings = settings,
                     verifyingServerId = verifyingServerId,
+                    verifyingLibraryId = verifyingLibraryId,
                     onSelectActiveServer = onSelectActiveServer,
                     onVerifyServer = onVerifyServerProfile,
                     onAddServer = {
@@ -259,6 +307,22 @@ fun SettingsNavRoot(
                     },
                     onDuplicateServer = onDuplicateServer,
                     onDeleteServer = onDeleteServer,
+                    onToggleLibraryEnabled = onToggleLibraryEnabled,
+                    onVerifyLibrary = onVerifyLibraryProfile,
+                    onAddLibrary = {
+                        onClearLibraryVerification()
+                        editingLibraryId = null
+                        libraryDraft = getLibraryDraft(null)
+                        section = SettingsSection.LIBRARY_SERVER_EDITOR
+                    },
+                    onEditLibrary = { libId ->
+                        onClearLibraryVerification()
+                        editingLibraryId = libId
+                        libraryDraft = getLibraryDraft(libId)
+                        section = SettingsSection.LIBRARY_SERVER_EDITOR
+                    },
+                    onDuplicateLibrary = onDuplicateLibrary,
+                    onDeleteLibrary = onDeleteLibrary,
                     onPickWatchFolder = onPickWatchFolder,
                     onClearWatchFolder = onClearWatchFolder,
                 )
@@ -268,6 +332,11 @@ fun SettingsNavRoot(
                     isExisting = editingServerId != null,
                     onDraftChange = { editorDraft = it },
                     onTestConnection = { onTestServerDraft(editorDraft) },
+                    onTestInbox = { onTestInboxDraft(editorDraft) },
+                    onTestCompleted = { onTestCompletedDraft(editorDraft) },
+                    onClearInboxVerification = onClearInboxVerification,
+                    onClearCompletedVerification = onClearCompletedVerification,
+                    onClearAllVerification = onClearServerVerification,
                     onSave = {
                         onSaveServerDraft(editorDraft) {
                             section = SettingsSection.SERVERS
@@ -276,6 +345,25 @@ fun SettingsNavRoot(
                     onDelete = {
                         editingServerId?.let { id ->
                             onDeleteServer(id)
+                            section = SettingsSection.SERVERS
+                        }
+                    },
+                )
+                SettingsSection.LIBRARY_SERVER_EDITOR -> RemoteLibraryEditorScreen(
+                    draft = libraryDraft,
+                    verification = libraryVerification,
+                    isExisting = editingLibraryId != null,
+                    onDraftChange = { libraryDraft = it },
+                    onTestConnection = { onTestLibraryDraft(libraryDraft) },
+                    onClearVerification = onClearLibraryVerification,
+                    onSave = {
+                        onSaveLibraryDraft(libraryDraft) {
+                            section = SettingsSection.SERVERS
+                        }
+                    },
+                    onDelete = {
+                        editingLibraryId?.let { id ->
+                            onDeleteLibrary(id)
                             section = SettingsSection.SERVERS
                         }
                     },
@@ -308,6 +396,7 @@ fun SettingsNavRoot(
                     onSeederFreshnessChange = onSeederFreshnessChange,
                     onExportSettings = onExportSettings,
                     onImportSettings = onImportSettings,
+                    onExportDebugLog = onExportDebugLog,
                     onReopenOnboarding = onReopenOnboarding,
                 )
                 SettingsSection.ABOUT -> AboutSettingsSubScreen(
@@ -354,7 +443,8 @@ private fun SettingsHomeScreen(
             }
         }
 
-        if (matches("сервер", "smb", "торрент", "дом", "работа", "watch", "torrent", "magnet", settings.activeServer?.name.orEmpty().lowercase())) {
+        val libNames = settings.libraryServers.joinToString(" ") { it.name.lowercase() }
+        if (matches("сервер", "smb", "торрент", "дом", "работа", "watch", "torrent", "magnet", "полк", "библиотек", settings.activeServer?.name.orEmpty().lowercase(), libNames)) {
             item {
                 Card(
                     modifier = Modifier
@@ -369,13 +459,14 @@ private fun SettingsHomeScreen(
                         modifier = Modifier.padding(16.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
+                        val totalCount = settings.servers.size + settings.libraryServers.size
                         SettingsSectionRowHeader(
                             icon = Icons.Rounded.Dns,
                             iconBg = Color(0xFF153B5E),
                             iconTint = Color(0xFF5FB3FF),
-                            title = "Серверы",
-                            subtitle = "Подключение к торрент-серверам",
-                            badgeText = if (settings.servers.isNotEmpty()) "${settings.servers.size}" else null,
+                            title = "Серверы и библиотеки",
+                            subtitle = "Торрент-серверы и сетевые полки (SMB)",
+                            badgeText = if (totalCount > 0) "$totalCount" else null,
                         )
                         val active = settings.activeServer
                         val statusBg = if (active != null && settings.watchTargetMode == WatchTargetMode.SMB) {
@@ -463,6 +554,16 @@ private fun SettingsHomeScreen(
                                 }
                             }
                         }
+                        val enabledLibs = settings.enabledLibraries
+                        if (enabledLibs.isNotEmpty()) {
+                            Text(
+                                text = "Сетевые полки (${enabledLibs.size}): ${enabledLibs.joinToString(", ") { it.name }}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.primary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
                     }
                 }
             }
@@ -533,14 +634,14 @@ private fun SettingsHomeScreen(
             }
         }
 
-        if (matches("общие", "wifi", "сеть", "сид", "обложк", "мастер", "настройк", "экспорт", "импорт", "бэкап", "резерв", "json", "перенос")) {
+        if (matches("общие", "wifi", "сеть", "сид", "обложк", "мастер", "настройк", "экспорт", "импорт", "бэкап", "резерв", "json", "перенос", "лог", "отлад", "диагност", "ошиб")) {
             item {
                 SettingsMenuCard(
                     icon = Icons.Rounded.Settings,
                     iconBg = Color(0xFF1F3846),
                     iconTint = Color(0xFF7AD7F0),
                     title = "Общие настройки",
-                    subtitle = "Обложки, сеть, сиды, экспорт/импорт JSON и мастер",
+                    subtitle = "Обложки, сеть, бэкап JSON, отладочный лог и мастер",
                     onClick = { onOpenSection(SettingsSection.GENERAL) },
                 )
             }

@@ -19,6 +19,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.BugReport
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.CreateNewFolder
 import androidx.compose.material.icons.rounded.Delete
@@ -60,6 +61,7 @@ import com.rubooks.app.data.model.CatalogDownloadState
 import com.rubooks.app.data.model.CatalogStats
 import com.rubooks.app.data.model.SeederFreshnessHelper
 import com.rubooks.app.data.settings.AppSettings
+import com.rubooks.app.data.settings.StorageAccessHelper
 import com.rubooks.app.ui.components.formatBytes
 import java.io.File
 import java.text.NumberFormat
@@ -340,13 +342,13 @@ fun FoldersConfigurationContent(
     onRequestAllFilesAccess: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val isWritable = remember(downloadFolderPath, hasAllFilesAccess) {
-        downloadFolderPath.isNotBlank() && runCatching {
-            val dir = File(downloadFolderPath)
-            dir.mkdirs()
-            dir.exists() && dir.isDirectory && dir.canWrite()
-        }.getOrDefault(false)
+    val isDirectWritable = remember(downloadFolderPath, hasAllFilesAccess) {
+        downloadFolderPath.isNotBlank() && StorageAccessHelper.isDirectoryActuallyWritable(File(downloadFolderPath))
     }
+    val canMediaStore = remember(downloadFolderPath) {
+        downloadFolderPath.isNotBlank() && StorageAccessHelper.canWriteViaMediaStore(File(downloadFolderPath))
+    }
+    val isWritable = isDirectWritable || canMediaStore
 
     Column(
         modifier = modifier.fillMaxWidth(),
@@ -395,10 +397,10 @@ fun FoldersConfigurationContent(
                             modifier = Modifier.size(18.dp),
                         )
                         Text(
-                            text = if (isWritable) {
-                                "Доступ на запись есть"
-                            } else {
-                                "Нет прав записи в выбранную папку — предоставьте доступ или выберите стандартную папку"
+                            text = when {
+                                isDirectWritable -> "Доступ на запись есть"
+                                canMediaStore -> "Копирование с сервера доступно (MediaStore). Для торрентов напрямую разрешите доступ ко всем файлам."
+                                else -> "Нет прав записи в выбранную папку — предоставьте доступ или выберите стандартную папку"
                             },
                             style = MaterialTheme.typography.labelSmall,
                             color = if (isWritable) Color(0xFFA5D6A7) else MaterialTheme.colorScheme.onErrorContainer,
@@ -534,6 +536,7 @@ fun GeneralSettingsSubScreen(
     onSeederFreshnessChange: (Int) -> Unit,
     onExportSettings: () -> Unit,
     onImportSettings: () -> Unit,
+    onExportDebugLog: () -> Unit,
     onReopenOnboarding: () -> Unit,
 ) {
     LazyColumn(
@@ -633,12 +636,12 @@ fun GeneralSettingsSubScreen(
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     Text(
-                        text = "Резервная копия настроек (JSON)",
+                        text = "Резервная копия и диагностика",
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.SemiBold,
                     )
                     Text(
-                        text = "Сохраняет профили серверов (включая пароли), папки библиотеки, фильтры и общие настройки для бэкапа и переноса на другое устройство.",
+                        text = "Экспорт и импорт серверов (с паролями), папок и фильтров в JSON. Отладочный лог помогает найти причину ошибок копирования и SMB.",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -664,6 +667,15 @@ fun GeneralSettingsSubScreen(
                             Spacer(Modifier.width(6.dp))
                             Text("Импорт JSON", maxLines = 1)
                         }
+                    }
+                    OutlinedButton(
+                        onClick = onExportDebugLog,
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(12.dp),
+                    ) {
+                        Icon(Icons.Rounded.BugReport, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Экспорт отладочного лога (.log)")
                     }
                 }
             }

@@ -2,11 +2,16 @@ package com.rubooks.app.data.catalog
 
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Environment
 import android.util.Log
+import com.rubooks.app.data.diagnostics.AppDebugLog
+import com.rubooks.app.data.library.AudioFileFormats
 import com.rubooks.app.data.model.CatalogBook
 import com.rubooks.app.data.model.CatalogSearchResult
+import com.rubooks.app.data.model.CatalogSearchScope
 import com.rubooks.app.data.model.CatalogStats
 import com.rubooks.app.data.model.SortOrder
 import kotlinx.coroutines.Dispatchers
@@ -98,6 +103,16 @@ class CatalogRepository(private val context: Context) {
         resolveLocalCover(topicId)?.let { return it }
         if (hasCoversDbEntry(topicId)) return com.rubooks.app.data.model.CoversDbKey(topicId)
         return null
+    }
+
+    fun saveCoverJpgToBookFolder(topicId: String?, destDir: File): File? {
+        val cleanId = topicId?.trim().orEmpty()
+        if (cleanId.isEmpty()) return null
+        if (AudioFileFormats.findFolderCover(destDir) != null) return null
+        val bytes = resolveLocalCover(cleanId)?.takeIf { it.length() > 0L }?.let { file ->
+            runCatching { file.readBytes() }.getOrNull()
+        } ?: getCoverBytes(cleanId) ?: return null
+        return writeCoverJpgBytesToFolder(bytes, destDir)
     }
 
     fun resolveLocalCover(topicId: String): File? {
@@ -338,8 +353,10 @@ class CatalogRepository(private val context: Context) {
         onlyWithCover: Boolean = false,
         sortOrder: SortOrder = SortOrder.SEEDERS,
         sortAscending: Boolean = false,
+        searchScope: CatalogSearchScope = CatalogSearchScope.ALL,
         limit: Int = 80,
         offset: Int = 0,
+        knownTotalCount: Int? = null,
     ): CatalogSearchResult = withContext(Dispatchers.IO) {
         dbMutex.withLock {
             val database = ensureOpenLocked() ?: return@withContext CatalogSearchResult(emptyList(), 0)
@@ -348,17 +365,44 @@ class CatalogRepository(private val context: Context) {
 
             val tokens = query.trim().split(Regex("\\s+")).filter { it.isNotBlank() }
             for (token in tokens) {
-                val pattern = "%$token%"
+                val pattern = buildCaseInsensitiveGlobPattern(token)
                 if (hasDetailsTable) {
-                    whereClauses.add("(c.title LIKE ? OR c.author LIKE ? OR COALESCE(d.performer, '') LIKE ? OR COALESCE(d.series, '') LIKE ?)")
-                    args.add(pattern)
-                    args.add(pattern)
-                    args.add(pattern)
-                    args.add(pattern)
+                    when (searchScope) {
+                        CatalogSearchScope.ALL -> {
+                            whereClauses.add("(c.title GLOB ? OR c.author GLOB ? OR COALESCE(d.performer, '') GLOB ? OR COALESCE(d.series, '') GLOB ? OR COALESCE(d.raw_title, '') GLOB ?)")
+                            repeat(5) { args.add(pattern) }
+                        }
+                        CatalogSearchScope.PERFORMER -> {
+                            whereClauses.add("COALESCE(d.performer, '') GLOB ?")
+                            args.add(pattern)
+                        }
+                        CatalogSearchScope.AUTHOR -> {
+                            whereClauses.add("c.author GLOB ?")
+                            args.add(pattern)
+                        }
+                        CatalogSearchScope.TITLE -> {
+                            whereClauses.add("c.title GLOB ?")
+                            args.add(pattern)
+                        }
+                    }
                 } else {
-                    whereClauses.add("(c.title LIKE ? OR c.author LIKE ?)")
-                    args.add(pattern)
-                    args.add(pattern)
+                    when (searchScope) {
+                        CatalogSearchScope.AUTHOR -> {
+                            whereClauses.add("c.author GLOB ?")
+                            args.add(pattern)
+                        }
+                        CatalogSearchScope.TITLE -> {
+                            whereClauses.add("c.title GLOB ?")
+                            args.add(pattern)
+                        }
+                        CatalogSearchScope.ALL,
+                        CatalogSearchScope.PERFORMER,
+                        -> {
+                            whereClauses.add("(c.title GLOB ? OR c.author GLOB ?)")
+                            args.add(pattern)
+                            args.add(pattern)
+                        }
+                    }
                 }
             }
 
@@ -374,20 +418,24 @@ class CatalogRepository(private val context: Context) {
             }
 
             val whereSql = if (whereClauses.isEmpty()) "1=1" else whereClauses.joinToString(" AND ")
-            val orderSql = buildOrderSql(sortOrder, sortAscending)
+            val orderSql = buildOrderSql(sortOrder, sortAscending, hasDetailsTable)
 
-            val countSql = if (hasDetailsTable && tokens.isNotEmpty()) {
-                """
-                SELECT COUNT(*)
-                FROM cached_topics c
-                LEFT JOIN topic_details d ON d.topic_id = c.topic_id
-                WHERE $whereSql
-                """.trimIndent()
-            } else {
-                "SELECT COUNT(*) FROM cached_topics c WHERE $whereSql"
-            }
-            val totalCount = database.rawQuery(countSql, args.toTypedArray()).use { c ->
-                if (c.moveToFirst()) c.getInt(0) else 0
+            val needDetailsJoinForCount = hasDetailsTable && tokens.isNotEmpty() &&
+                (searchScope == CatalogSearchScope.ALL || searchScope == CatalogSearchScope.PERFORMER)
+            val totalCount = knownTotalCount ?: run {
+                val countSql = if (needDetailsJoinForCount) {
+                    """
+                    SELECT COUNT(*)
+                    FROM cached_topics c
+                    LEFT JOIN topic_details d ON d.topic_id = c.topic_id
+                    WHERE $whereSql
+                    """.trimIndent()
+                } else {
+                    "SELECT COUNT(*) FROM cached_topics c WHERE $whereSql"
+                }
+                database.rawQuery(countSql, args.toTypedArray()).use { c ->
+                    if (c.moveToFirst()) c.getInt(0) else 0
+                }
             }
 
             val sql = if (hasDetailsTable) {
@@ -517,13 +565,42 @@ class CatalogRepository(private val context: Context) {
     }
 
     companion object {
-        internal fun buildOrderSql(sortOrder: SortOrder, sortAscending: Boolean): String {
+        internal fun buildCaseInsensitiveGlobPattern(token: String): String = buildString {
+            append('*')
+            for (ch in token) {
+                when (ch) {
+                    '*', '?', '[' -> append('[').append(ch).append(']')
+                    ']' -> append('?')
+                    else -> {
+                        val lo = ch.lowercaseChar()
+                        val up = ch.uppercaseChar()
+                        when {
+                            lo == 'е' || lo == 'ё' -> append("[еёЕЁ]")
+                            lo != up -> append('[').append(lo).append(up).append(']')
+                            else -> append(ch)
+                        }
+                    }
+                }
+            }
+            append('*')
+        }
+
+        internal fun buildOrderSql(
+            sortOrder: SortOrder,
+            sortAscending: Boolean,
+            hasDetailsTable: Boolean = true,
+        ): String {
             val dir = if (sortAscending) "ASC" else "DESC"
             return when (sortOrder) {
                 SortOrder.SEEDERS ->
                     "CASE WHEN c.magnet_url IS NOT NULL AND c.magnet_url != '' THEN 0 ELSE 1 END ASC, c.seeders $dir, CAST(c.topic_id AS INTEGER) $dir"
                 SortOrder.TITLE -> "c.title COLLATE NOCASE $dir"
                 SortOrder.RECENT -> "CAST(c.topic_id AS INTEGER) $dir"
+                SortOrder.PERFORMER -> if (hasDetailsTable) {
+                    "CASE WHEN COALESCE(d.performer, '') = '' THEN 1 ELSE 0 END ASC, COALESCE(d.performer, '') COLLATE NOCASE $dir, CAST(c.topic_id AS INTEGER) DESC"
+                } else {
+                    "c.title COLLATE NOCASE $dir, CAST(c.topic_id AS INTEGER) DESC"
+                }
             }
         }
 
@@ -648,6 +725,36 @@ class CatalogRepository(private val context: Context) {
                 .replace(text) { m -> "\n\n**${m.groupValues[1]}:**\n" }
 
             return text.replace(Regex("\\n{3,}"), "\n\n").trim()
+        }
+
+        fun writeCoverJpgBytesToFolder(imageBytes: ByteArray, destDir: File): File? {
+            if (imageBytes.isEmpty()) return null
+            if (AudioFileFormats.findFolderCover(destDir) != null) return null
+            return runCatching {
+                if (!destDir.exists()) destDir.mkdirs()
+                val target = File(destDir, "cover.jpg")
+                if (target.exists() && target.length() > 0L) return@runCatching target
+                val bmp = BitmapFactory.decodeByteArray(imageBytes, 0, imageBytes.size)
+                    ?: return@runCatching null
+                try {
+                    val tmp = File(destDir, ".cover.jpg.tmp")
+                    tmp.outputStream().buffered().use { out ->
+                        if (!bmp.compress(Bitmap.CompressFormat.JPEG, 92, out)) {
+                            error("Bitmap.compress JPEG failed")
+                        }
+                        out.flush()
+                    }
+                    if (!tmp.renameTo(target)) {
+                        tmp.copyTo(target, overwrite = true)
+                        tmp.delete()
+                    }
+                    target
+                } finally {
+                    bmp.recycle()
+                }
+            }.onFailure { err ->
+                AppDebugLog.w("RuBooksCatalog", "Unable to write cover.jpg to ${destDir.absolutePath}: ${err.message}")
+            }.getOrNull()
         }
     }
 }

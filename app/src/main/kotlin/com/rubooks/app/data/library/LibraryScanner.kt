@@ -1,6 +1,7 @@
 package com.rubooks.app.data.library
 
 import android.content.Context
+import android.media.MediaMetadataRetriever
 import android.os.Environment
 import com.rubooks.app.data.catalog.CatalogRepository
 import com.rubooks.app.data.model.LocalBook
@@ -8,6 +9,8 @@ import com.rubooks.app.data.model.LocalChapter
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.io.FileOutputStream
+import java.security.MessageDigest
 
 object AudioFileFormats {
     val AUDIO_EXTENSIONS = setOf("mp3", "m4b", "m4a", "ogg", "opus", "flac", "wav", "aac", "wma")
@@ -19,16 +22,55 @@ object AudioFileFormats {
         return ext in AUDIO_EXTENSIONS
     }
 
+    fun isImageFile(name: String): Boolean {
+        val ext = name.substringAfterLast('.', "").lowercase()
+        return ext in COVER_EXTS
+    }
+
+    fun coverPriorityScore(name: String): Int {
+        val base = name.substringBeforeLast('.', "").lowercase()
+        val ext = name.substringAfterLast('.', "").lowercase()
+        val nameScore = when {
+            base in COVER_NAMES || base == "обложка" -> 0
+            base.contains("cover") || base.contains("облож") || base.contains("front") -> 1
+            base.contains("back") || base.contains("cd") || base.contains("disc") -> 3
+            else -> 2
+        }
+        val extScore = when (ext) {
+            "jpg", "jpeg" -> 0
+            "png" -> 1
+            else -> 2
+        }
+        return nameScore * 10 + extScore
+    }
+
     fun findFolderCover(dir: File): File? {
+        if (!dir.exists() || !dir.isDirectory) return null
         for (name in COVER_NAMES) {
             for (ext in COVER_EXTS) {
                 val f = File(dir, "$name.$ext")
                 if (f.exists() && f.isFile && f.length() > 0) return f
             }
         }
-        return dir.listFiles()?.firstOrNull {
-            it.isFile && it.extension.lowercase() in COVER_EXTS && it.length() > 0
+        val entries = dir.listFiles().orEmpty()
+        entries
+            .filter { it.isFile && isImageFile(it.name) && it.length() > 512L }
+            .minByOrNull { coverPriorityScore(it.name) }
+            ?.let { return it }
+
+        // Look inside depth-1 cover subfolders (e.g. Covers/, Оформление/) without audio tracks
+        val subDirs = entries.filter { it.isDirectory && !it.name.startsWith(".") }
+        for (sub in subDirs) {
+            val subChildren = sub.listFiles().orEmpty()
+            val hasAudio = subChildren.any { it.isFile && isAudioFile(it.name) }
+            if (!hasAudio) {
+                subChildren
+                    .filter { it.isFile && isImageFile(it.name) && it.length() > 512L }
+                    .minByOrNull { coverPriorityScore(it.name) }
+                    ?.let { return it }
+            }
         }
+        return null
     }
 
     fun naturalCompare(a: String, b: String): Int {
@@ -132,11 +174,16 @@ class LibraryScanner(
                 ?: dirName
 
             val catalogMatch = if (topicId != null) catalogRepository.getBookById(topicId) else null
-            val coverFile = AudioFileFormats.findFolderCover(dir)
-                ?: dir.parentFile?.let { AudioFileFormats.findFolderCover(it) }
+            val firstAudioPath = audioFiles.firstOrNull()?.absolutePath
+            val bookId = topicId ?: dir.absolutePath
+            val coverFile = EmbeddedCoverExtractor.resolveLocalOrEmbeddedCover(
+                context = context,
+                bookDir = dir,
+                firstAudioPath = firstAudioPath,
+                bookKey = bookId,
+            )
                 ?: topicId?.let { catalogRepository.resolveLocalCoverModel(it) }
 
-            val bookId = topicId ?: dir.absolutePath
             val savedProgress = progressMap[bookId] ?: progressMap[dir.absolutePath]
 
             val chapters = audioFiles.mapIndexed { idx, file ->
@@ -179,5 +226,72 @@ class LibraryScanner(
                 collectAudioDirectories(child, depth + 1, out)
             }
         }
+    }
+}
+
+object EmbeddedCoverExtractor {
+    private val PRIORITY_COVER_REGEX = Regex("^(cover|folder|front|art|poster|обложка)\\.(jpe?g|png|webp)$", RegexOption.IGNORE_CASE)
+
+    fun resolveLocalOrEmbeddedCover(
+        context: Context,
+        bookDir: File?,
+        firstAudioPath: String?,
+        bookKey: String,
+    ): File? {
+        if (bookDir != null) {
+            AudioFileFormats.findFolderCover(bookDir)?.let { return it }
+            val parent = bookDir.parentFile
+            if (parent != null) {
+                // Only use parent cover if priority named (cover.jpg) or parent is clearly the single book root (e.g. parent of CD1/CD2)
+                val parentPriority = parent.listFiles()?.firstOrNull {
+                    it.isFile && PRIORITY_COVER_REGEX.matches(it.name) && it.length() > 512L
+                }
+                if (parentPriority != null) return parentPriority
+            }
+        }
+        if (!firstAudioPath.isNullOrBlank()) {
+            return extractFromAudioFile(context, firstAudioPath, bookKey)
+        }
+        return null
+    }
+
+    fun extractFromAudioFile(
+        context: Context,
+        audioPath: String,
+        cacheKey: String,
+    ): File? {
+        val file = File(audioPath)
+        if (!file.exists() || !file.isFile) return null
+        val cacheDir = File(context.cacheDir, "embedded_covers").apply { mkdirs() }
+        val hash = sha256Hex("${cacheKey}|${file.length()}")
+        val cached = File(cacheDir, "$hash.jpg")
+        if (cached.exists() && cached.length() > 0L) return cached
+
+        val retriever = MediaMetadataRetriever()
+        return try {
+            retriever.setDataSource(file.absolutePath)
+            val bytes = retriever.embeddedPicture
+            if (bytes != null && bytes.size > 256) {
+                val tmp = File(cacheDir, "$hash.tmp")
+                FileOutputStream(tmp).use { it.write(bytes) }
+                if (cached.exists()) cached.delete()
+                if (!tmp.renameTo(cached)) {
+                    tmp.copyTo(cached, overwrite = true)
+                    tmp.delete()
+                }
+                cached
+            } else {
+                null
+            }
+        } catch (_: Throwable) {
+            null
+        } finally {
+            runCatching { retriever.release() }
+        }
+    }
+
+    private fun sha256Hex(raw: String): String {
+        val digest = MessageDigest.getInstance("SHA-256").digest(raw.toByteArray(Charsets.UTF_8))
+        return digest.joinToString("") { "%02x".format(it) }.take(24)
     }
 }

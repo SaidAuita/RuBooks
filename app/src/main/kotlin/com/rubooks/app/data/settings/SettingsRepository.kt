@@ -139,7 +139,10 @@ data class AppSettings(
     val onboardingUseServer: Boolean? = null,
     val serverSortOrder: ServerBookSortOrder = ServerBookSortOrder.RECENT,
     val serverOnlyFolders: Boolean = false,
+    val libraryServers: List<RemoteLibraryProfile> = emptyList(),
 ) {
+    val enabledLibraries: List<RemoteLibraryProfile>
+        get() = libraryServers.filter { it.enabled }
     val activeServer: ServerProfile?
         get() = servers.firstOrNull { it.id == activeServerId }
 
@@ -224,6 +227,42 @@ data class ExportedServerProfile(
 }
 
 @Serializable
+data class ExportedLibraryProfile(
+    val id: String,
+    val name: String = "Полка",
+    val uncPath: String = "",
+    val username: String = "",
+    val password: String = "",
+    val domain: String = "",
+    val anonymous: Boolean = false,
+    val enabled: Boolean = true,
+) {
+    fun toLibraryProfile(resolvedId: String): RemoteLibraryProfile = RemoteLibraryProfile(
+        id = resolvedId,
+        name = name.trim().ifBlank { "Полка" },
+        uncPath = uncPath.trim(),
+        username = username.trim(),
+        domain = domain.trim(),
+        anonymous = anonymous,
+        enabled = enabled,
+    )
+
+    companion object {
+        fun fromProfile(profile: RemoteLibraryProfile, password: String): ExportedLibraryProfile =
+            ExportedLibraryProfile(
+                id = profile.id,
+                name = profile.name,
+                uncPath = profile.formattedUnc(),
+                username = profile.username,
+                password = password,
+                domain = profile.domain,
+                anonymous = profile.anonymous,
+                enabled = profile.enabled,
+            )
+    }
+}
+
+@Serializable
 data class SettingsBackup(
     val app: String = "RuBooks",
     val formatVersion: Int = 1,
@@ -247,6 +286,7 @@ data class SettingsBackup(
     val serverOnlyFolders: Boolean = false,
     val activeServerId: String? = null,
     val servers: List<ExportedServerProfile> = emptyList(),
+    val libraryServers: List<ExportedLibraryProfile> = emptyList(),
     val onboardingCompleted: Boolean = true,
 )
 
@@ -254,6 +294,7 @@ data class SettingsImportSummary(
     val serverCount: Int,
     val extraFolderCount: Int,
     val activeServerName: String?,
+    val libraryCount: Int = 0,
 )
 
 class SettingsRepository internal constructor(
@@ -304,6 +345,7 @@ class SettingsRepository internal constructor(
         val LEGACY_MIGRATED = booleanPreferencesKey("legacy_v2_migrated")
         val SERVER_SORT_ORDER = stringPreferencesKey("server_sort_order")
         val SERVER_ONLY_FOLDERS = booleanPreferencesKey("server_only_folders")
+        val LIBRARY_PROFILES_JSON = stringPreferencesKey("library_profiles_json")
 
         val LEGACY_DETECTION_KEYS = listOf(
             DOWNLOAD_FOLDER,
@@ -478,6 +520,7 @@ class SettingsRepository internal constructor(
                 ServerBookSortOrder.valueOf(prefs[Keys.SERVER_SORT_ORDER] ?: ServerBookSortOrder.RECENT.name)
             }.getOrDefault(ServerBookSortOrder.RECENT),
             serverOnlyFolders = prefs[Keys.SERVER_ONLY_FOLDERS] ?: false,
+            libraryServers = decodeLibraryProfiles(prefs[Keys.LIBRARY_PROFILES_JSON]),
         )
     }
 
@@ -487,6 +530,14 @@ class SettingsRepository internal constructor(
     }
 
     private fun encodeProfiles(profiles: List<ServerProfile>): String =
+        json.encodeToString(profiles)
+
+    private fun decodeLibraryProfiles(raw: String?): List<RemoteLibraryProfile> {
+        if (raw.isNullOrBlank()) return emptyList()
+        return runCatching { json.decodeFromString<List<RemoteLibraryProfile>>(raw) }.getOrDefault(emptyList())
+    }
+
+    private fun encodeLibraryProfiles(profiles: List<RemoteLibraryProfile>): String =
         json.encodeToString(profiles)
 
     fun defaultDownloadDir(): File = File(defaultDownloadPathProvider()).apply { mkdirs() }
@@ -688,6 +739,129 @@ class SettingsRepository internal constructor(
 
     fun getServerPassword(serverId: String): String = secretStore.getPassword(serverId)
 
+    fun getLibraryPassword(libraryId: String): String = secretStore.getPassword(libraryId)
+
+    suspend fun resolveSmbConfigBySourceId(sourceId: String?): SmbWatchConfig? {
+        val cleanId = sourceId?.trim().orEmpty()
+        val snap = getSnapshot()
+        if (cleanId.isEmpty()) {
+            return snap.toCompletedSmbConfig()
+        }
+        snap.libraryServers.firstOrNull { it.id == cleanId }?.let { lib ->
+            return lib.toSmbConfig(secretStore.getPassword(lib.id))
+        }
+        snap.servers.firstOrNull { it.id == cleanId }?.let { srv ->
+            return srv.toCompletedSmbConfig(secretStore.getPassword(srv.id))
+        }
+        return snap.toCompletedSmbConfig()
+    }
+
+    suspend fun saveLibraryProfile(
+        draft: RemoteLibraryDraft,
+        verification: RemoteLibraryVerificationState? = null,
+    ): RemoteLibraryProfile {
+        ensureInitialized()
+        val id = draft.id?.takeIf { it.isNotBlank() } ?: "lib_${UUID.randomUUID()}"
+        val status = when (verification?.isOk) {
+            true -> ServerConnectionStatus.CONNECTED
+            false -> ServerConnectionStatus.ERROR
+            null -> ServerConnectionStatus.UNKNOWN
+        }
+        val statusMessage = verification?.message.orEmpty()
+        val checkedAt = if (verification?.isOk != null) System.currentTimeMillis() else 0L
+
+        var saved = draft.toProfile(id, status, statusMessage, checkedAt)
+        if (draft.password.isNotEmpty()) {
+            secretStore.setPassword(id, draft.password)
+        } else {
+            secretStore.deletePassword(id)
+        }
+
+        store.edit { prefs ->
+            val current = decodeLibraryProfiles(prefs[Keys.LIBRARY_PROFILES_JSON])
+            val existing = current.firstOrNull { it.id == id }
+            if (verification?.isOk == null && existing != null) {
+                saved = saved.copy(
+                    lastStatus = existing.lastStatus,
+                    lastStatusMessage = existing.lastStatusMessage,
+                    lastCheckedAtMs = existing.lastCheckedAtMs,
+                )
+            }
+            val updated = if (existing != null) {
+                current.map { if (it.id == id) saved else it }
+            } else {
+                current + saved
+            }
+            prefs[Keys.LIBRARY_PROFILES_JSON] = encodeLibraryProfiles(updated)
+        }
+        return saved
+    }
+
+    suspend fun setLibraryEnabled(libraryId: String, enabled: Boolean) {
+        ensureInitialized()
+        store.edit { prefs ->
+            val updated = decodeLibraryProfiles(prefs[Keys.LIBRARY_PROFILES_JSON]).map {
+                if (it.id == libraryId) it.copy(enabled = enabled) else it
+            }
+            prefs[Keys.LIBRARY_PROFILES_JSON] = encodeLibraryProfiles(updated)
+        }
+    }
+
+    suspend fun deleteLibraryProfile(libraryId: String) {
+        ensureInitialized()
+        secretStore.deletePassword(libraryId)
+        store.edit { prefs ->
+            val remaining = decodeLibraryProfiles(prefs[Keys.LIBRARY_PROFILES_JSON]).filterNot { it.id == libraryId }
+            prefs[Keys.LIBRARY_PROFILES_JSON] = encodeLibraryProfiles(remaining)
+        }
+    }
+
+    suspend fun duplicateLibraryProfile(libraryId: String): RemoteLibraryProfile? {
+        ensureInitialized()
+        var duplicated: RemoteLibraryProfile? = null
+        store.edit { prefs ->
+            val current = decodeLibraryProfiles(prefs[Keys.LIBRARY_PROFILES_JSON])
+            val source = current.firstOrNull { it.id == libraryId } ?: return@edit
+            val newId = "lib_${UUID.randomUUID()}"
+            val copy = source.copy(
+                id = newId,
+                name = "${source.name} (копия)",
+                lastStatus = ServerConnectionStatus.UNKNOWN,
+                lastStatusMessage = "",
+                lastCheckedAtMs = 0L,
+            )
+            val pwd = secretStore.getPassword(source.id)
+            if (pwd.isNotEmpty()) {
+                secretStore.setPassword(newId, pwd)
+            }
+            prefs[Keys.LIBRARY_PROFILES_JSON] = encodeLibraryProfiles(current + copy)
+            duplicated = copy
+        }
+        return duplicated
+    }
+
+    suspend fun updateLibraryStatus(
+        libraryId: String,
+        status: ServerConnectionStatus,
+        message: String,
+    ) {
+        ensureInitialized()
+        store.edit { prefs ->
+            val updated = decodeLibraryProfiles(prefs[Keys.LIBRARY_PROFILES_JSON]).map {
+                if (it.id == libraryId) {
+                    it.copy(
+                        lastStatus = status,
+                        lastStatusMessage = message,
+                        lastCheckedAtMs = System.currentTimeMillis(),
+                    )
+                } else {
+                    it
+                }
+            }
+            prefs[Keys.LIBRARY_PROFILES_JSON] = encodeLibraryProfiles(updated)
+        }
+    }
+
     suspend fun setSmbConfig(config: SmbWatchConfig, activateSmbMode: Boolean = true) {
         ensureInitialized()
         val snapshot = getSnapshot()
@@ -807,6 +981,9 @@ class SettingsRepository internal constructor(
         val exportedServers = snap.servers.map { profile ->
             ExportedServerProfile.fromProfile(profile, secretStore.getPassword(profile.id))
         }
+        val exportedLibraries = snap.libraryServers.map { profile ->
+            ExportedLibraryProfile.fromProfile(profile, secretStore.getPassword(profile.id))
+        }
         val backup = SettingsBackup(
             app = "RuBooks",
             formatVersion = 1,
@@ -830,6 +1007,7 @@ class SettingsRepository internal constructor(
             serverOnlyFolders = snap.serverOnlyFolders,
             activeServerId = snap.activeServerId,
             servers = exportedServers,
+            libraryServers = exportedLibraries,
             onboardingCompleted = snap.onboardingCompleted,
         )
         return backupJson.encodeToString(backup)
@@ -843,6 +1021,7 @@ class SettingsRepository internal constructor(
             val jsonObj = backupJson.parseToJsonElement(trimmed).jsonObject
             val recognizedKeys = setOf(
                 "servers",
+                "libraryServers",
                 "downloadFolderPath",
                 "watchTargetMode",
                 "showCovers",
@@ -897,10 +1076,28 @@ class SettingsRepository internal constructor(
             val sortOrder = runCatching { ServerBookSortOrder.valueOf(backup.serverSortOrder) }
                 .getOrDefault(ServerBookSortOrder.RECENT)
 
-            val previousIds = store.data.first()[Keys.SERVER_PROFILES_JSON]
-                ?.let { decodeProfiles(it) }
+            val importedLibraries = ArrayList<RemoteLibraryProfile>(backup.libraryServers.size)
+            val usedLibIds = HashSet<String>()
+            for (entry in backup.libraryServers) {
+                val baseId = entry.id.trim().ifBlank { "lib_${UUID.randomUUID()}" }
+                val finalId = if (usedLibIds.add(baseId)) {
+                    baseId
+                } else {
+                    "lib_${UUID.randomUUID()}".also { usedLibIds.add(it) }
+                }
+                importedLibraries.add(entry.toLibraryProfile(finalId))
+                importedPasswords[finalId] = entry.password
+            }
+
+            val previousLibIds = store.data.first()[Keys.LIBRARY_PROFILES_JSON]
+                ?.let { decodeLibraryProfiles(it) }
                 ?.map { it.id }
                 ?: emptyList()
+
+            val previousIds = (store.data.first()[Keys.SERVER_PROFILES_JSON]
+                ?.let { decodeProfiles(it) }
+                ?.map { it.id }
+                ?: emptyList()) + previousLibIds
 
             previousIds.forEach { oldId ->
                 if (!importedPasswords.containsKey(oldId)) {
@@ -939,9 +1136,10 @@ class SettingsRepository internal constructor(
                 prefs[Keys.SERVER_SORT_ORDER] = sortOrder.name
                 prefs[Keys.SERVER_ONLY_FOLDERS] = backup.serverOnlyFolders
                 prefs[Keys.SERVER_PROFILES_JSON] = encodeProfiles(importedProfiles)
+                prefs[Keys.LIBRARY_PROFILES_JSON] = encodeLibraryProfiles(importedLibraries)
                 prefs[Keys.ACTIVE_SERVER_ID] = effectiveActiveId.orEmpty()
                 prefs[Keys.LEGACY_MIGRATED] = true
-                if (backup.onboardingCompleted || importedProfiles.isNotEmpty() || backup.downloadFolderPath.isNotBlank()) {
+                if (backup.onboardingCompleted || importedProfiles.isNotEmpty() || importedLibraries.isNotEmpty() || backup.downloadFolderPath.isNotBlank()) {
                     prefs[Keys.ONBOARDING_COMPLETED] = true
                     prefs[Keys.ONBOARDING_STEP] = OnboardingStep.SUMMARY.name
                 }
@@ -951,6 +1149,7 @@ class SettingsRepository internal constructor(
                 serverCount = importedProfiles.size,
                 extraFolderCount = cleanFolders.size,
                 activeServerName = importedProfiles.firstOrNull { it.id == effectiveActiveId }?.name,
+                libraryCount = importedLibraries.size,
             )
         }
     }
@@ -959,7 +1158,7 @@ class SettingsRepository internal constructor(
         private fun computeDefaultDownloadDir(context: Context): File {
             val publicDownloads = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
             val candidate = File(publicDownloads, "RuBooks/Books")
-            if (runCatching { candidate.mkdirs(); candidate.canWrite() }.getOrDefault(false)) {
+            if (StorageAccessHelper.isDirectoryActuallyWritable(candidate)) {
                 return candidate
             }
             return (context.getExternalFilesDir("Books") ?: File(context.filesDir, "Books")).apply {
@@ -970,7 +1169,7 @@ class SettingsRepository internal constructor(
         private fun computeDefaultWatchDir(context: Context): File {
             val publicDownloads = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
             val candidate = File(publicDownloads, "RuBooks/WatchFolder")
-            if (runCatching { candidate.mkdirs(); candidate.canWrite() }.getOrDefault(false)) {
+            if (StorageAccessHelper.isDirectoryActuallyWritable(candidate)) {
                 return candidate
             }
             return (context.getExternalFilesDir("WatchFolder") ?: File(context.filesDir, "WatchFolder")).apply {

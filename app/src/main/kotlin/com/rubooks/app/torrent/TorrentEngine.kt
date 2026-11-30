@@ -56,6 +56,7 @@ class TorrentEngine(
     private val metadataMap = ConcurrentHashMap<String, SavedTorrentRecord>()
     private val pausedHashes = ConcurrentHashMap.newKeySet<String>()
     private val prioritizedHashes = ConcurrentHashMap.newKeySet<String>()
+    private val exportedCoverHashes = ConcurrentHashMap.newKeySet<String>()
     private val refreshSignal = Channel<Unit>(Channel.CONFLATED)
 
     private val _downloads = MutableStateFlow<List<TorrentDownloadItem>>(emptyList())
@@ -149,7 +150,7 @@ class TorrentEngine(
 
         val settings = settingsRepository.getSnapshot()
         val rootDir = File(settings.downloadFolderPath).let {
-            if (runCatching { it.mkdirs(); it.canWrite() }.getOrDefault(false)) {
+            if (com.rubooks.app.data.settings.StorageAccessHelper.isDirectoryActuallyWritable(it)) {
                 it
             } else {
                 settingsRepository.defaultDownloadDir()
@@ -381,6 +382,13 @@ class TorrentEngine(
         }
 
         val topicId = rec?.topicId
+        if (stateLabel == TorrentStateLabel.SEEDING && !topicId.isNullOrBlank() && exportedCoverHashes.add(hash)) {
+            val audioDirs = files.filter { it.isAudio }.mapNotNull { File(it.absolutePath).parentFile }.distinct()
+            val coverDest = if (audioDirs.size == 1) audioDirs.first() else File(savePath)
+            scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                catalogRepository.saveCoverJpgToBookFolder(topicId, coverDest)
+            }
+        }
         val coverModel: Any? = topicId?.let { catalogRepository.resolveLocalCoverModel(it) } ?: rec?.coverUrl
 
         return TorrentDownloadItem(

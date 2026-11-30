@@ -1,6 +1,8 @@
 package com.rubooks.app.ui.screens
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -217,7 +219,7 @@ fun DownloadsScreen(
                 items(unlinkedRemotes, key = { "remote_${it.relativePath}" }) { remote ->
                     RemoteServerBookCard(
                         remote = remote,
-                        copyJob = copyByPath[remote.relativePath],
+                        copyJob = copyByPath[RemoteServerBooksHelper.copyJobKey(remote)],
                         onCopy = { onCopyRemoteBook(remote) },
                         onStream = { onPlayRemoteBook(remote) },
                     )
@@ -312,17 +314,25 @@ private fun HomeTrackedCard(
     onOpenLibraryTab: () -> Unit,
     onRemove: () -> Unit,
 ) {
+    val isDark = isSystemInDarkTheme()
     val isReady = tracked.status == HomeBookStatus.READY_ON_SERVER || remoteMatch != null
-    val cardBg = when (tracked.status) {
-        HomeBookStatus.READY_ON_SERVER,
-        HomeBookStatus.COPIED_TO_PHONE,
-        -> Color(0xFFEAF7ED)
-        else -> MaterialTheme.colorScheme.surface
+    val isHighlighted = isReady || tracked.status == HomeBookStatus.COPIED_TO_PHONE
+    val cardBg = if (isHighlighted) {
+        if (isDark) Color(0xFF13261E).copy(alpha = 0.85f) else Color(0xFFEAF7ED)
+    } else {
+        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
     }
+    val cardBorder = if (isHighlighted) {
+        BorderStroke(1.dp, if (isDark) Color(0xFF2E6F4E) else Color(0xFF81C784))
+    } else {
+        null
+    }
+    val greenAccent = if (isDark) Color(0xFF81C784) else Color(0xFF1B5E20)
 
     Card(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(14.dp),
+        border = cardBorder,
         colors = CardDefaults.cardColors(containerColor = cardBg),
         elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
     ) {
@@ -354,7 +364,7 @@ private fun HomeTrackedCard(
                     Text(
                         text = statusText,
                         style = MaterialTheme.typography.bodySmall,
-                        color = if (isReady) Color(0xFF1B5E20) else MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = if (isReady) greenAccent else MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
                 IconButton(onClick = onRemove) {
@@ -419,13 +429,13 @@ private fun HomeTrackedCard(
                             }
                         } else {
                             Surface(
-                                color = Color(0xFFDFF5E3),
+                                color = if (isDark) Color(0xFF132E22) else Color(0xFFDFF5E3),
                                 shape = RoundedCornerShape(8.dp),
                             ) {
                                 Text(
                                     text = "Отправлено • ${tracked.magnetFileName}",
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = Color(0xFF1B5E20),
+                                    color = greenAccent,
                                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
                                 )
                             }
@@ -442,11 +452,12 @@ private fun SmbCopyCard(
     job: SmbCopyProgress,
     onOpenLibraryTab: () -> Unit,
 ) {
+    val isDark = isSystemInDarkTheme()
     val pct = (job.progress * 100).toInt()
     Card(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(14.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)),
         elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
     ) {
         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -465,7 +476,7 @@ private fun SmbCopyCard(
                     Text(
                         text = "Скопировано: ${formatBytes(job.totalBytes)} (${job.totalFiles} файлов)",
                         style = MaterialTheme.typography.bodySmall,
-                        color = Color(0xFF1B5E20),
+                        color = if (isDark) Color(0xFF81C784) else Color(0xFF1B5E20),
                     )
                     Button(onClick = onOpenLibraryTab) {
                         Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))

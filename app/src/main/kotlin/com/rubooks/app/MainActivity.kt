@@ -104,9 +104,11 @@ private fun RuBooksRoot(viewModel: MainViewModel) {
     val selectedCategory by viewModel.selectedCategory.collectAsStateWithLifecycle()
     val sortOrder by viewModel.sortOrder.collectAsStateWithLifecycle()
     val sortAscending by viewModel.sortAscending.collectAsStateWithLifecycle()
+    val searchScope by viewModel.searchScope.collectAsStateWithLifecycle()
     val books by viewModel.catalogBooks.collectAsStateWithLifecycle()
     val filteredCatalogCount by viewModel.filteredCatalogCount.collectAsStateWithLifecycle()
     val isSearching by viewModel.isSearching.collectAsStateWithLifecycle()
+    val isLoadingMoreCatalog by viewModel.isLoadingMoreCatalog.collectAsStateWithLifecycle()
     val selectedBook by viewModel.selectedBook.collectAsStateWithLifecycle()
     val liveSeeders by viewModel.liveSeeders.collectAsStateWithLifecycle()
     val downloads by viewModel.downloads.collectAsStateWithLifecycle()
@@ -115,6 +117,9 @@ private fun RuBooksRoot(viewModel: MainViewModel) {
     val settings by viewModel.settings.collectAsStateWithLifecycle()
     val serverVerification by viewModel.serverVerificationState.collectAsStateWithLifecycle()
     val verifyingServerId by viewModel.verifyingServerId.collectAsStateWithLifecycle()
+    val libraryVerification by viewModel.libraryVerificationState.collectAsStateWithLifecycle()
+    val verifyingLibraryId by viewModel.verifyingLibraryId.collectAsStateWithLifecycle()
+    val libraryStates by viewModel.libraryStates.collectAsStateWithLifecycle()
     val onboardingReopened by viewModel.onboardingReopened.collectAsStateWithLifecycle()
     val homeTrackedBooks by viewModel.homeTrackedBooks.collectAsStateWithLifecycle()
     val remoteServerBooks by viewModel.remoteServerBooks.collectAsStateWithLifecycle()
@@ -138,6 +143,7 @@ private fun RuBooksRoot(viewModel: MainViewModel) {
 
     var selectedTab by rememberSaveable { mutableIntStateOf(0) }
     var showFullPlayer by remember { mutableStateOf(false) }
+    var pendingMoveBooks by remember { mutableStateOf<List<com.rubooks.app.data.model.LocalBook>>(emptyList()) }
 
     val lifecycleOwner = LocalLifecycleOwner.current
     var hasAllFilesAccess by remember { mutableStateOf(Environment.isExternalStorageManager()) }
@@ -175,6 +181,9 @@ private fun RuBooksRoot(viewModel: MainViewModel) {
                 if (ContextCompat.checkSelfPermission(context, Manifest.permission.READ_MEDIA_AUDIO) != PackageManager.PERMISSION_GRANTED) {
                     add(Manifest.permission.READ_MEDIA_AUDIO)
                 }
+                if (ContextCompat.checkSelfPermission(context, Manifest.permission.READ_MEDIA_IMAGES) != PackageManager.PERMISSION_GRANTED) {
+                    add(Manifest.permission.READ_MEDIA_IMAGES)
+                }
             }
         }
         if (needed.isNotEmpty()) {
@@ -206,6 +215,12 @@ private fun RuBooksRoot(viewModel: MainViewModel) {
         if (uri != null) viewModel.importSettingsFromUri(uri)
     }
 
+    val exportDebugLogPicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("text/plain"),
+    ) { uri ->
+        if (uri != null) viewModel.exportDebugLogToUri(uri)
+    }
+
     val launchExportSettings: () -> Unit = {
         val dateTag = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(java.util.Date())
         exportSettingsPicker.launch("rubooks-settings-$dateTag.json")
@@ -213,6 +228,11 @@ private fun RuBooksRoot(viewModel: MainViewModel) {
 
     val launchImportSettings: () -> Unit = {
         importSettingsPicker.launch(arrayOf("application/json", "text/plain", "*/*"))
+    }
+
+    val launchExportDebugLog: () -> Unit = {
+        val stamp = java.text.SimpleDateFormat("yyyy-MM-dd_HHmm", java.util.Locale.US).format(java.util.Date())
+        exportDebugLogPicker.launch("rubooks-debug-log-$stamp.txt")
     }
 
     val downloadFolderPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
@@ -230,6 +250,14 @@ private fun RuBooksRoot(viewModel: MainViewModel) {
     val libraryFolderPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
         if (uri != null) {
             viewModel.addExtraLibraryFolderFromTreeUri(uri)
+        }
+    }
+
+    val moveDestinationPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+        val booksToMove = pendingMoveBooks
+        pendingMoveBooks = emptyList()
+        if (uri != null && booksToMove.isNotEmpty()) {
+            viewModel.moveLocalBooksFromTreeUri(booksToMove, uri)
         }
     }
 
@@ -277,7 +305,11 @@ private fun RuBooksRoot(viewModel: MainViewModel) {
                 onChooseNoServer = viewModel::selectOnboardingNoServer,
                 onChooseConfigureServer = viewModel::selectOnboardingConfigureServer,
                 onTestServerDraft = viewModel::testServerDraft,
+                onTestInboxDraft = viewModel::testServerInboxDraft,
+                onTestCompletedDraft = viewModel::testServerCompletedDraft,
                 onClearServerVerification = viewModel::clearServerVerificationStatus,
+                onClearInboxVerification = viewModel::clearInboxVerificationStatus,
+                onClearCompletedVerification = viewModel::clearCompletedVerificationStatus,
                 onSaveServerAndContinue = viewModel::saveOnboardingServerAndContinue,
                 onCompleteOnboarding = viewModel::completeOnboarding,
                 onImportSettings = launchImportSettings,
@@ -403,8 +435,11 @@ private fun RuBooksRoot(viewModel: MainViewModel) {
                     selectedCategory = selectedCategory,
                     sortOrder = sortOrder,
                     sortAscending = sortAscending,
+                    searchScope = searchScope,
                     books = books,
+                    totalFilteredCount = filteredCatalogCount,
                     isSearching = isSearching,
+                    isLoadingMore = isLoadingMoreCatalog,
                     homeTrackedMap = homeTrackedMap,
                     liveSeederChecks = liveSeederChecks,
                     checkingTopicIds = checkingTopicIds,
@@ -412,9 +447,11 @@ private fun RuBooksRoot(viewModel: MainViewModel) {
                     seederFreshnessHours = settings.seederFreshnessHours,
                     isBatchChecking = batchCheckState.isRunning,
                     onQueryChange = viewModel::updateSearchQuery,
+                    onSearchScopeChange = viewModel::setSearchScope,
                     onCategorySelected = viewModel::selectCategory,
                     onSortChange = viewModel::setSortOrder,
                     onToggleSortDirection = viewModel::toggleSortDirection,
+                    onLoadMore = viewModel::loadMoreCatalogBooks,
                     onToggleBatchCheck = viewModel::startOrCancelBatchAvailabilityCheck,
                     onCheckBookSeeders = viewModel::checkLiveSeeders,
                     onBookClick = viewModel::openBookDetails,
@@ -470,6 +507,14 @@ private fun RuBooksRoot(viewModel: MainViewModel) {
                     homeServerError = homeServerError,
                     serverSortOrder = settings.serverSortOrder,
                     serverOnlyFolders = settings.serverOnlyFolders,
+                    enabledLibraries = settings.enabledLibraries,
+                    libraryStates = libraryStates,
+                    knownMoveDestinations = remember(settings.downloadFolderPath, settings.extraLibraryFolders) {
+                        buildList {
+                            if (settings.downloadFolderPath.isNotBlank()) add(settings.downloadFolderPath)
+                            addAll(settings.extraLibraryFolders)
+                        }.distinct()
+                    },
                     onServerSortOrderChange = viewModel::setServerSortOrder,
                     onServerOnlyFoldersChange = viewModel::setServerOnlyFolders,
                     onRefresh = viewModel::refreshLibrary,
@@ -478,7 +523,14 @@ private fun RuBooksRoot(viewModel: MainViewModel) {
                         viewModel.playLocalBook(book)
                         showFullPlayer = true
                     },
+                    onDeleteLocalBooks = viewModel::deleteLocalBooks,
+                    onMoveLocalBooksToPath = viewModel::moveLocalBooksToPath,
+                    onPickMoveFolderForBooks = { toMove ->
+                        pendingMoveBooks = toMove
+                        moveDestinationPicker.launch(null)
+                    },
                     onRefreshServer = { forceFull -> viewModel.refreshHomeServer(forceFullScan = forceFull) },
+                    onRefreshLibraryServer = { libId, forceFull -> viewModel.refreshRemoteLibrary(libId, forceFullScan = forceFull) },
                     onPlayRemoteBook = { remote ->
                         viewModel.playRemoteServerBook(remote)
                         showFullPlayer = true
@@ -492,15 +544,29 @@ private fun RuBooksRoot(viewModel: MainViewModel) {
                     downloadState = catalogDownloadState,
                     serverVerification = serverVerification,
                     verifyingServerId = verifyingServerId,
+                    libraryVerification = libraryVerification,
+                    verifyingLibraryId = verifyingLibraryId,
                     hasAllFilesAccess = hasAllFilesAccess,
                     getServerDraft = viewModel::getServerDraft,
                     onClearServerVerification = viewModel::clearServerVerificationStatus,
+                    onClearInboxVerification = viewModel::clearInboxVerificationStatus,
+                    onClearCompletedVerification = viewModel::clearCompletedVerificationStatus,
                     onTestServerDraft = viewModel::testServerDraft,
+                    onTestInboxDraft = viewModel::testServerInboxDraft,
+                    onTestCompletedDraft = viewModel::testServerCompletedDraft,
                     onSaveServerDraft = viewModel::saveServerDraft,
                     onVerifyServerProfile = viewModel::verifyServerProfile,
                     onSelectActiveServer = viewModel::setActiveServer,
                     onDuplicateServer = viewModel::duplicateServerProfile,
                     onDeleteServer = viewModel::deleteServerProfile,
+                    getLibraryDraft = viewModel::getLibraryDraft,
+                    onClearLibraryVerification = viewModel::clearLibraryVerificationStatus,
+                    onTestLibraryDraft = viewModel::testLibraryDraft,
+                    onSaveLibraryDraft = viewModel::saveLibraryDraft,
+                    onVerifyLibraryProfile = viewModel::verifyLibraryProfile,
+                    onToggleLibraryEnabled = viewModel::setLibraryEnabled,
+                    onDuplicateLibrary = viewModel::duplicateLibraryProfile,
+                    onDeleteLibrary = viewModel::deleteLibraryProfile,
                     onPickWatchFolder = { watchFolderPicker.launch(null) },
                     onClearWatchFolder = viewModel::clearLocalWatchFolder,
                     onImportDatabase = { dbPicker.launch(arrayOf("*/*")) },
@@ -521,6 +587,7 @@ private fun RuBooksRoot(viewModel: MainViewModel) {
                     onToggleWifiOnly = viewModel::setWifiOnly,
                     onExportSettings = launchExportSettings,
                     onImportSettings = launchImportSettings,
+                    onExportDebugLog = launchExportDebugLog,
                     onReopenOnboarding = viewModel::reopenOnboarding,
                 )
             }
@@ -530,13 +597,22 @@ private fun RuBooksRoot(viewModel: MainViewModel) {
     selectedBook?.let { book ->
         val activeCopyJob = smbCopyJobs.firstOrNull { !it.isFinished && it.topicId == book.topicId }
             ?: smbCopyJobs.firstOrNull { it.topicId == book.topicId }
+        val homeTracked = homeTrackedMap[book.topicId]
+        val localMatch = remember(book.topicId, book.title, localBooks, homeTracked?.localPath) {
+            com.rubooks.app.data.model.LocalBookMatcher.findMatchForCatalogBook(
+                book = book,
+                localBooks = localBooks,
+                trackedLocalPath = homeTracked?.localPath,
+            )
+        }
         BookDetailSheet(
             book = book,
             liveSeeders = liveSeeders,
             savedLiveCheck = liveSeederChecks[book.topicId],
             catalogBuiltAtMs = catalogBuiltAtMs,
             seederFreshnessHours = settings.seederFreshnessHours,
-            homeTracked = homeTrackedMap[book.topicId],
+            homeTracked = homeTracked,
+            localMatch = localMatch,
             hasWatchTarget = settings.hasActiveWatchTarget,
             watchHostLabel = watchHostLabel,
             isSendingToHome = sendingToHomeTopicIds.contains(book.topicId),
@@ -549,8 +625,18 @@ private fun RuBooksRoot(viewModel: MainViewModel) {
                 viewModel.startDownload(it)
                 selectedTab = 1
             },
+            onPlayLocalBook = { local ->
+                viewModel.closeBookDetails()
+                selectedTab = 2
+                viewModel.playLocalBook(local, autoPlay = true)
+                showFullPlayer = true
+            },
             onSendToHomeSeedbox = viewModel::sendToHomeWatchFolder,
             onFetchFromHomeServer = viewModel::fetchReadyBookFromServer,
+            onSearchByPerformer = { performer ->
+                viewModel.searchByPerformer(performer)
+                selectedTab = 0
+            },
         )
     }
 

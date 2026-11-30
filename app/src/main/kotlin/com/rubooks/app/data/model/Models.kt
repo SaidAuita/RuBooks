@@ -11,8 +11,16 @@ import java.util.TimeZone
 
 enum class SortOrder(val label: String) {
     SEEDERS("По сидам"),
+    RECENT("По дате раздачи"),
+    PERFORMER("По чтецу"),
     TITLE("По названию"),
-    RECENT("По дате"),
+}
+
+enum class CatalogSearchScope(val label: String) {
+    ALL("Везде"),
+    PERFORMER("Чтец"),
+    AUTHOR("Автор"),
+    TITLE("Название"),
 }
 
 data class CatalogSearchResult(
@@ -21,6 +29,11 @@ data class CatalogSearchResult(
 )
 
 data class CoversDbKey(val topicId: String)
+
+data class SmbCoverKey(
+    val relativePath: String,
+    val sourceId: String? = null,
+)
 
 data class CatalogBook(
     val topicId: String,
@@ -210,6 +223,24 @@ data class HomeTrackedBook(
     val updatedAtMs: Long = 0L,
 )
 
+object LocalBookMatcher {
+    fun findMatchForCatalogBook(
+        book: CatalogBook,
+        localBooks: List<LocalBook>,
+        trackedLocalPath: String? = null,
+    ): LocalBook? {
+        localBooks.firstOrNull { it.id == book.topicId }?.let { return it }
+        if (!trackedLocalPath.isNullOrBlank()) {
+            localBooks.firstOrNull { it.folderPath == trackedLocalPath }?.let { return it }
+        }
+        val cleanTitle = book.title.trim()
+        if (cleanTitle.isNotEmpty()) {
+            return localBooks.firstOrNull { it.title.trim().equals(cleanTitle, ignoreCase = true) }
+        }
+        return null
+    }
+}
+
 enum class ServerBookSortOrder(val label: String) {
     RECENT("Сначала новые"),
     NAME("По названию"),
@@ -217,12 +248,32 @@ enum class ServerBookSortOrder(val label: String) {
 }
 
 object RemoteServerBooksHelper {
+    fun copyJobKey(remote: RemoteServerBook): String =
+        if (remote.sourceId.isNullOrBlank()) remote.relativePath else "${remote.sourceId}|${remote.relativePath}"
+
     fun filterAndSort(
         books: List<RemoteServerBook>,
         onlyFolders: Boolean,
         sortOrder: ServerBookSortOrder,
+        query: String = "",
     ): List<RemoteServerBook> {
-        val filtered = if (onlyFolders) books.filter { it.isDirectory } else books
+        val afterFolders = if (onlyFolders) books.filter { it.isDirectory } else books
+        val qTokens = query.trim().lowercase().split(Regex("\\s+")).filter { it.isNotEmpty() }
+        val filtered = if (qTokens.isEmpty()) {
+            afterFolders
+        } else {
+            afterFolders.filter { book ->
+                val haystack = buildString {
+                    append(book.name).append(' ')
+                    append(book.matchedTitle.orEmpty()).append(' ')
+                    append(book.matchedAuthor.orEmpty()).append(' ')
+                    append(book.matchedPerformer.orEmpty()).append(' ')
+                    append(book.folderLabel).append(' ')
+                    append(book.relativePath)
+                }.lowercase()
+                qTokens.all { haystack.contains(it) }
+            }
+        }
         return when (sortOrder) {
             ServerBookSortOrder.RECENT -> filtered.sortedWith(
                 compareByDescending<RemoteServerBook> { it.modifiedAtMs }
@@ -257,6 +308,9 @@ data class RemoteServerBook(
     val matchedTitle: String? = null,
     val matchedAuthor: String? = null,
     val matchedPerformer: String? = null,
+    val coverRelativePath: String? = null,
+    val folderLabel: String = "",
+    val sourceId: String? = null,
     @Transient
     val coverModel: Any? = null,
     val trackedStatus: HomeBookStatus? = null,

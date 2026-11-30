@@ -53,6 +53,7 @@ class SmbAudioDataSource(
         currentUri = uri
         val relativePath = SmbStreamUri.parseRelativePath(uri)
             ?: throw IOException("Не указан SMB-путь к аудиофайлу: $uri")
+        val sourceId = SmbStreamUri.parseSourceId(uri)
         fileName = uri.getQueryParameter("name").orEmpty().ifBlank { relativePath.substringAfterLast('\\') }
         val hintSize = uri.getQueryParameter("size")?.toLongOrNull() ?: -1L
 
@@ -67,9 +68,9 @@ class SmbAudioDataSource(
         )
         transferInitializing(dataSpec)
 
-        val smbCfg = runBlocking { settingsRepository.getSnapshot().toCompletedSmbConfig() }
+        val smbCfg = runBlocking { settingsRepository.resolveSmbConfigBySourceId(sourceId) }
             ?: run {
-                val msg = "Папка готовых книг SMB не настроена"
+                val msg = "SMB-сервер или библиотека не настроены"
                 smbWatchClient.updateStreamTelemetry(SmbStreamTelemetry(fileName = fileName, errorMessage = msg))
                 throw IOException(msg)
             }

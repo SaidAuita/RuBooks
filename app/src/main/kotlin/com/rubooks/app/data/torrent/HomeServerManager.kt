@@ -17,13 +17,18 @@ import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import com.rubooks.app.MainActivity
 import com.rubooks.app.data.catalog.CatalogRepository
+import com.rubooks.app.data.diagnostics.AppDebugLog
 import com.rubooks.app.data.library.UserDatabase
 import com.rubooks.app.data.model.HomeBookStatus
 import com.rubooks.app.data.model.HomeTrackedBook
 import com.rubooks.app.data.model.RemoteServerBook
+import com.rubooks.app.data.model.RemoteServerBooksHelper
 import com.rubooks.app.data.model.SmbCopyProgress
+import com.rubooks.app.data.model.SmbCoverKey
+import com.rubooks.app.data.settings.RemoteLibraryProfile
 import com.rubooks.app.data.settings.SettingsRepository
 import com.rubooks.app.data.settings.SmbWatchConfig
+import com.rubooks.app.data.settings.StorageAccessHelper
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -32,6 +37,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -109,6 +116,17 @@ object BookFolderMatcher {
     }
 }
 
+data class RemoteLibraryState(
+    val profile: RemoteLibraryProfile,
+    val books: List<RemoteServerBook> = emptyList(),
+    val isScanning: Boolean = false,
+    val scanFoldersCount: Int = 0,
+    val scanBooksCount: Int = 0,
+    val lastCheckedAtMs: Long = 0L,
+    val isFromCache: Boolean = false,
+    val errorMessage: String? = null,
+)
+
 class HomeServerManager(
     private val context: Context,
     private val settingsRepository: SettingsRepository,
@@ -139,8 +157,12 @@ class HomeServerManager(
     private val _isFromCache = MutableStateFlow(false)
     val isFromCache: StateFlow<Boolean> = _isFromCache.asStateFlow()
 
+    private val _libraryStates = MutableStateFlow<Map<String, RemoteLibraryState>>(emptyMap())
+    val libraryStates: StateFlow<Map<String, RemoteLibraryState>> = _libraryStates.asStateFlow()
+
     private var watcherJob: Job? = null
     private val checkMutex = Mutex()
+    private val libraryScanMutexes = mutableMapOf<String, Mutex>()
     private var onLibraryUpdated: (() -> Unit)? = null
 
     fun setOnLibraryUpdatedListener(listener: () -> Unit) {
@@ -151,6 +173,11 @@ class HomeServerManager(
         scope.launch {
             reloadTrackedFromDb()
             loadCachedRemoteBooks()
+        }
+        scope.launch {
+            settingsRepository.settingsFlow.collectLatest { snap ->
+                syncEnabledLibraries(snap.enabledLibraries)
+            }
         }
         if (watcherJob == null) {
             watcherJob = scope.launch {
@@ -207,6 +234,7 @@ class HomeServerManager(
         val cover = catBook?.coverModel
             ?: linked?.topicId?.let { catalogRepository.resolveLocalCoverModel(it) }
             ?: linked?.coverModel
+            ?: remote.coverRelativePath?.takeIf { it.isNotBlank() }?.let { SmbCoverKey(it) }
         remote.copy(
             matchedTopicId = linked?.topicId ?: remote.matchedTopicId,
             matchedTitle = linked?.title ?: remote.matchedTitle,
@@ -307,19 +335,19 @@ class HomeServerManager(
     ) {
         scope.launch {
             val settings = settingsRepository.getSnapshot()
-            val smbCfg = settings.toCompletedSmbConfig()
+            val smbCfg = settingsRepository.resolveSmbConfigBySourceId(remoteBook.sourceId)
             if (smbCfg == null) {
-                onComplete(Result.failure(IllegalStateException("Папка готовых книг SMB не настроена")))
+                onComplete(Result.failure(IllegalStateException("SMB-сервер или библиотека не настроены")))
                 return@launch
             }
 
             val topicId = remoteBook.matchedTopicId
-            val rootDir = File(settings.downloadFolderPath).let {
-                if (runCatching { it.mkdirs(); it.canWrite() }.getOrDefault(false)) {
-                    it
-                } else {
-                    settingsRepository.defaultDownloadDir()
-                }
+            val configuredDir = settings.downloadFolderPath.trim().takeIf { it.isNotEmpty() }?.let { File(it) }
+            val rootDir = when {
+                configuredDir != null && StorageAccessHelper.isDirectoryActuallyWritable(configuredDir) -> configuredDir
+                configuredDir != null && StorageAccessHelper.canWriteViaMediaStore(configuredDir) -> configuredDir
+                configuredDir != null -> configuredDir
+                else -> settingsRepository.defaultDownloadDir()
             }
             val baseName = (remoteBook.matchedTitle ?: remoteBook.name)
                 .replace(Regex("[<>:\"/\\\\|?*]"), "_")
@@ -328,14 +356,19 @@ class HomeServerManager(
                 .trim('_')
                 .ifEmpty { "book" }
             val folderName = if (topicId != null) "${topicId}_$baseName" else baseName
-            val destDir = File(rootDir, folderName).apply { mkdirs() }
+            val destDir = File(rootDir, folderName)
+            AppDebugLog.i(
+                "RuBooksHomeServer",
+                "Preparing copy '${remoteBook.name}' -> ${destDir.absolutePath} " +
+                    "(direct=${StorageAccessHelper.isDirectoryActuallyWritable(rootDir)}, mediaStore=${StorageAccessHelper.canWriteViaMediaStore(rootDir)})",
+            )
 
             if (topicId != null) {
                 userDatabase.updateHomeBookState(topicId, HomeBookStatus.COPYING)
                 reloadTrackedFromDb()
             }
 
-            val jobKey = remoteBook.relativePath
+            val jobKey = RemoteServerBooksHelper.copyJobKey(remoteBook)
             updateCopyJob(
                 SmbCopyProgress(
                     key = jobKey,
@@ -350,7 +383,12 @@ class HomeServerManager(
                 ),
             )
 
-            val res = smbWatchClient.copyRemoteBook(smbCfg, remoteBook, destDir) { copied, total, done, count, speed, readyAudio ->
+            val res = smbWatchClient.copyRemoteBook(
+                config = smbCfg,
+                remoteBook = remoteBook,
+                destDir = destDir,
+                context = context,
+            ) { copied, total, done, count, speed, readyAudio ->
                 updateCopyJob(
                     SmbCopyProgress(
                         key = jobKey,
@@ -369,6 +407,18 @@ class HomeServerManager(
             }
 
             if (res.isSuccess) {
+                // Save cover.jpg into the downloaded book folder for third-party players
+                runCatching {
+                    val hasFolderCover = com.rubooks.app.data.library.AudioFileFormats.findFolderCover(destDir) != null
+                    if (!hasFolderCover) {
+                        val savedFromDb = catalogRepository.saveCoverJpgToBookFolder(topicId, destDir)
+                        if (savedFromDb == null && !remoteBook.coverRelativePath.isNullOrBlank()) {
+                            smbWatchClient.readSmallFileBytes(smbCfg, remoteBook.coverRelativePath)?.let { imgBytes ->
+                                CatalogRepository.writeCoverJpgBytesToFolder(imgBytes, destDir)
+                            }
+                        }
+                    }
+                }
                 if (topicId != null) {
                     userDatabase.updateHomeBookState(
                         topicId = topicId,
@@ -498,5 +548,135 @@ class HomeServerManager(
             .setContentIntent(pi)
             .build()
         nm.notify(2040, notif)
+    }
+
+    private fun libraryCacheKey(profile: RemoteLibraryProfile, cfg: SmbWatchConfig): String =
+        "lib_${profile.id}|${cacheKeyFor(cfg)}"
+
+    private fun enrichLibraryBooks(
+        libraryId: String,
+        raw: List<RemoteServerBook>,
+    ): List<RemoteServerBook> = raw.map { remote ->
+        val cover = remote.coverRelativePath?.takeIf { it.isNotBlank() }?.let {
+            SmbCoverKey(it, sourceId = libraryId)
+        }
+        remote.copy(
+            sourceId = libraryId,
+            coverModel = cover,
+        )
+    }
+
+    private suspend fun syncEnabledLibraries(enabled: List<RemoteLibraryProfile>) {
+        val enabledIds = enabled.map { it.id }.toSet()
+        _libraryStates.update { current ->
+            val kept = current.filterKeys { it in enabledIds }.toMutableMap()
+            for (profile in enabled) {
+                val prev = kept[profile.id]
+                kept[profile.id] = prev?.copy(profile = profile) ?: RemoteLibraryState(profile = profile)
+            }
+            kept
+        }
+        for (profile in enabled) {
+            val cur = _libraryStates.value[profile.id]
+            if (cur != null && cur.books.isEmpty() && cur.lastCheckedAtMs == 0L && !cur.isScanning) {
+                loadCachedLibraryBooks(profile)
+            }
+        }
+    }
+
+    private suspend fun loadCachedLibraryBooks(profile: RemoteLibraryProfile) {
+        val cfg = profile.toSmbConfig(settingsRepository.getLibraryPassword(profile.id)) ?: return
+        val cached = userDatabase.getRemoteServerCache(libraryCacheKey(profile, cfg)) ?: return
+        if (cached.books.isEmpty()) return
+        val enriched = enrichLibraryBooks(profile.id, cached.books)
+        _libraryStates.update { map ->
+            val prev = map[profile.id] ?: RemoteLibraryState(profile = profile)
+            map + (
+                profile.id to prev.copy(
+                    profile = profile,
+                    books = enriched,
+                    lastCheckedAtMs = cached.cachedAtMs,
+                    isFromCache = true,
+                )
+            )
+        }
+    }
+
+    suspend fun refreshRemoteLibrary(
+        libraryId: String,
+        forceFullScan: Boolean = false,
+    ): Result<Int> {
+        val snap = settingsRepository.getSnapshot()
+        val profile = snap.libraryServers.firstOrNull { it.id == libraryId }
+            ?: return Result.failure(IllegalStateException("Библиотека не найдена"))
+        val cfg = profile.toSmbConfig(settingsRepository.getLibraryPassword(libraryId))
+            ?: return Result.failure(IllegalStateException("Укажите корректный SMB-путь вида \\\\сервер\\папка"))
+
+        val mutex = synchronized(libraryScanMutexes) {
+            libraryScanMutexes.getOrPut(libraryId) { Mutex() }
+        }
+        return mutex.withLock {
+            _libraryStates.update { map ->
+                val prev = map[libraryId] ?: RemoteLibraryState(profile = profile)
+                map + (
+                    libraryId to prev.copy(
+                        profile = profile,
+                        isScanning = true,
+                        scanFoldersCount = 0,
+                        scanBooksCount = 0,
+                        errorMessage = null,
+                    )
+                )
+            }
+            val key = libraryCacheKey(profile, cfg)
+            val cachedMap = if (forceFullScan) {
+                emptyMap()
+            } else {
+                userDatabase.getRemoteServerCache(key)
+                    ?.books
+                    ?.associateBy { it.relativePath }
+                    .orEmpty()
+            }
+
+            val scanRes = smbWatchClient.scanLibraryBooks(
+                config = cfg,
+                sourceId = libraryId,
+                cachedByRelPath = cachedMap,
+                forceFullScan = forceFullScan,
+            ) { folders, found ->
+                _libraryStates.update { map ->
+                    val prev = map[libraryId] ?: return@update map
+                    map + (libraryId to prev.copy(scanFoldersCount = folders, scanBooksCount = found))
+                }
+            }
+
+            if (scanRes.isFailure) {
+                val msg = scanRes.exceptionOrNull()?.message ?: "Не удалось просканировать библиотеку"
+                _libraryStates.update { map ->
+                    val prev = map[libraryId] ?: RemoteLibraryState(profile = profile)
+                    map + (libraryId to prev.copy(isScanning = false, errorMessage = msg))
+                }
+                return@withLock Result.failure(IllegalStateException(msg))
+            }
+
+            val enriched = enrichLibraryBooks(libraryId, scanRes.getOrThrow())
+            val nowMs = System.currentTimeMillis()
+            userDatabase.saveRemoteServerCache(key, enriched.map { it.copy(coverModel = null) }, nowMs)
+            _libraryStates.update { map ->
+                map + (
+                    libraryId to RemoteLibraryState(
+                        profile = profile,
+                        books = enriched,
+                        isScanning = false,
+                        scanFoldersCount = 0,
+                        scanBooksCount = enriched.size,
+                        lastCheckedAtMs = nowMs,
+                        isFromCache = false,
+                        errorMessage = null,
+                    )
+                )
+            }
+            Result.success(enriched.size)
+        }
     }
 }

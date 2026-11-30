@@ -1,7 +1,10 @@
 package com.rubooks.app.data.torrent
 
+import android.content.Context
 import android.net.Uri
-import android.util.Log
+import android.os.Environment
+import com.rubooks.app.data.diagnostics.AppDebugLog
+import com.rubooks.app.data.settings.StorageAccessHelper
 import com.hierynomus.msdtyp.AccessMask
 import com.hierynomus.mserref.NtStatus
 import com.hierynomus.msfscc.FileAttributes
@@ -46,26 +49,46 @@ private const val TAG = "RuBooksSmb"
 object SmbStreamUri {
     const val SCHEME = "rubooks-smb"
 
-    fun buildString(relativePath: String, fileName: String, sizeBytes: Long): String {
+    fun buildString(
+        relativePath: String,
+        fileName: String,
+        sizeBytes: Long,
+        sourceId: String? = null,
+    ): String {
         val p = java.net.URLEncoder.encode(relativePath, "UTF-8")
         val n = java.net.URLEncoder.encode(fileName, "UTF-8")
-        return "$SCHEME://stream?path=$p&name=$n&size=$sizeBytes"
+        val srcParam = if (!sourceId.isNullOrBlank()) {
+            "&src=${java.net.URLEncoder.encode(sourceId, "UTF-8")}"
+        } else {
+            ""
+        }
+        return "$SCHEME://stream?path=$p&name=$n&size=$sizeBytes$srcParam"
     }
 
-    fun build(relativePath: String, fileName: String, sizeBytes: Long): Uri =
-        Uri.parse(buildString(relativePath, fileName, sizeBytes))
+    fun build(
+        relativePath: String,
+        fileName: String,
+        sizeBytes: Long,
+        sourceId: String? = null,
+    ): Uri = Uri.parse(buildString(relativePath, fileName, sizeBytes, sourceId))
 
     fun isSmbUri(pathOrUri: String): Boolean = pathOrUri.startsWith("$SCHEME://")
 
-    fun parseRelativePath(uri: Uri): String? = parseRelativePath(uri.toString())
+    fun parseRelativePath(uri: Uri): String? = parseQueryParam(uri.toString(), "path")
 
-    fun parseRelativePath(uriString: String): String? {
+    fun parseRelativePath(uriString: String): String? = parseQueryParam(uriString, "path")
+
+    fun parseSourceId(uri: Uri): String? = parseQueryParam(uri.toString(), "src")
+
+    fun parseSourceId(uriString: String): String? = parseQueryParam(uriString, "src")
+
+    private fun parseQueryParam(uriString: String, key: String): String? {
         val qIdx = uriString.indexOf('?')
         if (qIdx < 0) return null
         val query = uriString.substring(qIdx + 1)
         for (part in query.split('&')) {
             val eq = part.indexOf('=')
-            if (eq > 0 && part.substring(0, eq) == "path") {
+            if (eq > 0 && part.substring(0, eq) == key) {
                 return java.net.URLDecoder.decode(part.substring(eq + 1), "UTF-8")
             }
         }
@@ -304,6 +327,8 @@ class SmbWatchClient {
                                 }
                                 val collected = mutableListOf<RemoteServerAudioFile>()
                                 val maxAudioMtime = LongArray(1)
+                                val bestCover = arrayOfNulls<String>(1)
+                                val bestCoverScore = intArrayOf(Int.MAX_VALUE)
                                 val hasTemp = collectRemoteAudioFiles(
                                     disk = disk,
                                     dirRelPath = childRel,
@@ -311,6 +336,8 @@ class SmbWatchClient {
                                     depth = 0,
                                     out = collected,
                                     maxModifiedOut = maxAudioMtime,
+                                    bestCoverOut = bestCover,
+                                    bestCoverScoreOut = bestCoverScore,
                                 )
                                 if (!hasTemp && collected.isNotEmpty()) {
                                     val sorted = collected.sortedWith { a, b ->
@@ -325,6 +352,7 @@ class SmbWatchClient {
                                             files = sorted,
                                             modifiedAtMs = maxOf(childMtime, maxAudioMtime[0]),
                                             dirModifiedAtMs = childMtime,
+                                            coverRelativePath = bestCover[0],
                                         ),
                                     )
                                 }
@@ -332,6 +360,8 @@ class SmbWatchClient {
                         } else {
                             val collected = mutableListOf<RemoteServerAudioFile>()
                             val maxAudioMtime = LongArray(1)
+                            val bestCover = arrayOfNulls<String>(1)
+                            val bestCoverScore = intArrayOf(Int.MAX_VALUE)
                             val hasTemp = collectRemoteAudioFiles(
                                 disk = disk,
                                 dirRelPath = entryRel,
@@ -339,6 +369,8 @@ class SmbWatchClient {
                                 depth = 0,
                                 out = collected,
                                 maxModifiedOut = maxAudioMtime,
+                                bestCoverOut = bestCover,
+                                bestCoverScoreOut = bestCoverScore,
                             )
                             if (!hasTemp && collected.isNotEmpty()) {
                                 val sorted = collected.sortedWith { a, b ->
@@ -353,6 +385,7 @@ class SmbWatchClient {
                                         files = sorted,
                                         modifiedAtMs = maxOf(entryMtime, maxAudioMtime[0]),
                                         dirModifiedAtMs = entryMtime,
+                                        coverRelativePath = bestCover[0],
                                     ),
                                 )
                             }
@@ -377,6 +410,199 @@ class SmbWatchClient {
                         )
                     }
                 }
+                results
+            }
+        }.fold(
+            onSuccess = { Result.success(it) },
+            onFailure = { Result.failure(IllegalStateException(formatError(config, it), it)) },
+        )
+    }
+
+    /**
+     * Deeply scans a read-only SMB audiobook library tree (up to 5 folder levels, e.g. `Genre/Author/Series/Book/CD1`),
+     * reusing unchanged cached book subtrees via [dirModifiedAtMs] and picking folder cover images along the way.
+     */
+    suspend fun scanLibraryBooks(
+        config: SmbWatchConfig,
+        sourceId: String,
+        cachedByRelPath: Map<String, RemoteServerBook> = emptyMap(),
+        forceFullScan: Boolean = false,
+        onProgress: (foldersScanned: Int, booksFound: Int) -> Unit = { _, _ -> },
+    ): Result<List<RemoteServerBook>> = withContext(Dispatchers.IO) {
+        runCatching {
+            withDiskShare(config) { disk, rootSubDir, _ ->
+                if (rootSubDir.isNotEmpty() && !disk.folderExists(rootSubDir)) {
+                    error("Папка «$rootSubDir» не найдена на ${config.host}")
+                }
+                val partDirRegex = Regex(
+                    "^(?:cd|disc|disk|part|диск|часть|том)\\s*[-_.]?\\s*\\d+|\\d{1,3}$",
+                    RegexOption.IGNORE_CASE,
+                )
+                val results = mutableListOf<RemoteServerBook>()
+                var foldersScanned = 0
+                val normalizedRoot = normalizeSubPath(rootSubDir)
+
+                fun folderLabelFor(bookRel: String): String {
+                    val trimmedBook = normalizeSubPath(bookRel)
+                    val relFromRoot = if (normalizedRoot.isNotEmpty() && trimmedBook.startsWith("$normalizedRoot\\")) {
+                        trimmedBook.substring(normalizedRoot.length + 1)
+                    } else if (trimmedBook == normalizedRoot) {
+                        ""
+                    } else {
+                        trimmedBook
+                    }
+                    val parent = relFromRoot.substringBeforeLast('\\', "")
+                    return if (parent.isBlank() || parent == relFromRoot) "" else parent.replace("\\", " / ")
+                }
+
+                fun walkDir(dirRel: String, dirName: String, dirMtime: Long, depth: Int) {
+                    if (depth > 5) return
+                    val cached = if (!forceFullScan && depth > 0) cachedByRelPath[dirRel] else null
+                    if (cached != null &&
+                        cached.isDirectory &&
+                        cached.dirModifiedAtMs > 0L &&
+                        cached.dirModifiedAtMs == dirMtime &&
+                        cached.files.isNotEmpty()
+                    ) {
+                        results.add(cached.copy(sourceId = sourceId))
+                        foldersScanned++
+                        if (foldersScanned % 5 == 0) onProgress(foldersScanned, results.size)
+                        return
+                    }
+
+                    val entries = runCatching {
+                        disk.list(dirRel).filter {
+                            it.fileName != "." && it.fileName != ".." &&
+                                !it.fileName.startsWith(".") &&
+                                !it.fileName.equals("@eaDir", ignoreCase = true)
+                        }
+                    }.getOrDefault(emptyList())
+                    foldersScanned++
+
+                    val directAudio = mutableListOf<RemoteServerAudioFile>()
+                    val subDirs = mutableListOf<FileIdBothDirectoryInformation>()
+                    var bestCover: String? = null
+                    var bestCoverScore = Int.MAX_VALUE
+                    var maxMtime = dirMtime
+
+                    for (e in entries) {
+                        val name = e.fileName
+                        val mtime = extractEntryModifiedMs(e)
+                        if (mtime > maxMtime) maxMtime = mtime
+                        val isDir = (e.fileAttributes and FileAttributes.FILE_ATTRIBUTE_DIRECTORY.value) != 0L
+                        val childRel = joinSmbPath(dirRel, name)
+                        if (isDir) {
+                            subDirs.add(e)
+                        } else if (AudioFileFormats.isAudioFile(name) && e.endOfFile > 0L) {
+                            directAudio.add(RemoteServerAudioFile(relativePath = childRel, name = name, sizeBytes = e.endOfFile))
+                        } else if (AudioFileFormats.isImageFile(name) && e.endOfFile > 512L) {
+                            val score = AudioFileFormats.coverPriorityScore(name)
+                            if (score < bestCoverScore) {
+                                bestCoverScore = score
+                                bestCover = childRel
+                            }
+                        }
+                    }
+
+                    val partSubs = subDirs.filter { partDirRegex.matches(it.fileName.trim()) }
+                    val nonPartSubs = subDirs.filterNot { partDirRegex.matches(it.fileName.trim()) }
+
+                    if (depth == 0) {
+                        // Top root: standalone audio files become root items; recurse into all subfolders
+                        for (audio in directAudio) {
+                            results.add(
+                                RemoteServerBook(
+                                    name = audio.name.substringBeforeLast('.'),
+                                    relativePath = audio.relativePath,
+                                    isDirectory = false,
+                                    totalSizeBytes = audio.sizeBytes,
+                                    files = listOf(audio),
+                                    modifiedAtMs = maxMtime,
+                                    dirModifiedAtMs = dirMtime,
+                                    sourceId = sourceId,
+                                ),
+                            )
+                        }
+                        for (sub in subDirs) {
+                            walkDir(joinSmbPath(dirRel, sub.fileName), sub.fileName, extractEntryModifiedMs(sub), depth + 1)
+                        }
+                        onProgress(foldersScanned, results.size)
+                        return
+                    }
+
+                    // Treat current directory as a single book if it contains direct audio tracks OR looks like a multi-disc container (CD1/CD2 only)
+                    val treatAsMultiDiscBook = directAudio.isEmpty() && partSubs.isNotEmpty() && nonPartSubs.isEmpty()
+                    if (directAudio.isNotEmpty() || treatAsMultiDiscBook) {
+                        val combinedAudio = directAudio.toMutableList()
+                        val maxAudioMtime = longArrayOf(maxMtime)
+                        val coverHolder = arrayOf(bestCover)
+                        val coverScoreHolder = intArrayOf(bestCoverScore)
+                        var hasTemp = false
+
+                        // Collect audio inside disc subfolders + covers subfolder (e.g. Covers/)
+                        for (sub in subDirs) {
+                            val subName = sub.fileName.trim()
+                            val isDiscOrCovers = partDirRegex.matches(subName) ||
+                                subName.equals("covers", true) ||
+                                subName.equals("artwork", true) ||
+                                subName.equals("обложка", true)
+                            if (isDiscOrCovers || (directAudio.isNotEmpty() && subDirs.size <= 3 && !nonPartSubs.contains(sub))) {
+                                if (collectRemoteAudioFiles(
+                                        disk = disk,
+                                        dirRelPath = joinSmbPath(dirRel, sub.fileName),
+                                        baseRelPath = dirRel,
+                                        depth = 0,
+                                        out = combinedAudio,
+                                        maxModifiedOut = maxAudioMtime,
+                                        bestCoverOut = coverHolder,
+                                        bestCoverScoreOut = coverScoreHolder,
+                                    )
+                                ) {
+                                    hasTemp = true
+                                }
+                            }
+                        }
+
+                        if (!hasTemp && combinedAudio.isNotEmpty()) {
+                            val sorted = combinedAudio.sortedWith { a, b ->
+                                AudioFileFormats.naturalCompare(a.relativePath, b.relativePath)
+                            }
+                            results.add(
+                                RemoteServerBook(
+                                    name = dirName,
+                                    relativePath = dirRel,
+                                    isDirectory = true,
+                                    totalSizeBytes = sorted.sumOf { it.sizeBytes },
+                                    files = sorted,
+                                    modifiedAtMs = maxOf(dirMtime, maxAudioMtime[0]),
+                                    dirModifiedAtMs = dirMtime,
+                                    coverRelativePath = coverHolder[0],
+                                    folderLabel = folderLabelFor(dirRel),
+                                    sourceId = sourceId,
+                                ),
+                            )
+                        }
+
+                        // If directory mixed loose tracks AND other nested book folders, still walk non-part/non-cover subdirs
+                        for (sub in nonPartSubs) {
+                            val subName = sub.fileName.trim()
+                            if (!subName.equals("covers", true) && !subName.equals("artwork", true) && !subName.equals("обложка", true)) {
+                                walkDir(joinSmbPath(dirRel, sub.fileName), sub.fileName, extractEntryModifiedMs(sub), depth + 1)
+                            }
+                        }
+                    } else {
+                        for (sub in subDirs) {
+                            walkDir(joinSmbPath(dirRel, sub.fileName), sub.fileName, extractEntryModifiedMs(sub), depth + 1)
+                        }
+                    }
+
+                    if (foldersScanned % 5 == 0) {
+                        onProgress(foldersScanned, results.size)
+                    }
+                }
+
+                walkDir(dirRel = normalizedRoot, dirName = config.share, dirMtime = 0L, depth = 0)
+                onProgress(foldersScanned, results.size)
                 results
             }
         }.fold(
@@ -463,10 +689,30 @@ class SmbWatchClient {
         config: SmbWatchConfig,
         remoteBook: RemoteServerBook,
         destDir: File,
+        context: Context? = null,
         onProgress: (copiedBytes: Long, totalBytes: Long, filesDone: Int, totalFiles: Int, speedBps: Long, readyAudioCount: Int) -> Unit,
     ): Result<File> = withContext(Dispatchers.IO) {
         runCatching {
-            destDir.mkdirs()
+            val canDirectWrite = StorageAccessHelper.isDirectoryActuallyWritable(destDir)
+            val mediaStoreSpec = if (!canDirectWrite && context != null) {
+                StorageAccessHelper.resolveMediaStoreSpec(destDir)
+            } else {
+                null
+            }
+            AppDebugLog.i(
+                TAG,
+                "copyRemoteBook start: src=${remoteBook.relativePath}, files=${remoteBook.files.size}, " +
+                    "dest=${destDir.absolutePath}, directWrite=$canDirectWrite, mediaStore=${mediaStoreSpec != null}, " +
+                    "allFilesAccess=${Environment.isExternalStorageManager()}",
+            )
+            if (!canDirectWrite && mediaStoreSpec == null) {
+                throw IllegalStateException(
+                    "Нет прав на запись в ${destDir.absolutePath}. Включите «Доступ ко всем файлам» в Настройках → Папки и загрузки или выберите стандартную папку.",
+                )
+            }
+            if (canDirectWrite) {
+                destDir.mkdirs()
+            }
             val files = remoteBook.files
             require(files.isNotEmpty()) { "В выбранной папке нет аудиофайлов" }
             val totalBytes = files.sumOf { it.sizeBytes }.coerceAtLeast(1L)
@@ -481,6 +727,23 @@ class SmbWatchClient {
 
                 onProgress(0L, totalBytes, 0, files.size, 0L, 0)
 
+                fun streamWithProgress(input: java.io.InputStream, out: java.io.OutputStream) {
+                    while (true) {
+                        val read = input.read(buffer)
+                        if (read <= 0) break
+                        out.write(buffer, 0, read)
+                        copiedTotal += read
+                        val nowMs = System.currentTimeMillis()
+                        if (nowMs - lastReportMs >= 250L) {
+                            lastReportMs = nowMs
+                            val elapsedSec = ((System.nanoTime() - startedNs) / 1_000_000_000.0).coerceAtLeast(0.1)
+                            val speed = (copiedTotal / elapsedSec).toLong()
+                            onProgress(copiedTotal, totalBytes, filesDone, files.size, speed, readyAudio)
+                        }
+                    }
+                    out.flush()
+                }
+
                 for (remoteFile in files) {
                     val relInsideBook = if (remoteBook.isDirectory) {
                         remoteFile.relativePath
@@ -491,7 +754,6 @@ class SmbWatchClient {
                         remoteFile.name
                     }
                     val target = File(destDir, relInsideBook.ifBlank { remoteFile.name })
-                    target.parentFile?.mkdirs()
 
                     // Skip re-downloading identical already-copied chapter.
                     if (target.exists() && target.length() == remoteFile.sizeBytes && remoteFile.sizeBytes > 0L) {
@@ -502,7 +764,6 @@ class SmbWatchClient {
                         continue
                     }
 
-                    val tmp = File(target.parentFile, "${target.name}.rubooks.tmp")
                     disk.openFile(
                         remoteFile.relativePath,
                         EnumSet.of(AccessMask.GENERIC_READ),
@@ -512,28 +773,31 @@ class SmbWatchClient {
                         null,
                     ).use { smbFile ->
                         smbFile.getInputStream().use { input ->
-                            FileOutputStream(tmp).use { out ->
-                                while (true) {
-                                    val read = input.read(buffer)
-                                    if (read <= 0) break
-                                    out.write(buffer, 0, read)
-                                    copiedTotal += read
-                                    val nowMs = System.currentTimeMillis()
-                                    if (nowMs - lastReportMs >= 250L) {
-                                        lastReportMs = nowMs
-                                        val elapsedSec = ((System.nanoTime() - startedNs) / 1_000_000_000.0).coerceAtLeast(0.1)
-                                        val speed = (copiedTotal / elapsedSec).toLong()
-                                        onProgress(copiedTotal, totalBytes, filesDone, files.size, speed, readyAudio)
-                                    }
+                            if (canDirectWrite) {
+                                target.parentFile?.mkdirs()
+                                val tmp = File(target.parentFile, "${target.name}.rubooks.tmp")
+                                FileOutputStream(tmp).use { out ->
+                                    streamWithProgress(input, out)
                                 }
-                                out.flush()
+                                if (target.exists()) target.delete()
+                                if (!tmp.renameTo(target)) {
+                                    tmp.copyTo(target, overwrite = true)
+                                    tmp.delete()
+                                }
+                            } else {
+                                val relParent = relInsideBook
+                                    .replace('\\', '/')
+                                    .substringBeforeLast('/', "")
+                                StorageAccessHelper.writeFileViaMediaStore(
+                                    context = context!!,
+                                    rootSpec = mediaStoreSpec!!,
+                                    relSubDir = relParent,
+                                    fileName = target.name,
+                                ) { out ->
+                                    streamWithProgress(input, out)
+                                }
                             }
                         }
-                    }
-                    if (target.exists()) target.delete()
-                    if (!tmp.renameTo(target)) {
-                        tmp.copyTo(target, overwrite = true)
-                        tmp.delete()
                     }
                     filesDone++
                     readyAudio++
@@ -541,11 +805,15 @@ class SmbWatchClient {
                     val speed = (copiedTotal / elapsedSec).toLong()
                     onProgress(copiedTotal, totalBytes, filesDone, files.size, speed, readyAudio)
                 }
+                AppDebugLog.i(TAG, "copyRemoteBook completed: ${destDir.absolutePath}, files=$filesDone")
                 destDir
             }
         }.fold(
             onSuccess = { Result.success(it) },
-            onFailure = { Result.failure(IllegalStateException(formatError(config, it), it)) },
+            onFailure = {
+                AppDebugLog.e(TAG, "copyRemoteBook failed for dest=${destDir.absolutePath}", it)
+                Result.failure(IllegalStateException(formatError(config, it), it))
+            },
         )
     }
 
@@ -562,6 +830,8 @@ class SmbWatchClient {
         depth: Int,
         out: MutableList<RemoteServerAudioFile>,
         maxModifiedOut: LongArray = LongArray(1),
+        bestCoverOut: Array<String?> = arrayOfNulls(1),
+        bestCoverScoreOut: IntArray = intArrayOf(Int.MAX_VALUE),
     ): Boolean {
         if (depth > 3) return false
         val entries = runCatching { disk.list(dirRelPath) }.getOrNull() ?: return false
@@ -577,7 +847,7 @@ class SmbWatchClient {
             val isDir = (entry.fileAttributes and FileAttributes.FILE_ATTRIBUTE_DIRECTORY.value) != 0L
             val childPath = "$dirRelPath\\$name"
             if (isDir) {
-                if (collectRemoteAudioFiles(disk, childPath, baseRelPath, depth + 1, out, maxModifiedOut)) {
+                if (collectRemoteAudioFiles(disk, childPath, baseRelPath, depth + 1, out, maxModifiedOut, bestCoverOut, bestCoverScoreOut)) {
                     return true
                 }
             } else if (AudioFileFormats.isAudioFile(name) && entry.endOfFile > 0L) {
@@ -588,9 +858,71 @@ class SmbWatchClient {
                         sizeBytes = entry.endOfFile,
                     ),
                 )
+            } else if (AudioFileFormats.isImageFile(name) && entry.endOfFile > 512L) {
+                val score = AudioFileFormats.coverPriorityScore(name) + depth * 5
+                if (score < bestCoverScoreOut[0]) {
+                    bestCoverScoreOut[0] = score
+                    bestCoverOut[0] = childPath
+                }
             }
         }
         return false
+    }
+
+    suspend fun readSmallFileBytes(
+        config: SmbWatchConfig,
+        relativePath: String,
+        maxBytes: Int = 8 * 1024 * 1024,
+    ): ByteArray? = withContext(Dispatchers.IO) {
+        val normPath = normalizeSubPath(relativePath)
+        if (normPath.isBlank()) return@withContext null
+        runCatching {
+            withDiskShare(config) { disk, _, _ ->
+                disk.openFile(
+                    normPath,
+                    EnumSet.of(AccessMask.GENERIC_READ),
+                    null,
+                    SMB2ShareAccess.ALL,
+                    SMB2CreateDisposition.FILE_OPEN,
+                    null,
+                ).use { smbFile ->
+                    smbFile.getInputStream().use { input ->
+                        val out = java.io.ByteArrayOutputStream()
+                        val buf = ByteArray(16 * 1024)
+                        while (out.size() < maxBytes) {
+                            val r = input.read(buf)
+                            if (r <= 0) break
+                            out.write(buf, 0, r)
+                        }
+                        out.toByteArray()
+                    }
+                }
+            }
+        }.getOrNull()
+    }
+
+    suspend fun findCoverInRemoteFolder(
+        config: SmbWatchConfig,
+        folderRelPath: String,
+    ): String? = withContext(Dispatchers.IO) {
+        val normFolder = normalizeSubPath(folderRelPath)
+        if (normFolder.isBlank()) return@withContext null
+        runCatching {
+            withDiskShare(config) { disk, _, _ ->
+                if (!disk.folderExists(normFolder)) return@withDiskShare null
+                val audio = mutableListOf<RemoteServerAudioFile>()
+                val bestCover = arrayOfNulls<String>(1)
+                collectRemoteAudioFiles(
+                    disk = disk,
+                    dirRelPath = normFolder,
+                    baseRelPath = normFolder,
+                    depth = 0,
+                    out = audio,
+                    bestCoverOut = bestCover,
+                )
+                bestCover[0]
+            }
+        }.getOrNull()
     }
 
     private fun ensureDirectoryHierarchy(share: DiskShare, subDir: String) {
@@ -612,7 +944,7 @@ class SmbWatchClient {
 
     private fun formatError(config: SmbWatchConfig, err: Throwable): String {
         val root = generateSequence(err) { it.cause }.lastOrNull() ?: err
-        Log.w(TAG, "SMB operation failed for ${config.formattedUncPath()}: ${root.message}", err)
+        AppDebugLog.w(TAG, "SMB operation failed for ${config.formattedUncPath()}: ${root.message}", err)
         if (root is SMBApiException) {
             return when (root.status) {
                 NtStatus.STATUS_LOGON_FAILURE -> "Неверный логин или пароль SMB"

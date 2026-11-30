@@ -483,4 +483,29 @@ class UserDatabase(context: Context) : SQLiteOpenHelper(context, "rubooks_user.d
     suspend fun clearRemoteServerCache(serverKey: String? = null) = withContext(Dispatchers.IO) {
         serverCacheStore.clear(serverKey)
     }
+
+    suspend fun onLocalBookDeleted(bookId: String, folderPath: String) = withContext(Dispatchers.IO) {
+        writableDatabase.delete("book_progress", "book_id = ? OR folder_path = ?", arrayOf(bookId, folderPath))
+        writableDatabase.execSQL(
+            """
+            UPDATE home_books
+            SET local_path = NULL,
+                status = CASE WHEN remote_path IS NOT NULL AND remote_path != '' THEN 'READY_ON_SERVER' ELSE status END,
+                updated_at = ?
+            WHERE local_path = ? OR topic_id = ?
+            """.trimIndent(),
+            arrayOf<Any?>(System.currentTimeMillis(), folderPath, bookId),
+        )
+    }
+
+    suspend fun onLocalBookMoved(oldFolderPath: String, newFolderPath: String) = withContext(Dispatchers.IO) {
+        writableDatabase.execSQL(
+            "UPDATE book_progress SET folder_path = ? WHERE folder_path = ?",
+            arrayOf<Any?>(newFolderPath, oldFolderPath),
+        )
+        writableDatabase.execSQL(
+            "UPDATE home_books SET local_path = ?, updated_at = ? WHERE local_path = ?",
+            arrayOf<Any?>(newFolderPath, System.currentTimeMillis(), oldFolderPath),
+        )
+    }
 }

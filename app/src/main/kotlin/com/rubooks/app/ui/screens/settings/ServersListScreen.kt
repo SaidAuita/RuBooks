@@ -26,6 +26,7 @@ import androidx.compose.material.icons.rounded.Dns
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.Home
+import androidx.compose.material.icons.rounded.Lan
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Smartphone
 import androidx.compose.material.icons.rounded.Work
@@ -42,6 +43,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -57,6 +59,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.rubooks.app.data.settings.AppSettings
+import com.rubooks.app.data.settings.RemoteLibraryProfile
 import com.rubooks.app.data.settings.ServerConnectionStatus
 import com.rubooks.app.data.settings.ServerProfile
 import com.rubooks.app.data.settings.WatchTargetMode
@@ -65,16 +68,24 @@ import com.rubooks.app.data.settings.WatchTargetMode
 fun ServersListScreen(
     settings: AppSettings,
     verifyingServerId: String?,
+    verifyingLibraryId: String?,
     onSelectActiveServer: (String?) -> Unit,
     onVerifyServer: (String) -> Unit,
     onAddServer: () -> Unit,
     onEditServer: (String) -> Unit,
     onDuplicateServer: (String) -> Unit,
     onDeleteServer: (String) -> Unit,
+    onToggleLibraryEnabled: (String, Boolean) -> Unit,
+    onVerifyLibrary: (String) -> Unit,
+    onAddLibrary: () -> Unit,
+    onEditLibrary: (String) -> Unit,
+    onDuplicateLibrary: (String) -> Unit,
+    onDeleteLibrary: (String) -> Unit,
     onPickWatchFolder: () -> Unit,
     onClearWatchFolder: () -> Unit,
 ) {
     var pendingDelete by remember { mutableStateOf<ServerProfile?>(null) }
+    var pendingDeleteLibrary by remember { mutableStateOf<RemoteLibraryProfile?>(null) }
 
     Column(modifier = Modifier.fillMaxSize()) {
         LazyColumn(
@@ -82,6 +93,14 @@ fun ServersListScreen(
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
+            item {
+                Text(
+                    text = "Торрент-серверы (для закачки)",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
             if (settings.servers.isEmpty()) {
                 item {
                     Card(
@@ -194,6 +213,69 @@ fun ServersListScreen(
                 }
             }
 
+            // Сетевые библиотеки / Полки (только чтение)
+            item {
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp), modifier = Modifier.padding(top = 6.dp)) {
+                    Text(
+                        text = "Сетевые библиотеки / Полки (только чтение)",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Text(
+                        text = "Отдельные папки с уже скачанными книгами для прослушивания по Wi-Fi и копирования на телефон. Торренты сюда не отправляются.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+
+            if (settings.libraryServers.isEmpty()) {
+                item {
+                    Card(
+                        shape = RoundedCornerShape(18.dp),
+                        colors = CardDefaults.cardColors(
+                            containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.38f),
+                        ),
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(
+                                text = "Нет добавленных полок",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            Text(
+                                text = "Добавьте сетевой диск или папку с архивом аудиокниг, чтобы открывать её отдельной вкладкой в «Моих книгах».",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            OutlinedButton(onClick = onAddLibrary) {
+                                Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Добавить библиотеку")
+                            }
+                        }
+                    }
+                }
+            } else {
+                items(settings.libraryServers, key = { "lib_${it.id}" }) { library ->
+                    LibraryProfileCard(
+                        profile = library,
+                        isVerifying = verifyingLibraryId == library.id,
+                        onToggleEnabled = { onToggleLibraryEnabled(library.id, it) },
+                        onEdit = { onEditLibrary(library.id) },
+                        onVerify = { onVerifyLibrary(library.id) },
+                        onDuplicate = { onDuplicateLibrary(library.id) },
+                        onDeleteRequest = { pendingDeleteLibrary = library },
+                    )
+                }
+            }
+
             // Optional local watch folder export for advanced users
             item {
                 Card(
@@ -243,16 +325,30 @@ fun ServersListScreen(
             tonalElevation = 3.dp,
             modifier = Modifier.fillMaxWidth(),
         ) {
-            Button(
-                onClick = onAddServer,
+            Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp, vertical = 12.dp),
-                shape = RoundedCornerShape(14.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(8.dp))
-                Text("Добавить сервер")
+                Button(
+                    onClick = onAddServer,
+                    modifier = Modifier.weight(1f),
+                    shape = RoundedCornerShape(14.dp),
+                ) {
+                    Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Сервер", maxLines = 1)
+                }
+                OutlinedButton(
+                    onClick = onAddLibrary,
+                    modifier = Modifier.weight(1f),
+                    shape = RoundedCornerShape(14.dp),
+                ) {
+                    Icon(Icons.Rounded.Lan, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Библиотека", maxLines = 1)
+                }
             }
         }
     }
@@ -274,6 +370,29 @@ fun ServersListScreen(
             },
             dismissButton = {
                 TextButton(onClick = { pendingDelete = null }) {
+                    Text("Отмена")
+                }
+            },
+        )
+    }
+
+    pendingDeleteLibrary?.let { target ->
+        AlertDialog(
+            onDismissRequest = { pendingDeleteLibrary = null },
+            title = { Text("Удалить библиотеку «${target.name}»?") },
+            text = { Text("Профиль ${target.formattedUnc()} и его пароль будут удалены.") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        onDeleteLibrary(target.id)
+                        pendingDeleteLibrary = null
+                    },
+                ) {
+                    Text("Удалить", color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDeleteLibrary = null }) {
                     Text("Отмена")
                 }
             },
@@ -373,7 +492,7 @@ private fun ServerProfileCard(
 
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 ServerPathPreviewRow(label = "Входящие:", value = profile.displayInboxUnc())
-                ServerPathPreviewRow(label = "Готовые:", value = profile.completedRelativeDisplay())
+                ServerPathPreviewRow(label = "Готовые:", value = profile.displayCompletedUnc().ifBlank { "Не задана" })
             }
 
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
@@ -382,58 +501,12 @@ private fun ServerProfileCard(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                if (isVerifying) {
-                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
-                    Spacer(Modifier.width(8.dp))
-                    Text(
-                        text = "Проверка соединения...",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.weight(1f),
-                    )
-                } else {
-                    val (statusIcon, statusTint, statusText) = when (profile.lastStatus) {
-                        ServerConnectionStatus.CONNECTED -> Triple(
-                            Icons.Rounded.CheckCircle,
-                            Color(0xFF66BB6A),
-                            "Соединение установлено",
-                        )
-                        ServerConnectionStatus.ERROR -> Triple(
-                            Icons.Rounded.ErrorOutline,
-                            MaterialTheme.colorScheme.error,
-                            profile.lastStatusMessage.lineSequence().firstOrNull().orEmpty().ifBlank { "Ошибка подключения" },
-                        )
-                        ServerConnectionStatus.UNKNOWN -> Triple(
-                            null,
-                            MaterialTheme.colorScheme.onSurfaceVariant,
-                            "Не проверено",
-                        )
-                    }
-                    if (statusIcon != null) {
-                        Icon(
-                            imageVector = statusIcon,
-                            contentDescription = null,
-                            tint = statusTint,
-                            modifier = Modifier.size(16.dp),
-                        )
-                    } else {
-                        Box(
-                            modifier = Modifier
-                                .size(9.dp)
-                                .clip(CircleShape)
-                                .background(statusTint.copy(alpha = 0.6f)),
-                        )
-                    }
-                    Spacer(Modifier.width(8.dp))
-                    Text(
-                        text = statusText,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = statusTint,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f),
-                    )
-                }
+                ConnectionStatusRow(
+                    status = profile.lastStatus,
+                    statusMessage = profile.lastStatusMessage,
+                    isVerifying = isVerifying,
+                    modifier = Modifier.weight(1f),
+                )
 
                 Box {
                     IconButton(
@@ -521,5 +594,217 @@ private fun ServerPathPreviewRow(
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f),
         )
+    }
+}
+
+@Composable
+private fun LibraryProfileCard(
+    profile: RemoteLibraryProfile,
+    isVerifying: Boolean,
+    onToggleEnabled: (Boolean) -> Unit,
+    onEdit: () -> Unit,
+    onVerify: () -> Unit,
+    onDuplicate: () -> Unit,
+    onDeleteRequest: () -> Unit,
+) {
+    var menuExpanded by remember { mutableStateOf(false) }
+    val enabledBlue = MaterialTheme.colorScheme.primary
+
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onEdit),
+        shape = RoundedCornerShape(20.dp),
+        border = if (profile.enabled) {
+            BorderStroke(1.2.dp, enabledBlue.copy(alpha = 0.65f))
+        } else {
+            BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+        },
+        colors = CardDefaults.cardColors(
+            containerColor = if (profile.enabled) {
+                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.16f)
+            } else {
+                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
+            },
+        ),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(44.dp)
+                        .clip(RoundedCornerShape(13.dp))
+                        .background(
+                            if (profile.enabled) {
+                                MaterialTheme.colorScheme.primary.copy(alpha = 0.18f)
+                            } else {
+                                MaterialTheme.colorScheme.surfaceVariant
+                            },
+                        ),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Lan,
+                        contentDescription = null,
+                        tint = if (profile.enabled) enabledBlue else MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = profile.name,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    val accessLabel = if (profile.anonymous) "гость" else profile.username.ifBlank { "SMB" }
+                    Text(
+                        text = "${profile.displayHost()}  •  SMB  •  $accessLabel",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+
+                Switch(
+                    checked = profile.enabled,
+                    onCheckedChange = onToggleEnabled,
+                )
+            }
+
+            ServerPathPreviewRow(label = "Путь SMB:", value = profile.formattedUnc())
+
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                ConnectionStatusRow(
+                    status = profile.lastStatus,
+                    statusMessage = profile.lastStatusMessage,
+                    isVerifying = isVerifying,
+                    modifier = Modifier.weight(1f),
+                )
+
+                Box {
+                    IconButton(
+                        onClick = { menuExpanded = true },
+                        modifier = Modifier.size(32.dp),
+                    ) {
+                        Icon(Icons.Rounded.MoreVert, contentDescription = "Действия")
+                    }
+                    DropdownMenu(
+                        expanded = menuExpanded,
+                        onDismissRequest = { menuExpanded = false },
+                    ) {
+                        DropdownMenuItem(
+                            text = { Text("Редактировать") },
+                            onClick = {
+                                menuExpanded = false
+                                onEdit()
+                            },
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Проверить доступ") },
+                            onClick = {
+                                menuExpanded = false
+                                onVerify()
+                            },
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Дублировать") },
+                            onClick = {
+                                menuExpanded = false
+                                onDuplicate()
+                            },
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Удалить", color = MaterialTheme.colorScheme.error) },
+                            onClick = {
+                                menuExpanded = false
+                                onDeleteRequest()
+                            },
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ConnectionStatusRow(
+    status: ServerConnectionStatus,
+    statusMessage: String,
+    isVerifying: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    Row(
+        modifier = modifier,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (isVerifying) {
+            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+            Spacer(Modifier.width(8.dp))
+            Text(
+                text = "Проверка соединения...",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.weight(1f),
+            )
+        } else {
+            val (statusIcon, statusTint, statusText) = when (status) {
+                ServerConnectionStatus.CONNECTED -> Triple(
+                    Icons.Rounded.CheckCircle,
+                    Color(0xFF66BB6A),
+                    "Соединение установлено",
+                )
+                ServerConnectionStatus.ERROR -> Triple(
+                    Icons.Rounded.ErrorOutline,
+                    MaterialTheme.colorScheme.error,
+                    statusMessage.lineSequence().firstOrNull().orEmpty().ifBlank { "Ошибка подключения" },
+                )
+                ServerConnectionStatus.UNKNOWN -> Triple(
+                    null,
+                    MaterialTheme.colorScheme.onSurfaceVariant,
+                    "Не проверено",
+                )
+            }
+            if (statusIcon != null) {
+                Icon(
+                    imageVector = statusIcon,
+                    contentDescription = null,
+                    tint = statusTint,
+                    modifier = Modifier.size(16.dp),
+                )
+            } else {
+                Box(
+                    modifier = Modifier
+                        .size(9.dp)
+                        .clip(CircleShape)
+                        .background(statusTint.copy(alpha = 0.6f)),
+                )
+            }
+            Spacer(Modifier.width(8.dp))
+            Text(
+                text = statusText,
+                style = MaterialTheme.typography.bodySmall,
+                color = statusTint,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+        }
     }
 }

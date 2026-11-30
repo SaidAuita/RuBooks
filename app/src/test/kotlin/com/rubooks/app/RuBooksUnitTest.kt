@@ -24,6 +24,7 @@ import com.rubooks.app.data.settings.InMemoryServerSecretStore
 import com.rubooks.app.data.settings.OnboardingStep
 import com.rubooks.app.data.settings.ServerConnectionStatus
 import com.rubooks.app.data.settings.ServerDraft
+import com.rubooks.app.data.settings.ServerVerificationState
 import com.rubooks.app.data.settings.SettingsRepository
 import com.rubooks.app.data.settings.SmbWatchConfig
 import com.rubooks.app.data.settings.WatchExportFormat
@@ -202,6 +203,9 @@ class RuBooksUnitTest {
         assertEquals("c.title COLLATE NOCASE DESC", CatalogRepository.buildOrderSql(SortOrder.TITLE, sortAscending = false))
         assertEquals("CAST(c.topic_id AS INTEGER) DESC", CatalogRepository.buildOrderSql(SortOrder.RECENT, sortAscending = false))
         assertEquals("CAST(c.topic_id AS INTEGER) ASC", CatalogRepository.buildOrderSql(SortOrder.RECENT, sortAscending = true))
+        val perfAsc = CatalogRepository.buildOrderSql(SortOrder.PERFORMER, sortAscending = true)
+        assertTrue(perfAsc.contains("COALESCE(d.performer, '') COLLATE NOCASE ASC"))
+        assertTrue(perfAsc.contains("CAST(c.topic_id AS INTEGER) DESC"))
     }
 
     @Test
@@ -542,7 +546,7 @@ class RuBooksUnitTest {
         assertEquals(dom.id, restored.activeServerId)
         assertEquals("secret_dom_pass", restored.smbPassword)
         assertEquals("secret_dom_pass", dstSecrets.getPassword(dom.id))
-        assertEquals("done", restored.smbCompletedPath)
+        assertEquals("\\\\192.168.1.30\\done", restored.smbCompletedPath)
 
         // Invalid or empty JSON is rejected safely
         assertTrue(dstRepo.importSettingsFromJson("").isFailure)
@@ -583,5 +587,269 @@ class RuBooksUnitTest {
         } finally {
             tempDir.deleteRecursively()
         }
+    }
+
+    @Test
+    fun `serverDraft parses full UNC paths and verification checks paths independently`() {
+        val draft = ServerDraft(
+            name = "Работа",
+            inboxPath = "\\\\192.168.0.3\\torrent_inbox",
+            completedPath = "\\\\192.168.0.3\\toorent_ready\\books",
+            username = "user",
+            password = "pwd",
+        )
+        assertTrue(draft.isValid)
+        assertTrue(draft.isInboxSyntaxValid)
+        assertTrue(draft.isCompletedSyntaxValid)
+
+        val inboxCfg = draft.toSmbConfig()
+        assertEquals("192.168.0.3", inboxCfg.host)
+        assertEquals("torrent_inbox", inboxCfg.share)
+        assertEquals("", inboxCfg.subPath)
+
+        val doneCfg = draft.toCompletedSmbConfig()
+        assertNotNull(doneCfg)
+        assertEquals("192.168.0.3", doneCfg?.host)
+        assertEquals("toorent_ready", doneCfg?.share)
+        assertEquals("books", doneCfg?.subPath)
+
+        val profile = draft.toProfile("srv_1")
+        val reopened = ServerDraft.fromProfile(profile, "pwd", isActive = true)
+        assertEquals("\\\\192.168.0.3\\torrent_inbox", reopened.inboxPath)
+        assertEquals("\\\\192.168.0.3\\toorent_ready\\books", reopened.completedPath)
+
+        // Independent path verification: only inbox tested when completed is present => not overall green yet
+        val onlyInbox = ServerVerificationState(inboxOk = true, completedOk = null, hasCompletedTarget = true)
+        assertNull(onlyInbox.isOverallSuccess)
+
+        // Inbox OK + completed FAILED => overall failed
+        val partialFail = ServerVerificationState(inboxOk = true, completedOk = false, hasCompletedTarget = true)
+        assertEquals(false, partialFail.isOverallSuccess)
+
+        // Both OK => overall green
+        val bothOk = ServerVerificationState(inboxOk = true, completedOk = true, hasCompletedTarget = true)
+        assertEquals(true, bothOk.isOverallSuccess)
+    }
+
+    @Test
+    fun `storageAccessHelper real probe detects writable directory and non-existent file parent`() {
+        val tempDir = kotlin.io.path.createTempDirectory("rubooks_write_probe").toFile()
+        try {
+            assertTrue(com.rubooks.app.data.settings.StorageAccessHelper.isDirectoryActuallyWritable(tempDir))
+            val nested = java.io.File(tempDir, "sub/books")
+            assertTrue(com.rubooks.app.data.settings.StorageAccessHelper.isDirectoryActuallyWritable(nested))
+            assertTrue(nested.exists() && nested.listFiles().orEmpty().isEmpty())
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `findFolderCover detects named jpgs, nested cover dir, and prioritizes cover jpg`() {
+        val tempDir = kotlin.io.path.createTempDirectory("rubooks_cover_scan").toFile()
+        try {
+            val dummyBytes = ByteArray(1024) { 0x55 }
+            val erikDir = java.io.File(tempDir, "4. Эрик").apply { mkdirs() }
+            val erikImg = java.io.File(erikDir, "Эрик.jpg").apply { writeBytes(dummyBytes) }
+            assertEquals(erikImg.absolutePath, AudioFileFormats.findFolderCover(erikDir)?.absolutePath)
+
+            // Prioritizes cover.jpg over back.png or arbitrary jpg
+            val backImg = java.io.File(erikDir, "back.png").apply { writeBytes(dummyBytes) }
+            assertEquals(erikImg.absolutePath, AudioFileFormats.findFolderCover(erikDir)?.absolutePath)
+            val mainCover = java.io.File(erikDir, "cover.jpg").apply { writeBytes(dummyBytes) }
+            assertEquals(mainCover.absolutePath, AudioFileFormats.findFolderCover(erikDir)?.absolutePath)
+            assertTrue(backImg.exists())
+
+            // Finds image in depth-1 Artwork/Covers subfolder without audio files
+            val subBookDir = java.io.File(tempDir, "5. Книга").apply { mkdirs() }
+            val coversSub = java.io.File(subBookDir, "Covers").apply { mkdirs() }
+            val subImg = java.io.File(coversSub, "front.png").apply { writeBytes(dummyBytes) }
+            assertEquals(subImg.absolutePath, AudioFileFormats.findFolderCover(subBookDir)?.absolutePath)
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `localBookMatcher finds downloaded book by topicId, tracked path, or exact title`() {
+        val cat = com.rubooks.app.data.model.CatalogBook(
+            topicId = "12345",
+            title = "Пелевин Виктор - Возвращение Синей Бороды",
+            author = "Пелевин",
+            category = "Фантастика",
+            size = "610 MB",
+            seeders = 10,
+            leechers = 1,
+            magnetUrl = "magnet:?xt=urn:btih:0123456789012345678901234567890123456789",
+            torrentUrl = null,
+            coverUrl = null,
+        )
+        val byId = com.rubooks.app.data.model.LocalBook(
+            id = "12345",
+            title = "Возвращение Синей Бороды",
+            author = "Пелевин",
+            folderPath = "/storage/emulated/0/Audiobooks/12345_book",
+            chapters = emptyList(),
+        )
+        val byTitle = com.rubooks.app.data.model.LocalBook(
+            id = "/storage/emulated/0/Audiobooks/Other",
+            title = "пелевин виктор - возвращение синей бороды",
+            author = "Пелевин",
+            folderPath = "/storage/emulated/0/Audiobooks/Other",
+            chapters = emptyList(),
+        )
+
+        assertEquals(byId, com.rubooks.app.data.model.LocalBookMatcher.findMatchForCatalogBook(cat, listOf(byTitle, byId)))
+        assertEquals(byTitle, com.rubooks.app.data.model.LocalBookMatcher.findMatchForCatalogBook(cat, listOf(byTitle)))
+        assertNull(com.rubooks.app.data.model.LocalBookMatcher.findMatchForCatalogBook(cat, emptyList()))
+    }
+
+    @Test
+    fun `remoteLibraryDraft validates UNC path and converts to SmbWatchConfig and profile`() {
+        val invalid = com.rubooks.app.data.settings.RemoteLibraryDraft(
+            name = "Архив",
+            uncPath = "not_a_unc_path",
+        )
+        assertFalse(invalid.isUncSyntaxValid)
+        assertFalse(invalid.isValid)
+        assertNull(invalid.toSmbConfig())
+
+        val valid = com.rubooks.app.data.settings.RemoteLibraryDraft(
+            name = "  Архив NAS ",
+            uncPath = "//192.168.1.50/Audiobooks/Fantasy",
+            username = "reader",
+            password = "pw",
+            enabled = true,
+        )
+        assertTrue(valid.isUncSyntaxValid)
+        assertTrue(valid.isValid)
+        val cfg = valid.toSmbConfig()
+        assertNotNull(cfg)
+        assertEquals("192.168.1.50", cfg!!.host)
+        assertEquals("Audiobooks", cfg.share)
+        assertEquals("Fantasy", cfg.subPath)
+        assertEquals("\\\\192.168.1.50\\Audiobooks\\Fantasy", cfg.formattedUncPath())
+
+        val profile = valid.toProfile(resolvedId = "lib_1")
+        assertEquals("Архив NAS", profile.name)
+        assertTrue(profile.enabled)
+        assertEquals("192.168.1.50", profile.displayHost())
+    }
+
+    @Test
+    fun `smbStreamUri preserves sourceId and RemoteServerBooksHelper copyJobKey and query filter work`() {
+        val uri = SmbStreamUri.buildString(
+            relativePath = "Fantasy/Book 1/01.mp3",
+            fileName = "01.mp3",
+            sizeBytes = 42_000L,
+            sourceId = "lib_42",
+        )
+        assertTrue(SmbStreamUri.isSmbUri(uri))
+        assertEquals("Fantasy/Book 1/01.mp3", SmbStreamUri.parseRelativePath(uri))
+        assertEquals("lib_42", SmbStreamUri.parseSourceId(uri))
+
+        val b1 = RemoteServerBook(
+            name = "Война и мир",
+            relativePath = "Classic\\Толстой\\Война и мир",
+            isDirectory = true,
+            totalSizeBytes = 500L,
+            files = emptyList(),
+            modifiedAtMs = 100L,
+            folderLabel = "Classic / Толстой",
+            sourceId = "lib_42",
+        )
+        val b2 = RemoteServerBook(
+            name = "Дюна",
+            relativePath = "SciFi\\Герберт\\Дюна",
+            isDirectory = true,
+            totalSizeBytes = 900L,
+            files = emptyList(),
+            modifiedAtMs = 200L,
+            folderLabel = "SciFi / Герберт",
+            sourceId = "lib_99",
+        )
+        assertEquals("lib_42|Classic\\Толстой\\Война и мир", RemoteServerBooksHelper.copyJobKey(b1))
+        assertEquals("Дюна", RemoteServerBooksHelper.copyJobKey(b1.copy(relativePath = "Дюна", sourceId = null)))
+
+        val filteredByAuthor = RemoteServerBooksHelper.filterAndSort(
+            books = listOf(b1, b2),
+            onlyFolders = true,
+            sortOrder = ServerBookSortOrder.NAME,
+            query = "толст",
+        )
+        assertEquals(listOf(b1), filteredByAuthor)
+
+        val filteredByFolder = RemoteServerBooksHelper.filterAndSort(
+            books = listOf(b1, b2),
+            onlyFolders = true,
+            sortOrder = ServerBookSortOrder.NAME,
+            query = "scifi",
+        )
+        assertEquals(listOf(b2), filteredByFolder)
+    }
+
+    private fun newTestSettingsRepository(): SettingsRepository = SettingsRepository(
+        store = InMemoryPreferencesDataStore(),
+        secretStore = InMemoryServerSecretStore(),
+        defaultDownloadPathProvider = { "/storage/emulated/0/Download/RuBooks/Books" },
+        defaultWatchPathProvider = { "/storage/emulated/0/Download/RuBooks/WatchFolder" },
+        existingLocalDataChecker = { false },
+    )
+
+    @Test
+    fun `settings export and import preserves network libraries and passwords`() = runTest {
+        val repo1 = newTestSettingsRepository()
+        val savedLib = repo1.saveLibraryProfile(
+            com.rubooks.app.data.settings.RemoteLibraryDraft(
+                name = "Фантастика",
+                uncPath = "\\\\192.168.1.77\\Books\\SciFi",
+                username = "nas",
+                password = "secret_lib_password",
+                enabled = true,
+            ),
+        )
+        val disabledLib = repo1.saveLibraryProfile(
+            com.rubooks.app.data.settings.RemoteLibraryDraft(
+                name = "Архив",
+                uncPath = "\\\\192.168.1.78\\Archive",
+                anonymous = true,
+                enabled = false,
+            ),
+        )
+
+        val json = repo1.exportSettingsToJson(appVersionName = "1.17", appVersionCode = 117)
+
+        val repo2 = newTestSettingsRepository()
+        val importRes = repo2.importSettingsFromJson(json)
+        assertTrue(importRes.isSuccess)
+        val summary = importRes.getOrThrow()
+        assertEquals(2, summary.libraryCount)
+
+        val restored = repo2.getSnapshot()
+        assertEquals(2, restored.libraryServers.size)
+        assertEquals(listOf(savedLib.id), restored.enabledLibraries.map { it.id })
+        assertEquals("secret_lib_password", repo2.getLibraryPassword(savedLib.id))
+        assertTrue(restored.libraryServers.any { it.id == disabledLib.id && !it.enabled && it.anonymous })
+
+        val resolvedCfg = repo2.resolveSmbConfigBySourceId(savedLib.id)
+        assertNotNull(resolvedCfg)
+        assertEquals("192.168.1.77", resolvedCfg!!.host)
+        assertEquals("Books", resolvedCfg.share)
+        assertEquals("SciFi", resolvedCfg.subPath)
+        assertEquals("secret_lib_password", resolvedCfg.password)
+    }
+
+    @Test
+    fun `catalogRepository builds unicode case-insensitive and yo-aware glob patterns`() {
+        val g1 = CatalogRepository.buildCaseInsensitiveGlobPattern("клюквин")
+        assertEquals("*[кК][лЛ][юЮ][кК][вВ][иИ][нН]*", g1)
+        assertEquals(g1, CatalogRepository.buildCaseInsensitiveGlobPattern("Клюквин"))
+
+        val gYo = CatalogRepository.buildCaseInsensitiveGlobPattern("аксёнов")
+        assertEquals(gYo, CatalogRepository.buildCaseInsensitiveGlobPattern("аксенов"))
+        assertTrue(gYo.contains("[еёЕЁ]"))
+
+        val gEsc = CatalogRepository.buildCaseInsensitiveGlobPattern("a*b?[c]")
+        assertEquals("*[aA][*][bB][?][[][cC]?*", gEsc)
     }
 }
