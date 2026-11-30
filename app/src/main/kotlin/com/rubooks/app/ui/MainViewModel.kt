@@ -107,6 +107,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _liveSeederChecks = MutableStateFlow<Map<String, SavedSeederCheck>>(emptyMap())
     val liveSeederChecks: StateFlow<Map<String, SavedSeederCheck>> = _liveSeederChecks.asStateFlow()
 
+    private val _checkingTopicIds = MutableStateFlow<Set<String>>(emptySet())
+    val checkingTopicIds: StateFlow<Set<String>> = _checkingTopicIds.asStateFlow()
+
     private val _batchCheckState = MutableStateFlow(BatchAvailabilityState())
     val batchCheckState: StateFlow<BatchAvailabilityState> = _batchCheckState.asStateFlow()
 
@@ -224,23 +227,35 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun checkLiveSeeders(book: CatalogBook) {
         val magnet = book.magnetUrl
         if (magnet.isNullOrBlank()) {
-            _liveSeeders.value = LiveSeedersResult(0, 0, error = "У книги нет magnet-ссылки в базе")
+            if (_selectedBook.value?.topicId == book.topicId) {
+                _liveSeeders.value = LiveSeedersResult(0, 0, error = "У книги нет magnet-ссылки в базе")
+            }
             return
         }
+        if (_checkingTopicIds.value.contains(book.topicId)) return
         viewModelScope.launch {
-            _liveSeeders.value = LiveSeedersResult(0, 0, isChecking = true)
-            val result = container.seederChecker.checkMagnetSeeders(magnet)
-            _liveSeeders.value = result
-            val saved = SavedSeederCheck(
-                topicId = book.topicId,
-                seeders = result.seeders,
-                leechers = result.leechers,
-                source = result.source,
-                checkedAtMs = System.currentTimeMillis(),
-                hasError = result.error != null,
-            )
-            container.userDatabase.saveSeederCheck(saved)
-            _liveSeederChecks.value = _liveSeederChecks.value + (book.topicId to saved)
+            _checkingTopicIds.value = _checkingTopicIds.value + book.topicId
+            if (_selectedBook.value?.topicId == book.topicId) {
+                _liveSeeders.value = LiveSeedersResult(0, 0, isChecking = true)
+            }
+            try {
+                val result = container.seederChecker.checkMagnetSeeders(magnet)
+                if (_selectedBook.value?.topicId == book.topicId) {
+                    _liveSeeders.value = result
+                }
+                val saved = SavedSeederCheck(
+                    topicId = book.topicId,
+                    seeders = result.seeders,
+                    leechers = result.leechers,
+                    source = result.source,
+                    checkedAtMs = System.currentTimeMillis(),
+                    hasError = result.error != null,
+                )
+                container.userDatabase.saveSeederCheck(saved)
+                _liveSeederChecks.value = _liveSeederChecks.value + (book.topicId to saved)
+            } finally {
+                _checkingTopicIds.value = _checkingTopicIds.value - book.topicId
+            }
         }
     }
 
@@ -264,19 +279,24 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             try {
                 for (book in targets) {
                     val magnet = book.magnetUrl ?: continue
-                    val result = container.seederChecker.checkMagnetSeeders(magnet)
-                    val saved = SavedSeederCheck(
-                        topicId = book.topicId,
-                        seeders = result.seeders,
-                        leechers = result.leechers,
-                        source = result.source,
-                        checkedAtMs = System.currentTimeMillis(),
-                        hasError = result.error != null,
-                    )
-                    container.userDatabase.saveSeederCheck(saved)
-                    _liveSeederChecks.value = _liveSeederChecks.value + (book.topicId to saved)
-                    done++
-                    _batchCheckState.value = BatchAvailabilityState(isRunning = true, total = targets.size, checked = done)
+                    _checkingTopicIds.value = _checkingTopicIds.value + book.topicId
+                    try {
+                        val result = container.seederChecker.checkMagnetSeeders(magnet)
+                        val saved = SavedSeederCheck(
+                            topicId = book.topicId,
+                            seeders = result.seeders,
+                            leechers = result.leechers,
+                            source = result.source,
+                            checkedAtMs = System.currentTimeMillis(),
+                            hasError = result.error != null,
+                        )
+                        container.userDatabase.saveSeederCheck(saved)
+                        _liveSeederChecks.value = _liveSeederChecks.value + (book.topicId to saved)
+                        done++
+                        _batchCheckState.value = BatchAvailabilityState(isRunning = true, total = targets.size, checked = done)
+                    } finally {
+                        _checkingTopicIds.value = _checkingTopicIds.value - book.topicId
+                    }
                 }
                 _messages.tryEmit("Проверка доступности завершена: $done / ${targets.size}")
             } finally {

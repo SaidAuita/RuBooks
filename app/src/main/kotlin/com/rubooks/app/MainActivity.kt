@@ -120,6 +120,7 @@ private fun RuBooksRoot(viewModel: MainViewModel) {
     val sendingErrorsByTopic by viewModel.sendingErrorsByTopic.collectAsStateWithLifecycle()
     val catalogDownloadState by viewModel.catalogDownloadState.collectAsStateWithLifecycle()
     val liveSeederChecks by viewModel.liveSeederChecks.collectAsStateWithLifecycle()
+    val checkingTopicIds by viewModel.checkingTopicIds.collectAsStateWithLifecycle()
     val batchCheckState by viewModel.batchCheckState.collectAsStateWithLifecycle()
     val catalogBuiltAtMs = remember(stats.builtAt) { SeederFreshnessHelper.parseIsoTimestampMs(stats.builtAt) }
     val homeTrackedMap = remember(homeTrackedBooks) { homeTrackedBooks.associateBy { it.topicId } }
@@ -321,6 +322,7 @@ private fun RuBooksRoot(viewModel: MainViewModel) {
                     isSearching = isSearching,
                     homeTrackedMap = homeTrackedMap,
                     liveSeederChecks = liveSeederChecks,
+                    checkingTopicIds = checkingTopicIds,
                     catalogBuiltAtMs = catalogBuiltAtMs,
                     seederFreshnessHours = settings.seederFreshnessHours,
                     isBatchChecking = batchCheckState.isRunning,
@@ -329,6 +331,7 @@ private fun RuBooksRoot(viewModel: MainViewModel) {
                     onSortChange = viewModel::setSortOrder,
                     onToggleSortDirection = viewModel::toggleSortDirection,
                     onToggleBatchCheck = viewModel::startOrCancelBatchAvailabilityCheck,
+                    onCheckBookSeeders = viewModel::checkLiveSeeders,
                     onBookClick = viewModel::openBookDetails,
                     onPickDatabase = { dbPicker.launch(arrayOf("*/*")) },
                     onDownloadDatabaseWithCovers = { viewModel.downloadCatalogFromGitHub(includeCovers = true) },

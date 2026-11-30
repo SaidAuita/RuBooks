@@ -1,18 +1,31 @@
 package com.rubooks.app.ui.components
 
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.MenuBook
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -78,31 +91,74 @@ fun SeedersBadge(
     seeders: Int,
     leechers: Int? = null,
     isFresh: Boolean = true,
+    isChecking: Boolean = false,
+    onClick: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
+    val pulseAlpha = if (isChecking) {
+        val transition = rememberInfiniteTransition(label = "seeder_pulse")
+        val anim by transition.animateFloat(
+            initialValue = 0.45f,
+            targetValue = 1.0f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(550),
+                repeatMode = RepeatMode.Reverse,
+            ),
+            label = "alpha",
+        )
+        anim
+    } else {
+        1f
+    }
+
     val bgColor = when {
+        isChecking -> Color(0xFFFFB300).copy(alpha = 0.28f * pulseAlpha)
         !isFresh -> MaterialTheme.colorScheme.surfaceVariant
         seeders > 0 -> Color(0xFF1B5E20).copy(alpha = 0.16f)
         else -> Color(0xFFD32F2F).copy(alpha = 0.16f)
     }
     val textColor = when {
+        isChecking -> Color(0xFFFFCA28).copy(alpha = 0.65f + 0.35f * pulseAlpha)
         !isFresh -> MaterialTheme.colorScheme.onSurfaceVariant
         seeders > 0 -> Color(0xFF2E7D32)
         else -> Color(0xFFE53935)
     }
     val label = if (leechers != null) "↑$seeders ↓$leechers" else "↑$seeders"
+    val clickableModifier = if (onClick != null) {
+        modifier
+            .clip(RoundedCornerShape(8.dp))
+            .clickable(onClick = onClick)
+    } else {
+        modifier
+    }
     Surface(
         color = bgColor,
         shape = RoundedCornerShape(8.dp),
-        modifier = modifier,
+        modifier = clickableModifier,
     ) {
-        Text(
-            text = label,
-            color = textColor,
-            style = MaterialTheme.typography.labelSmall,
-            fontWeight = FontWeight.Bold,
-            modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
-        )
+        Row(
+            modifier = Modifier.padding(
+                horizontal = if (onClick != null) 9.dp else 7.dp,
+                vertical = if (onClick != null) 4.dp else 3.dp,
+            ),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.Center,
+        ) {
+            if (isChecking) {
+                CircularProgressIndicator(
+                    color = textColor,
+                    strokeWidth = 1.8.dp,
+                    modifier = Modifier.size(11.dp),
+                )
+                Spacer(Modifier.width(4.dp))
+            }
+            Text(
+                text = label,
+                color = textColor,
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.Bold,
+            )
+        }
     }
 }
 

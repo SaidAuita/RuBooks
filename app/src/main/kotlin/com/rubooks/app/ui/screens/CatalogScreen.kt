@@ -95,6 +95,7 @@ fun CatalogScreen(
     isSearching: Boolean,
     homeTrackedMap: Map<String, HomeTrackedBook>,
     liveSeederChecks: Map<String, SavedSeederCheck>,
+    checkingTopicIds: Set<String>,
     catalogBuiltAtMs: Long,
     seederFreshnessHours: Int,
     isBatchChecking: Boolean,
@@ -103,6 +104,7 @@ fun CatalogScreen(
     onSortChange: (SortOrder) -> Unit,
     onToggleSortDirection: () -> Unit,
     onToggleBatchCheck: () -> Unit,
+    onCheckBookSeeders: (CatalogBook) -> Unit,
     onBookClick: (CatalogBook) -> Unit,
     onPickDatabase: () -> Unit,
     onDownloadDatabaseWithCovers: () -> Unit,
@@ -338,7 +340,9 @@ fun CatalogScreen(
                         effectiveSeeders = effective.seeders,
                         effectiveLeechers = effective.leechers,
                         isSeedersFresh = effective.isFresh,
+                        isCheckingSeeders = checkingTopicIds.contains(book.topicId),
                         homeStatus = homeTrackedMap[book.topicId]?.status,
+                        onCheckSeeders = { onCheckBookSeeders(book) },
                         onClick = { onBookClick(book) },
                     )
                 }
@@ -353,7 +357,9 @@ private fun CatalogBookCard(
     effectiveSeeders: Int,
     effectiveLeechers: Int,
     isSeedersFresh: Boolean,
+    isCheckingSeeders: Boolean,
     homeStatus: HomeBookStatus?,
+    onCheckSeeders: () -> Unit,
     onClick: () -> Unit,
 ) {
     Card(
@@ -425,6 +431,8 @@ private fun CatalogBookCard(
                         seeders = effectiveSeeders,
                         leechers = effectiveLeechers,
                         isFresh = isSeedersFresh,
+                        isChecking = isCheckingSeeders,
+                        onClick = if (book.hasMagnet) onCheckSeeders else null,
                     )
                 }
                 if (homeStatus != null) {
@@ -509,6 +517,8 @@ fun BookDetailSheet(
                         seeders = effective.seeders,
                         leechers = effective.leechers,
                         isFresh = effective.isFresh,
+                        isChecking = liveSeeders?.isChecking == true,
+                        onClick = if (book.hasMagnet) ({ onCheckSeeders(book) }) else null,
                     )
                     if (effective.timestampMs > 0L) {
                         Text(
