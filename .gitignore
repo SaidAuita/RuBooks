@@ -17,6 +17,7 @@ Thumbs.db
 *.ap_
 *.jks
 *.keystore
+keystore.properties
 releases/
 
 # Temp files & screenshots
