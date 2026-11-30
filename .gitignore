@@ -22,6 +22,7 @@ releases/
 # Temp files & screenshots
 .tmp/
 tmp/
+screenshots_4pda/
 
 # Local test databases, covers & snapshots (not for Git)
 test_data/
