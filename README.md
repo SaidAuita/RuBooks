@@ -89,3 +89,47 @@ Android-приложение для поиска, скачивания и про
 ## Лицензия
 
 Распространяется под лицензией [MIT](LICENSE).
+
+---
+
+### 🛠️ Другие проекты (My Projects)
+
+**[AI-Clipboard-Paste](https://github.com/SaidAuita/AI-Clipboard-Paste)**
+* Мгновенное копирование и вставка векторных объектов на то же место между слоями и документами в Adobe Illustrator в обход системного буфера обмена.
+
+**[CropMarksAI](https://github.com/SaidAuita/CropMarksAI)**
+* Высокоскоростной нативный C++ плагин для Adobe Illustrator для профессиональной генерации полиграфических обрезных меток реза в векторе.
+
+**[AI Dimension](https://github.com/SaidAuita/AI-Dimension)**
+* Автоматическая простановка технических размеров, зазоров и выносных линий для Adobe Illustrator.
+
+**[ID Dimension](https://github.com/SaidAuita/ID-Dimension)**
+* Инструмент простановки чертежных размеров и аннотаций для Adobe InDesign (включает панель CEP и скрипт ScriptUI).
+
+**[ComfyUI Photoshop Plugin (PH-CU-S)](https://github.com/SaidAuita/ComfyUI_PH-CU-S)**
+* Мощный плагин для Photoshop на базе ComfyUI, обеспечивающий прямую интеграцию с локальными генеративными моделями без подписок и облаков.
+
+### 💎 QR код с логотипом произвольной формы
+
+<table>
+  <tr>
+    <td align="center" width="50%">
+      <a href="https://ph-cu-s.com/ru/ai-code-pro">
+        <img src="https://raw.githubusercontent.com/SaidAuita/AI-Clipboard-Paste/main/images/ai_code_pro_ru.png" width="130" alt="AI Code PRO - QR код с логотипом произвольной формы" /><br/>
+        <b>AI Code PRO</b>
+      </a><br/>
+      <sub>Генератор векторных штрихкодов (18 стандартов) и дизайнерских QR-кодов для <b>Adobe Illustrator</b></sub><br/><br/>
+      <a href="https://ph-cu-s.com/ru/ai-code-pro"><img src="https://img.shields.io/badge/PRO-Расширение%20Illustrator-orange.svg" alt="AI Code PRO" /></a>
+    </td>
+    <td align="center" width="50%">
+      <a href="https://ph-cu-s.com/ru/id-code-pro">
+        <img src="https://raw.githubusercontent.com/SaidAuita/AI-Clipboard-Paste/main/images/id_code_pro_ru.png" width="130" alt="ID Code PRO - QR код с логотипом произвольной формы" /><br/>
+        <b>ID Code PRO</b>
+      </a><br/>
+      <sub>Генератор векторных штрихкодов (18 стандартов) и дизайнерских QR-кодов для <b>Adobe InDesign</b></sub><br/><br/>
+      <a href="https://ph-cu-s.com/ru/id-code-pro"><img src="https://img.shields.io/badge/PRO-Расширение%20InDesign-purple.svg" alt="ID Code PRO" /></a>
+    </td>
+  </tr>
+</table>
+
+* **Автор:** Said Auita ([GitHub: @SaidAuita](https://github.com/SaidAuita)) • [ph-cu-s.com/tools](https://ph-cu-s.com/tools)
