@@ -99,6 +99,8 @@ data class LiveSeedersResult(
     val source: String = "",
     val isChecking: Boolean = false,
     val error: String? = null,
+    val isPeersOnly: Boolean = false,
+    val isCappedAtAnnounceLimit: Boolean = false,
 )
 
 enum class TorrentStateLabel(val title: String) {
@@ -253,6 +255,7 @@ data class EffectiveSeederInfo(
     val isFromLiveCheck: Boolean,
     val isFresh: Boolean,
     val hasError: Boolean = false,
+    val isPeersOnly: Boolean = false,
 )
 
 data class BatchAvailabilityState(
@@ -285,13 +288,13 @@ object SeederFreshnessHelper {
 
     fun formatShortDate(timestampMs: Long): String {
         if (timestampMs <= 0L) return ""
-        val fmt = SimpleDateFormat("dd.MM.yy", Locale.getDefault())
+        val fmt = SimpleDateFormat("dd.MM.yyyy", Locale.getDefault())
         return fmt.format(Date(timestampMs))
     }
 
     fun formatDateTime(timestampMs: Long): String {
         if (timestampMs <= 0L) return ""
-        val fmt = SimpleDateFormat("dd.MM.yy HH:mm", Locale.getDefault())
+        val fmt = SimpleDateFormat("dd.MM.yyyy HH:mm", Locale.getDefault())
         return fmt.format(Date(timestampMs))
     }
 
@@ -303,12 +306,19 @@ object SeederFreshnessHelper {
         freshnessHours: Int,
         nowMs: Long = System.currentTimeMillis(),
     ): EffectiveSeederInfo {
-        val useLive = liveCheck != null && (catalogBuiltAtMs <= 0L || liveCheck.checkedAtMs >= catalogBuiltAtMs)
-        val ts = if (useLive) liveCheck!!.checkedAtMs else catalogBuiltAtMs
-        val seeders = if (useLive) liveCheck!!.seeders else bookSeeders
-        val leechers = if (useLive) liveCheck!!.leechers else bookLeechers
-        val source = if (useLive) liveCheck!!.source else "база"
-        val hasError = if (useLive) liveCheck!!.hasError else false
+        val useLive = liveCheck != null &&
+            !liveCheck.hasError &&
+            (catalogBuiltAtMs <= 0L || liveCheck.checkedAtMs >= catalogBuiltAtMs)
+        val ts = if (useLive && liveCheck != null) liveCheck.checkedAtMs else catalogBuiltAtMs
+        val seeders = if (useLive && liveCheck != null) liveCheck.seeders else bookSeeders
+        val rawLeechers = if (useLive && liveCheck != null) liveCheck.leechers else bookLeechers
+        val source = if (useLive && liveCheck != null) liveCheck.source else "база"
+        val isPeersOnly = useLive && (
+            rawLeechers < 0 ||
+                source.equals("DHT", ignoreCase = true) ||
+                (source.endsWith("t-ru.org", ignoreCase = true) && rawLeechers == 0 && seeders == 30)
+            )
+        val leechers = if (isPeersOnly) -1 else rawLeechers.coerceAtLeast(0)
         val freshnessMs = freshnessHours.coerceAtLeast(1) * 3_600_000L
         val isFresh = ts > 0L && (nowMs - ts) in 0L..freshnessMs
         return EffectiveSeederInfo(
@@ -318,7 +328,8 @@ object SeederFreshnessHelper {
             source = source,
             isFromLiveCheck = useLive,
             isFresh = isFresh,
-            hasError = hasError,
+            hasError = false,
+            isPeersOnly = isPeersOnly,
         )
     }
 }

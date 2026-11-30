@@ -1,0 +1,736 @@
+package com.rubooks.app.ui.screens.settings
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.OpenInNew
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.CreateNewFolder
+import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.FolderOpen
+import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.RestartAlt
+import androidx.compose.material.icons.rounded.Security
+import androidx.compose.material.icons.rounded.WarningAmber
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.rubooks.app.BuildConfig
+import com.rubooks.app.data.model.CatalogDownloadState
+import com.rubooks.app.data.model.CatalogStats
+import com.rubooks.app.data.model.SeederFreshnessHelper
+import com.rubooks.app.data.settings.AppSettings
+import com.rubooks.app.ui.components.formatBytes
+import java.io.File
+import java.text.NumberFormat
+import java.util.Locale
+
+@Composable
+fun LibrarySettingsSubScreen(
+    stats: CatalogStats,
+    downloadState: CatalogDownloadState,
+    onImportDatabase: () -> Unit,
+    onImportCoversDb: () -> Unit,
+    onCheckCatalogUpdate: () -> Unit,
+    onDownloadCatalogWithCovers: () -> Unit,
+    onDownloadCatalogOnly: () -> Unit,
+    onDownloadCoversOnly: () -> Unit,
+    onDeleteCoversDb: () -> Unit,
+    onReloadCatalog: () -> Unit,
+) {
+    val nf = remember { NumberFormat.getIntegerInstance(Locale("ru", "RU")) }
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        item {
+            Card(
+                shape = RoundedCornerShape(18.dp),
+                colors = CardDefaults.cardColors(
+                    containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                ),
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = "Состояние базы",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    val coversSummary = when {
+                        stats.coversDbCount > 0 -> "обложек (covers.db): ${nf.format(stats.coversDbCount)}"
+                        stats.localCoversCount > 0 -> "локальных обложек: ${nf.format(stats.localCoversCount)}"
+                        else -> "обложки не загружены"
+                    }
+                    Text(
+                        text = "Книг: ${nf.format(stats.totalBooks)}  •  с magnet: ${nf.format(stats.withMagnet)}  •  $coversSummary",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    Text(
+                        text = "Файл БД: ${stats.dbPath ?: "не подключён"}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    if (stats.builtAt.isNotBlank()) {
+                        val builtTs = remember(stats.builtAt) {
+                            SeederFreshnessHelper.parseIsoTimestampMs(stats.builtAt)
+                        }
+                        val formattedBuiltAt = if (builtTs > 0L) {
+                            SeederFreshnessHelper.formatDateTime(builtTs)
+                        } else {
+                            stats.builtAt.replace('T', ' ').removeSuffix("Z").trim()
+                        }
+                        Text(
+                            text = "Дата сборки: $formattedBuiltAt",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
+        }
+
+        item {
+            Card(
+                shape = RoundedCornerShape(18.dp),
+                colors = CardDefaults.cardColors(
+                    containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                ),
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Text(
+                        text = "Обновление с GitHub",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    if (downloadState.isDownloading) {
+                        Text(downloadState.stageLabel, style = MaterialTheme.typography.labelMedium)
+                        LinearProgressIndicator(
+                            progress = { downloadState.progress },
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        Text(
+                            text = "${(downloadState.progress * 100).toInt()}% • ${formatBytes(downloadState.downloadedBytes)} / ${formatBytes(downloadState.totalBytes)} • ${formatBytes(downloadState.speedBytesPerSec)}/с",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    } else {
+                        val hasUpdate = downloadState.hasCatalogUpdate || downloadState.hasCoversUpdate
+                        val updateGreenBg = Color(0xFF1B5E20).copy(alpha = 0.22f)
+                        val updateGreenBorder = Color(0xFF4CAF50)
+                        val updateGreenText = Color(0xFF66BB6A)
+                        val updateBtnColor = Color(0xFF2E7D32)
+
+                        if (hasUpdate && !downloadState.statusMessage.isNullOrBlank()) {
+                            Surface(
+                                color = updateGreenBg,
+                                shape = RoundedCornerShape(12.dp),
+                                border = BorderStroke(1.dp, updateGreenBorder),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text(
+                                    text = downloadState.statusMessage,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = updateGreenText,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                )
+                            }
+                        } else {
+                            downloadState.statusMessage?.let { msg ->
+                                Text(msg, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                            }
+                        }
+                        downloadState.errorMessage?.let { err ->
+                            Text(err, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)
+                        }
+                        downloadState.availableRelease?.let { rel ->
+                            val catSz = if (rel.catalogSizeBytes > 0) formatBytes(rel.catalogSizeBytes) else "?"
+                            val covSz = if (rel.coversSizeBytes > 0) formatBytes(rel.coversSizeBytes) else "—"
+                            Text(
+                                text = "Релиз ${rel.tagName}: база $catSz • обложки $covSz",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = if (hasUpdate) FontWeight.SemiBold else FontWeight.Normal,
+                                color = if (hasUpdate) updateGreenText else MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+
+                        Button(
+                            onClick = onCheckCatalogUpdate,
+                            enabled = !downloadState.isCheckingUpdate,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(if (downloadState.isCheckingUpdate) "Проверка..." else "Проверить обновление")
+                        }
+
+                        if (downloadState.hasCatalogUpdate) {
+                            Button(
+                                onClick = onDownloadCatalogWithCovers,
+                                colors = ButtonDefaults.buttonColors(containerColor = updateBtnColor, contentColor = Color.White),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text("Скачать базу + обложки (${downloadState.availableRelease?.tagName ?: "обновление"})")
+                            }
+                            OutlinedButton(
+                                onClick = onDownloadCatalogOnly,
+                                border = BorderStroke(1.5.dp, updateGreenBorder),
+                                colors = ButtonDefaults.outlinedButtonColors(contentColor = updateGreenText),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text("Скачать только базу (без обложек)")
+                            }
+                        } else {
+                            OutlinedButton(onClick = onDownloadCatalogWithCovers, modifier = Modifier.fillMaxWidth()) {
+                                Text("Скачать базу + обложки")
+                            }
+                            OutlinedButton(onClick = onDownloadCatalogOnly, modifier = Modifier.fillMaxWidth()) {
+                                Text("Скачать только базу (без обложек)")
+                            }
+                        }
+
+                        if (downloadState.hasCoversUpdate && downloadState.availableRelease?.coversUrl != null) {
+                            Button(
+                                onClick = onDownloadCoversOnly,
+                                colors = ButtonDefaults.buttonColors(containerColor = updateBtnColor, contentColor = Color.White),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text("Обновить / докачать обложки (covers.db)")
+                            }
+                        } else if (stats.coversDbCount == 0 && downloadState.availableRelease?.coversUrl != null) {
+                            OutlinedButton(onClick = onDownloadCoversOnly, modifier = Modifier.fillMaxWidth()) {
+                                Text("Докачать только обложки (covers.db)")
+                            }
+                        } else if (stats.coversDbCount > 0) {
+                            OutlinedButton(onClick = onDeleteCoversDb, modifier = Modifier.fillMaxWidth()) {
+                                Text("Удалить covers.db (освободить место)")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        item {
+            Card(
+                shape = RoundedCornerShape(18.dp),
+                colors = CardDefaults.cardColors(
+                    containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                ),
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = "Локальные файлы базы",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    OutlinedButton(onClick = onImportDatabase, modifier = Modifier.fillMaxWidth()) {
+                        Icon(Icons.Rounded.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("Импорт .db с устройства")
+                    }
+                    OutlinedButton(onClick = onImportCoversDb, modifier = Modifier.fillMaxWidth()) {
+                        Icon(Icons.Rounded.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("Импорт covers.db с устройства")
+                    }
+                    OutlinedButton(onClick = onReloadCatalog, modifier = Modifier.fillMaxWidth()) {
+                        Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("Перечитать локальную базу")
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun FoldersSettingsSubScreen(
+    settings: AppSettings,
+    hasAllFilesAccess: Boolean,
+    onPickDownloadFolder: () -> Unit,
+    onResetDownloadFolderDefault: () -> Unit,
+    onAddLibraryFolder: () -> Unit,
+    onRemoveLibraryFolder: (String) -> Unit,
+    onRequestAllFilesAccess: () -> Unit,
+) {
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        item {
+            FoldersConfigurationContent(
+                downloadFolderPath = settings.downloadFolderPath,
+                extraLibraryFolders = settings.extraLibraryFolders,
+                hasAllFilesAccess = hasAllFilesAccess,
+                onPickDownloadFolder = onPickDownloadFolder,
+                onResetDownloadFolderDefault = onResetDownloadFolderDefault,
+                onAddLibraryFolder = onAddLibraryFolder,
+                onRemoveLibraryFolder = onRemoveLibraryFolder,
+                onRequestAllFilesAccess = onRequestAllFilesAccess,
+            )
+        }
+    }
+}
+
+/**
+ * Общий блок выбора папки загрузок, проверки доступа и доп. папок библиотеки.
+ * Переиспользуется в Настройках и в Мастере первоначальной настройки.
+ */
+@Composable
+fun FoldersConfigurationContent(
+    downloadFolderPath: String,
+    extraLibraryFolders: Set<String>,
+    hasAllFilesAccess: Boolean,
+    onPickDownloadFolder: () -> Unit,
+    onResetDownloadFolderDefault: () -> Unit,
+    onAddLibraryFolder: () -> Unit,
+    onRemoveLibraryFolder: (String) -> Unit,
+    onRequestAllFilesAccess: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val isWritable = remember(downloadFolderPath, hasAllFilesAccess) {
+        downloadFolderPath.isNotBlank() && runCatching {
+            val dir = File(downloadFolderPath)
+            dir.mkdirs()
+            dir.exists() && dir.isDirectory && dir.canWrite()
+        }.getOrDefault(false)
+    }
+
+    Column(
+        modifier = modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Card(
+            shape = RoundedCornerShape(18.dp),
+            colors = CardDefaults.cardColors(
+                containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+            ),
+        ) {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Text(
+                    text = "Папка для скачивания книг",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Text(
+                    text = downloadFolderPath.ifBlank { "Не выбрана" },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = if (isWritable) {
+                        Color(0xFF143120)
+                    } else {
+                        MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.65f)
+                    },
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Icon(
+                            imageVector = if (isWritable) Icons.Rounded.CheckCircle else Icons.Rounded.WarningAmber,
+                            contentDescription = null,
+                            tint = if (isWritable) Color(0xFF66BB6A) else MaterialTheme.colorScheme.error,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Text(
+                            text = if (isWritable) {
+                                "Доступ на запись есть"
+                            } else {
+                                "Нет прав записи в выбранную папку — предоставьте доступ или выберите стандартную папку"
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (isWritable) Color(0xFFA5D6A7) else MaterialTheme.colorScheme.onErrorContainer,
+                        )
+                    }
+                }
+
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(
+                        onClick = onPickDownloadFolder,
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(12.dp),
+                    ) {
+                        Icon(Icons.Rounded.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Выбрать папку")
+                    }
+                    OutlinedButton(
+                        onClick = onResetDownloadFolderDefault,
+                        shape = RoundedCornerShape(12.dp),
+                    ) {
+                        Icon(Icons.Rounded.RestartAlt, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Стандарт")
+                    }
+                }
+            }
+        }
+
+        if (!hasAllFilesAccess) {
+            Card(
+                shape = RoundedCornerShape(18.dp),
+                colors = CardDefaults.cardColors(
+                    containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f),
+                ),
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = "Доступ ко всем файлам (Android 11+)",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Text(
+                        text = "Нужен только если вы храните или скачиваете книги в произвольные папки (например /Audiobooks или корень памяти).",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Button(onClick = onRequestAllFilesAccess, shape = RoundedCornerShape(12.dp)) {
+                        Icon(Icons.Rounded.Security, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Разрешить доступ к файлам")
+                    }
+                }
+            }
+        }
+
+        Card(
+            shape = RoundedCornerShape(18.dp),
+            colors = CardDefaults.cardColors(
+                containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+            ),
+        ) {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    text = "Дополнительные папки аудиокниг",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Text(
+                    text = "Книги из этих папок также появятся в разделе «Книги» (необязательно).",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                if (extraLibraryFolders.isEmpty()) {
+                    Text(
+                        text = "Дополнительные папки не добавлены",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                } else {
+                    extraLibraryFolders.forEach { folder ->
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.7f),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 10.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = folder,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                IconButton(onClick = { onRemoveLibraryFolder(folder) }) {
+                                    Icon(Icons.Rounded.Delete, contentDescription = "Убрать")
+                                }
+                            }
+                        }
+                    }
+                }
+                OutlinedButton(
+                    onClick = onAddLibraryFolder,
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(12.dp),
+                ) {
+                    Icon(Icons.Rounded.CreateNewFolder, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Добавить папку")
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun GeneralSettingsSubScreen(
+    settings: AppSettings,
+    onToggleShowCovers: (Boolean) -> Unit,
+    onToggleWifiOnly: (Boolean) -> Unit,
+    onSeederFreshnessChange: (Int) -> Unit,
+    onReopenOnboarding: () -> Unit,
+) {
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        item {
+            Card(
+                shape = RoundedCornerShape(18.dp),
+                colors = CardDefaults.cardColors(
+                    containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                ),
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Показывать обложки", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                            Text(
+                                "Если отключено, вместо обложек отображается заглушка без трафика",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Switch(checked = settings.showCovers, onCheckedChange = onToggleShowCovers)
+                    }
+
+                    HorizontalDivider()
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Торренты только по Wi-Fi", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                            Text(
+                                "Не тратить мобильный трафик при загрузке на телефон",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Switch(checked = settings.wifiOnly, onCheckedChange = onToggleWifiOnly)
+                    }
+
+                    HorizontalDivider()
+
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            text = "Актуальность сидов",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.Medium,
+                        )
+                        Text(
+                            text = "Через сколько часов бейдж сидов становится серым (устаревшим) до новой проверки",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            listOf(
+                                12 to "12 ч",
+                                24 to "1 день",
+                                72 to "3 дня",
+                                168 to "7 дней",
+                            ).forEach { (hours, title) ->
+                                FilterChip(
+                                    selected = settings.seederFreshnessHours == hours,
+                                    onClick = { onSeederFreshnessChange(hours) },
+                                    label = { Text(title) },
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        item {
+            Card(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(onClick = onReopenOnboarding),
+                shape = RoundedCornerShape(18.dp),
+                colors = CardDefaults.cardColors(
+                    containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                ),
+            ) {
+                Row(
+                    modifier = Modifier.padding(16.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.AutoAwesome,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Мастер первоначальной настройки",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Text(
+                            text = "Открыть пошаговую настройку папок и сервера заново",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun AboutSettingsSubScreen(stats: CatalogStats) {
+    val nf = remember { NumberFormat.getIntegerInstance(Locale("ru", "RU")) }
+    val uriHandler = LocalUriHandler.current
+    val githubUrl = "https://github.com/SaidAuita/RuBooks"
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        item {
+            Card(
+                shape = RoundedCornerShape(18.dp),
+                colors = CardDefaults.cardColors(
+                    containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                ),
+            ) {
+                Column(
+                    modifier = Modifier.padding(18.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Icon(Icons.Rounded.Info, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                        Text(
+                            text = "RuBooks",
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.Bold,
+                        )
+                    }
+                    Text(
+                        text = "Версия: ${BuildConfig.VERSION_NAME} (сборка ${BuildConfig.VERSION_CODE})",
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                    Text(
+                        text = "Автономный каталог аудиокниг, встроенный торрент-клиент, аудиоплеер и синхронизация с несколькими домашними или рабочими SMB-серверами.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier
+                            .clickable {
+                                runCatching { uriHandler.openUri(githubUrl) }
+                            }
+                            .padding(vertical = 4.dp),
+                    ) {
+                        Text(
+                            text = "Автор: GitHub (SaidAuita/RuBooks)",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.Medium,
+                            color = MaterialTheme.colorScheme.primary,
+                            textDecoration = TextDecoration.Underline,
+                        )
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
+                            contentDescription = "Открыть GitHub",
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    }
+                    HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+                    Text(
+                        text = "Книг в локальной базе: ${nf.format(stats.totalBooks)}",
+                        style = MaterialTheme.typography.labelMedium,
+                    )
+                    Text(
+                        text = "Обложек в covers.db: ${nf.format(stats.coversDbCount)}",
+                        style = MaterialTheme.typography.labelMedium,
+                    )
+                }
+            }
+        }
+    }
+}

@@ -43,6 +43,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -55,6 +56,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.rubooks.app.data.model.SeederFreshnessHelper
 import com.rubooks.app.data.model.TorrentStateLabel
@@ -66,7 +70,8 @@ import com.rubooks.app.ui.screens.DownloadsScreen
 import com.rubooks.app.ui.screens.FullPlayerSheet
 import com.rubooks.app.ui.screens.LibraryScreen
 import com.rubooks.app.ui.screens.MiniPlayerBar
-import com.rubooks.app.ui.screens.SettingsScreen
+import com.rubooks.app.ui.screens.onboarding.OnboardingFlowScreen
+import com.rubooks.app.ui.screens.settings.SettingsNavRoot
 import com.rubooks.app.ui.theme.RuBooksTheme
 
 class MainActivity : ComponentActivity() {
@@ -108,8 +113,9 @@ private fun RuBooksRoot(viewModel: MainViewModel) {
     val localBooks by viewModel.localBooks.collectAsStateWithLifecycle()
     val playerState by viewModel.playerState.collectAsStateWithLifecycle()
     val settings by viewModel.settings.collectAsStateWithLifecycle()
-    val smbTestStatus by viewModel.smbTestStatus.collectAsStateWithLifecycle()
-    val completedSmbTestStatus by viewModel.completedSmbTestStatus.collectAsStateWithLifecycle()
+    val serverVerification by viewModel.serverVerificationState.collectAsStateWithLifecycle()
+    val verifyingServerId by viewModel.verifyingServerId.collectAsStateWithLifecycle()
+    val onboardingReopened by viewModel.onboardingReopened.collectAsStateWithLifecycle()
     val homeTrackedBooks by viewModel.homeTrackedBooks.collectAsStateWithLifecycle()
     val remoteServerBooks by viewModel.remoteServerBooks.collectAsStateWithLifecycle()
     val smbCopyJobs by viewModel.smbCopyJobs.collectAsStateWithLifecycle()
@@ -131,11 +137,34 @@ private fun RuBooksRoot(viewModel: MainViewModel) {
     var selectedTab by rememberSaveable { mutableIntStateOf(0) }
     var showFullPlayer by remember { mutableStateOf(false) }
 
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var hasAllFilesAccess by remember { mutableStateOf(Environment.isExternalStorageManager()) }
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                hasAllFilesAccess = Environment.isExternalStorageManager()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    val openAllFilesPermission: () -> Unit = {
+        val intent = Intent(
+            Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+            Uri.parse("package:${context.packageName}"),
+        )
+        context.startActivity(intent)
+    }
+
     val permissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions(),
     ) { }
 
-    LaunchedEffect(Unit) {
+    LaunchedEffect(settings.isLoaded, settings.onboardingCompleted, onboardingReopened) {
+        if (!settings.isLoaded || !settings.onboardingCompleted || onboardingReopened) {
+            return@LaunchedEffect
+        }
         val needed = buildList {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 if (ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
@@ -202,9 +231,42 @@ private fun RuBooksRoot(viewModel: MainViewModel) {
     val tabTitles = listOf("Каталог", "Загрузки", "Мои книги", "Настройки")
 
     CompositionLocalProvider(LocalShowCovers provides settings.showCovers) {
+        if (!settings.isLoaded) {
+            Box(modifier = Modifier.fillMaxSize())
+            return@CompositionLocalProvider
+        }
+
+        if (!settings.onboardingCompleted || onboardingReopened) {
+            OnboardingFlowScreen(
+                settings = settings,
+                canDismissReopened = onboardingReopened && settings.onboardingCompleted,
+                hasAllFilesAccess = hasAllFilesAccess,
+                serverVerification = serverVerification,
+                initialServerDraft = remember(settings.activeServerId, onboardingReopened) {
+                    viewModel.getServerDraft(settings.activeServerId)
+                },
+                isDownloadFolderWritable = viewModel::isDownloadFolderWritable,
+                onStepChange = viewModel::setOnboardingStep,
+                onDismissReopened = viewModel::cancelReopenedOnboarding,
+                onPickDownloadFolder = { downloadFolderPicker.launch(null) },
+                onResetDownloadFolderDefault = viewModel::resetDownloadFolderToDefault,
+                onAddLibraryFolder = { libraryFolderPicker.launch(null) },
+                onRemoveLibraryFolder = viewModel::removeExtraLibraryFolder,
+                onRequestAllFilesAccess = openAllFilesPermission,
+                onChooseNoServer = viewModel::selectOnboardingNoServer,
+                onChooseConfigureServer = viewModel::selectOnboardingConfigureServer,
+                onTestServerDraft = viewModel::testServerDraft,
+                onClearServerVerification = viewModel::clearServerVerificationStatus,
+                onSaveServerAndContinue = viewModel::saveOnboardingServerAndContinue,
+                onCompleteOnboarding = viewModel::completeOnboarding,
+            )
+            return@CompositionLocalProvider
+        }
+
         Scaffold(
             topBar = {
-                TopAppBar(
+                if (selectedTab != 3) {
+                    TopAppBar(
                     title = { Text(tabTitles[selectedTab]) },
                     actions = {
                         if (selectedTab == 0 && stats.dbPath != null) {
@@ -254,6 +316,7 @@ private fun RuBooksRoot(viewModel: MainViewModel) {
                         }
                     },
                 )
+                }
             },
         snackbarHost = { SnackbarHost(snackbarHostState) },
         bottomBar = {
@@ -392,13 +455,23 @@ private fun RuBooksRoot(viewModel: MainViewModel) {
                     onCopyRemoteBook = viewModel::copyRemoteBookToPhone,
                     onRemoveHomeTracked = viewModel::removeTrackedHomeBook,
                 )
-                3 -> SettingsScreen(
+                3 -> SettingsNavRoot(
                     stats = stats,
                     settings = settings,
                     downloadState = catalogDownloadState,
-                    smbTestStatus = smbTestStatus,
-                    completedSmbTestStatus = completedSmbTestStatus,
-                    hasAllFilesAccess = Environment.isExternalStorageManager(),
+                    serverVerification = serverVerification,
+                    verifyingServerId = verifyingServerId,
+                    hasAllFilesAccess = hasAllFilesAccess,
+                    getServerDraft = viewModel::getServerDraft,
+                    onClearServerVerification = viewModel::clearServerVerificationStatus,
+                    onTestServerDraft = viewModel::testServerDraft,
+                    onSaveServerDraft = viewModel::saveServerDraft,
+                    onVerifyServerProfile = viewModel::verifyServerProfile,
+                    onSelectActiveServer = viewModel::setActiveServer,
+                    onDuplicateServer = viewModel::duplicateServerProfile,
+                    onDeleteServer = viewModel::deleteServerProfile,
+                    onPickWatchFolder = { watchFolderPicker.launch(null) },
+                    onClearWatchFolder = viewModel::clearLocalWatchFolder,
                     onImportDatabase = { dbPicker.launch(arrayOf("*/*")) },
                     onImportCoversDb = { coversDbPicker.launch(arrayOf("*/*")) },
                     onCheckCatalogUpdate = viewModel::checkCatalogReleaseUpdate,
@@ -409,27 +482,13 @@ private fun RuBooksRoot(viewModel: MainViewModel) {
                     onToggleShowCovers = viewModel::setShowCovers,
                     onReloadCatalog = viewModel::refreshAll,
                     onPickDownloadFolder = { downloadFolderPicker.launch(null) },
+                    onResetDownloadFolderDefault = viewModel::resetDownloadFolderToDefault,
                     onAddLibraryFolder = { libraryFolderPicker.launch(null) },
                     onRemoveLibraryFolder = viewModel::removeExtraLibraryFolder,
-                    onPickWatchFolder = { watchFolderPicker.launch(null) },
-                    onWatchModeChange = viewModel::setWatchTargetMode,
-                    onWatchFormatChange = viewModel::setWatchExportFormat,
-                    onSaveSmbConfig = viewModel::saveSmbConfig,
-                    onTestSmbConnection = viewModel::testSmbConnection,
-                    onClearSmbTestStatus = viewModel::clearSmbTestStatus,
-                    onSaveCompletedSmbPath = viewModel::saveCompletedSmbPath,
-                    onTestCompletedSmbPath = viewModel::testCompletedSmbPath,
-                    onClearCompletedSmbTestStatus = viewModel::clearCompletedSmbTestStatus,
-                    onToggleHomeAutoCheck = viewModel::setHomeSyncAutoCheck,
+                    onRequestAllFilesAccess = openAllFilesPermission,
                     onSeederFreshnessChange = viewModel::setSeederFreshnessHours,
-                    onRequestAllFilesAccess = {
-                        val intent = Intent(
-                            Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
-                            Uri.parse("package:${context.packageName}"),
-                        )
-                        context.startActivity(intent)
-                    },
                     onToggleWifiOnly = viewModel::setWifiOnly,
+                    onReopenOnboarding = viewModel::reopenOnboarding,
                 )
             }
         }
@@ -443,6 +502,7 @@ private fun RuBooksRoot(viewModel: MainViewModel) {
             catalogBuiltAtMs = catalogBuiltAtMs,
             seederFreshnessHours = settings.seederFreshnessHours,
             homeTracked = homeTrackedMap[book.topicId],
+            hasWatchTarget = settings.hasActiveWatchTarget,
             watchHostLabel = watchHostLabel,
             isSendingToHome = sendingToHomeTopicIds.contains(book.topicId),
             sendingError = sendingErrorsByTopic[book.topicId],

@@ -1,5 +1,10 @@
 package com.rubooks.app
 
+import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.emptyPreferences
+import androidx.datastore.preferences.core.stringPreferencesKey
 import com.rubooks.app.data.catalog.CatalogRepository
 import com.rubooks.app.data.catalog.DescriptionSpanStyle
 import com.rubooks.app.data.catalog.RichDescriptionParser
@@ -12,14 +17,27 @@ import com.rubooks.app.data.model.RemoteServerBook
 import com.rubooks.app.data.model.SeederFreshnessHelper
 import com.rubooks.app.data.model.SortOrder
 import com.rubooks.app.data.settings.AppSettings
+import com.rubooks.app.data.settings.InMemoryServerSecretStore
+import com.rubooks.app.data.settings.OnboardingStep
+import com.rubooks.app.data.settings.ServerConnectionStatus
+import com.rubooks.app.data.settings.ServerDraft
+import com.rubooks.app.data.settings.SettingsRepository
 import com.rubooks.app.data.settings.SmbWatchConfig
+import com.rubooks.app.data.settings.WatchExportFormat
 import com.rubooks.app.data.settings.WatchTargetMode
 import com.rubooks.app.data.torrent.BookFolderMatcher
 import com.rubooks.app.data.torrent.SmbStreamUri
 import com.rubooks.app.data.torrent.SmbWatchClient
 import com.rubooks.app.player.BookProgressHelper
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -187,6 +205,8 @@ class RuBooksUnitTest {
     fun `seederFreshnessHelper picks latest between DB and user check and respects ttl`() {
         val dbTs = SeederFreshnessHelper.parseIsoTimestampMs("2026-11-29T12:00:00Z")
         assertTrue(dbTs > 0L)
+        assertTrue(SeederFreshnessHelper.formatShortDate(dbTs).endsWith("2026"))
+        assertTrue(SeederFreshnessHelper.formatDateTime(dbTs).contains(".2026 "))
 
         // Within 24h from DB build -> fresh DB values
         val dbFresh = SeederFreshnessHelper.resolve(
@@ -238,5 +258,187 @@ class RuBooksUnitTest {
         )
         assertFalse(withMonthlyUpdate.isFromLiveCheck)
         assertEquals(55, withMonthlyUpdate.seeders)
+
+        // Failed check (hasError=true) must NOT overwrite valid catalog seeders with 0/0
+        val failedCheck = SavedSeederCheck("123", seeders = 0, leechers = 0, source = "", checkedAtMs = newerMonthlyDbTs + 2_000_000L, hasError = true)
+        val afterError = SeederFreshnessHelper.resolve(
+            bookSeeders = 105,
+            bookLeechers = 6,
+            catalogBuiltAtMs = newerMonthlyDbTs,
+            liveCheck = failedCheck,
+            freshnessHours = 24,
+            nowMs = newerMonthlyDbTs + 3_000_000L,
+        )
+        assertFalse(afterError.isFromLiveCheck)
+        assertEquals(105, afterError.seeders)
+        assertEquals(6, afterError.leechers)
+
+        // Peers-only t-ru.org announce check preserves leechers=-1 -> isPeersOnly
+        val peersOnlyCheck = SavedSeederCheck("123", seeders = 30, leechers = -1, source = "bt4.t-ru.org", checkedAtMs = newerMonthlyDbTs + 4_000_000L, hasError = false)
+        val resolvedPeersOnly = SeederFreshnessHelper.resolve(
+            bookSeeders = 105,
+            bookLeechers = 6,
+            catalogBuiltAtMs = newerMonthlyDbTs,
+            liveCheck = peersOnlyCheck,
+            freshnessHours = 24,
+            nowMs = newerMonthlyDbTs + 4_100_000L,
+        )
+        assertTrue(resolvedPeersOnly.isFromLiveCheck)
+        assertTrue(resolvedPeersOnly.isPeersOnly)
+        assertEquals(30, resolvedPeersOnly.seeders)
+        assertEquals(-1, resolvedPeersOnly.leechers)
+    }
+
+    private class InMemoryPreferencesDataStore(
+        initial: Preferences = emptyPreferences(),
+    ) : DataStore<Preferences> {
+        private val mutex = Mutex()
+        private val state = MutableStateFlow(initial)
+        override val data: Flow<Preferences> = state
+
+        override suspend fun updateData(transform: suspend (t: Preferences) -> Preferences): Preferences =
+            mutex.withLock {
+                val updated = transform(state.value)
+                state.value = updated
+                updated
+            }
+    }
+
+    @Test
+    fun `legacy SMB settings migrate to Dom profile and skip onboarding`() = runTest {
+        val store = InMemoryPreferencesDataStore()
+        store.edit { prefs ->
+            prefs[stringPreferencesKey("smb_host")] = "192.168.1.30"
+            prefs[stringPreferencesKey("smb_share")] = "torrent"
+            prefs[stringPreferencesKey("smb_sub_path")] = ".torrent_inbox"
+            prefs[stringPreferencesKey("smb_username")] = "said"
+            prefs[stringPreferencesKey("smb_password")] = "secret123"
+            prefs[stringPreferencesKey("smb_completed_path")] = "torrent_done/books"
+            prefs[stringPreferencesKey("watch_target_mode")] = WatchTargetMode.SMB.name
+            prefs[stringPreferencesKey("watch_export_format")] = WatchExportFormat.TORRENT.name
+        }
+
+        val secretStore = InMemoryServerSecretStore()
+        val repo = SettingsRepository(
+            store = store,
+            secretStore = secretStore,
+            defaultDownloadPathProvider = { "/storage/emulated/0/Download/RuBooks/Books" },
+            defaultWatchPathProvider = { "/storage/emulated/0/Download/RuBooks/WatchFolder" },
+            existingLocalDataChecker = { false },
+        )
+
+        val snap = repo.getSnapshot()
+        assertTrue(snap.isLoaded)
+        assertTrue(snap.onboardingCompleted)
+        assertEquals(1, snap.servers.size)
+        val dom = snap.servers.first()
+        assertEquals("Дом", dom.name)
+        assertEquals("192.168.1.30", dom.host)
+        assertEquals("torrent", dom.share)
+        assertEquals(".torrent_inbox", dom.inboxSubPath)
+        assertEquals("torrent_done/books", dom.completedPath)
+        assertEquals(WatchExportFormat.TORRENT, dom.exportFormat)
+        assertEquals(dom.id, snap.activeServerId)
+        assertEquals("secret123", snap.smbPassword)
+        assertEquals("secret123", secretStore.getPassword(dom.id))
+
+        val rawPrefs = store.data.first()
+        assertNull(rawPrefs[stringPreferencesKey("smb_password")])
+    }
+
+    @Test
+    fun `fresh install starts wizard, persists step across restart and manages multiple servers`() = runTest {
+        val store = InMemoryPreferencesDataStore()
+        val secretStore = InMemoryServerSecretStore()
+
+        val repo1 = SettingsRepository(
+            store = store,
+            secretStore = secretStore,
+            defaultDownloadPathProvider = { "/storage/emulated/0/Download/RuBooks/Books" },
+            defaultWatchPathProvider = { "/storage/emulated/0/Download/RuBooks/WatchFolder" },
+            existingLocalDataChecker = { false },
+        )
+
+        val initial = repo1.getSnapshot()
+        assertFalse(initial.onboardingCompleted)
+        assertEquals(OnboardingStep.WELCOME, initial.onboardingStep)
+        assertNull(initial.activeServerId)
+        assertFalse(initial.hasActiveWatchTarget)
+
+        repo1.setDownloadFolder("/storage/emulated/0/CustomAudio")
+        repo1.setOnboardingUseServer(true)
+        repo1.setOnboardingStep(OnboardingStep.SERVER_SETUP)
+
+        // Simulate app restart with a brand-new SettingsRepository reading the same persisted store
+        val repo2 = SettingsRepository(
+            store = store,
+            secretStore = secretStore,
+            defaultDownloadPathProvider = { "/storage/emulated/0/Download/RuBooks/Books" },
+            defaultWatchPathProvider = { "/storage/emulated/0/Download/RuBooks/WatchFolder" },
+            existingLocalDataChecker = { false },
+        )
+        val resumed = repo2.getSnapshot()
+        assertFalse(resumed.onboardingCompleted)
+        assertEquals(OnboardingStep.SERVER_SETUP, resumed.onboardingStep)
+        assertEquals("/storage/emulated/0/CustomAudio", resumed.downloadFolderPath)
+
+        val dom = repo2.saveServerProfile(
+            ServerDraft(
+                name = "Дом",
+                host = "192.168.1.30",
+                share = "torrent",
+                inboxSubPath = ".torrent_inbox",
+                username = "said",
+                password = "dom_password",
+                completedPath = "books",
+                exportFormat = WatchExportFormat.TORRENT,
+                setAsActive = true,
+            ),
+        )
+        repo2.updateServerStatus(dom.id, ServerConnectionStatus.CONNECTED, "OK")
+        repo2.completeOnboarding()
+
+        val work = repo2.saveServerProfile(
+            ServerDraft(
+                name = "Работа",
+                host = "192.168.10.50",
+                share = "work_torrent",
+                username = "user",
+                password = "work_password",
+                completedPath = "done",
+                exportFormat = WatchExportFormat.MAGNET,
+                setAsActive = false,
+            ),
+        )
+
+        var afterSave = repo2.getSnapshot()
+        assertTrue(afterSave.onboardingCompleted)
+        assertEquals(2, afterSave.servers.size)
+        assertEquals(dom.id, afterSave.activeServerId)
+        assertEquals("dom_password", afterSave.smbPassword)
+
+        // Switch to Work server
+        repo2.setActiveServer(work.id)
+        afterSave = repo2.getSnapshot()
+        assertEquals(work.id, afterSave.activeServerId)
+        assertEquals("192.168.10.50", afterSave.smbHost)
+        assertEquals("work_password", afterSave.smbPassword)
+
+        // Switch to Phone-only mode ("Без сервера")
+        repo2.setActiveServer(null)
+        afterSave = repo2.getSnapshot()
+        assertNull(afterSave.activeServerId)
+        assertFalse(afterSave.hasActiveWatchTarget)
+        assertEquals("", afterSave.smbHost)
+
+        // Duplicate and delete
+        val copy = repo2.duplicateServerProfile(dom.id)
+        assertNotNull(copy)
+        assertEquals("Дом (копия)", copy?.name)
+        assertEquals("dom_password", secretStore.getPassword(copy!!.id))
+
+        repo2.deleteServerProfile(work.id)
+        assertEquals("", secretStore.getPassword(work.id))
+        assertEquals(2, repo2.getSnapshot().servers.size)
     }
 }

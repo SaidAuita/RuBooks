@@ -19,26 +19,40 @@ import java.util.concurrent.TimeUnit
 import kotlin.random.Random
 
 /**
- * Checks live availability via parallel HTTP scrape/announce, public UDP trackers (BEP-15),
- * and libtorrent DHT peer lookup (`dhtGetPeers`) when trackers are blocked or scrape is disabled.
+ * Checks live availability cleanly:
+ * - For `*.t-ru.org` HTTP trackers: skips `/scrape` (blocked with 403/WAF) and queries the primary
+ *   `/ann` mirror first with fallback on network failure, avoiding parallel multi-mirror bursts.
+ * - For standard HTTP/UDP trackers: uses BEP-15 / HTTP scrape when available.
+ * - Falls back to libtorrent DHT peer lookup only when trackers return 0 or do not answer.
  */
 class SeederChecker(
     private val dhtPeerLookup: suspend (hashHex: String) -> Int = { 0 },
 ) {
     private val httpClient = OkHttpClient.Builder()
-        .connectTimeout(4, TimeUnit.SECONDS)
-        .readTimeout(4, TimeUnit.SECONDS)
+        .connectTimeout(5, TimeUnit.SECONDS)
+        .readTimeout(6, TimeUnit.SECONDS)
         .build()
 
-    private val defaultTrackers = listOf(
-        "http://bt.t-ru.org/ann",
-        "http://bt2.t-ru.org/ann",
-        "http://bt3.t-ru.org/ann",
-        "http://bt4.t-ru.org/ann",
+    private val defaultTruMirrors = listOf(
+        "http://bt4.t-ru.org/ann?magnet",
+        "http://bt.t-ru.org/ann?magnet",
+        "http://bt2.t-ru.org/ann?magnet",
+        "http://bt3.t-ru.org/ann?magnet",
+    )
+
+    private val publicUdpTrackers = listOf(
         "udp://tracker.opentrackr.org:1337/announce",
         "udp://open.stealth.si:80/announce",
         "udp://tracker.torrent.eu.org:451/announce",
         "udp://exodus.desync.com:6969/announce",
+    )
+
+    private data class TrackerProbe(
+        val host: String,
+        val seeders: Int,
+        val leechers: Int,
+        val completed: Int = 0,
+        val isPeersOnly: Boolean = false,
     )
 
     suspend fun checkMagnetSeeders(magnetUri: String): LiveSeedersResult = withContext(Dispatchers.IO) {
@@ -46,52 +60,97 @@ class SeederChecker(
             ?: return@withContext LiveSeedersResult(0, 0, error = "Не найден info_hash в magnet-ссылке")
 
         val hashBytes = hexToBytes(hashHex)
-        val trackers = (extractTrackers(magnetUri) + defaultTrackers).distinct()
+        val magnetTrackers = extractTrackers(magnetUri)
 
+        // Partition trackers so we never spam all 4 t-ru.org mirrors + /scrape in parallel.
+        val magnetTruTrackers = magnetTrackers.filter { isTruTracker(it) }
+        val truQueue = (magnetTruTrackers + defaultTruMirrors)
+            .distinctBy { normalizeTrackerKey(it) }
+            .take(3)
+
+        val nonTruHttp = magnetTrackers.filter {
+            !isTruTracker(it) && (it.startsWith("http://", true) || it.startsWith("https://", true))
+        }
+        val udpTrackers = (magnetTrackers.filter { it.startsWith("udp://", true) } + publicUdpTrackers)
+            .distinct()
+
+        // 1. Try non-t-ru HTTP trackers (if magnet carries any) + primary t-ru announce sequentially by mirror.
+        var bestTru: TrackerProbe? = null
+        for (tr in truQueue) {
+            val probe = announceHttpTracker(tr, hashBytes)
+            if (probe != null) {
+                bestTru = probe
+                break
+            }
+        }
+
+        // Fast path: t-ru tracker responded cleanly with active peers -> no need to stall 4s on UDP/DHT.
+        if (bestTru != null && (bestTru.seeders > 0 || bestTru.leechers > 0)) {
+            return@withContext LiveSeedersResult(
+                seeders = bestTru.seeders,
+                leechers = bestTru.leechers,
+                completed = bestTru.completed,
+                source = bestTru.host,
+                isPeersOnly = bestTru.isPeersOnly,
+                isCappedAtAnnounceLimit = bestTru.isPeersOnly && bestTru.seeders >= 30,
+            )
+        }
+
+        // 2. Otherwise query non-t-ru HTTP/UDP trackers + DHT in parallel.
         coroutineScope {
             val dhtDeferred = async { runCatching { dhtPeerLookup(hashHex) }.getOrDefault(0) }
-            val trackerJobs = trackers.map { tracker ->
+            val otherJobs = (nonTruHttp + udpTrackers).map { tracker ->
                 async {
-                    val res = when {
-                        tracker.startsWith("http://", ignoreCase = true) ||
-                            tracker.startsWith("https://", ignoreCase = true) -> {
+                    when {
+                        tracker.startsWith("http://", true) || tracker.startsWith("https://", true) ->
                             scrapeHttpTracker(tracker, hashBytes) ?: announceHttpTracker(tracker, hashBytes)
-                        }
-                        tracker.startsWith("udp://", ignoreCase = true) -> {
+                        tracker.startsWith("udp://", true) ->
                             scrapeUdpTracker(tracker, hashBytes)
-                        }
                         else -> null
                     }
-                    if (res != null) (URI.create(tracker).host ?: tracker) to res else null
                 }
             }
 
-            val trackerResults = trackerJobs.awaitAll().filterNotNull()
+            val otherResults = otherJobs.awaitAll().filterNotNull()
             val dhtPeers = dhtDeferred.await()
 
-            val bestTracker = trackerResults.maxByOrNull { it.second.first }
+            val bestOther = otherResults.maxByOrNull { if (it.seeders > 0) it.seeders else it.leechers }
             when {
-                bestTracker != null && (bestTracker.second.first > 0 || bestTracker.second.second > 0) -> {
+                bestOther != null && (bestOther.seeders > 0 || bestOther.leechers > 0) -> {
                     LiveSeedersResult(
-                        seeders = bestTracker.second.first,
-                        leechers = bestTracker.second.second,
-                        completed = bestTracker.second.third,
-                        source = bestTracker.first,
+                        seeders = bestOther.seeders,
+                        leechers = bestOther.leechers,
+                        completed = bestOther.completed,
+                        source = bestOther.host,
+                        isPeersOnly = bestOther.isPeersOnly,
+                        isCappedAtAnnounceLimit = bestOther.isPeersOnly && bestOther.seeders >= 30,
                     )
                 }
                 dhtPeers > 0 -> {
                     LiveSeedersResult(
                         seeders = dhtPeers,
-                        leechers = 0,
+                        leechers = -1,
                         source = "DHT",
+                        isPeersOnly = true,
+                        isCappedAtAnnounceLimit = false,
                     )
                 }
-                bestTracker != null -> {
+                bestTru != null -> {
                     LiveSeedersResult(
-                        seeders = bestTracker.second.first,
-                        leechers = bestTracker.second.second,
-                        completed = bestTracker.second.third,
-                        source = bestTracker.first,
+                        seeders = 0,
+                        leechers = 0,
+                        completed = bestTru.completed,
+                        source = bestTru.host,
+                        isPeersOnly = false,
+                    )
+                }
+                bestOther != null -> {
+                    LiveSeedersResult(
+                        seeders = 0,
+                        leechers = 0,
+                        completed = bestOther.completed,
+                        source = bestOther.host,
+                        isPeersOnly = false,
                     )
                 }
                 else -> {
@@ -104,6 +163,14 @@ class SeederChecker(
             }
         }
     }
+
+    private fun isTruTracker(url: String): Boolean {
+        val host = runCatching { URI.create(url).host }.getOrNull().orEmpty()
+        return host.endsWith("t-ru.org", ignoreCase = true)
+    }
+
+    private fun normalizeTrackerKey(url: String): String =
+        url.substringBefore('?').lowercase().trimEnd('/')
 
     private fun extractInfoHashHex(magnetUri: String): String? {
         val match = Regex("urn:btih:([A-Fa-f0-9]{40})", RegexOption.IGNORE_CASE).find(magnetUri)
@@ -126,29 +193,34 @@ class SeederChecker(
         return list
     }
 
-    private fun scrapeHttpTracker(announceUrl: String, hashBytes: ByteArray): Triple<Int, Int, Int>? {
+    private fun scrapeHttpTracker(announceUrl: String, hashBytes: ByteArray): TrackerProbe? {
+        if (isTruTracker(announceUrl)) return null
         val scrapeUrl = buildScrapeUrl(announceUrl, hashBytes) ?: return null
+        val host = runCatching { URI.create(announceUrl).host }.getOrNull() ?: announceUrl
         return runCatching {
             val req = Request.Builder()
                 .url(scrapeUrl)
-                .header("User-Agent", "qBittorrent/4.6.0")
+                .header("User-Agent", "qBittorrent/4.6.5")
                 .build()
             httpClient.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) return@runCatching null
                 val body = resp.body.bytes()
-                parseHttpScrapeResponse(body)
+                parseHttpScrapeResponse(host, body)
             }
         }.getOrNull()
     }
 
-    private fun announceHttpTracker(announceUrl: String, hashBytes: ByteArray): Triple<Int, Int, Int>? {
+    private fun announceHttpTracker(announceUrl: String, hashBytes: ByteArray): TrackerProbe? {
         val sep = if (announceUrl.contains('?')) "&" else "?"
         val encodedHash = percentEncodeBytes(hashBytes)
-        val url = "$announceUrl${sep}info_hash=$encodedHash&peer_id=-RB1050-123456789012&port=6881&uploaded=0&downloaded=0&left=1&compact=1&numwant=50"
+        val suffix = (100000000000L..999999999999L).random()
+        val port = (40000..64000).random()
+        val url = "$announceUrl${sep}info_hash=$encodedHash&peer_id=-qB4650-$suffix&port=$port&uploaded=0&downloaded=0&left=1&compact=1&numwant=50"
+        val host = runCatching { URI.create(announceUrl).host }.getOrNull() ?: announceUrl
         return runCatching {
             val req = Request.Builder()
                 .url(url)
-                .header("User-Agent", "qBittorrent/4.6.0")
+                .header("User-Agent", "qBittorrent/4.6.5")
                 .build()
             httpClient.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) return@runCatching null
@@ -156,13 +228,24 @@ class SeederChecker(
                 val text = String(body, StandardCharsets.ISO_8859_1)
                 if (text.contains("failure reason")) return@runCatching null
                 val complete = Regex("8:completei(\\d+)e").find(text)?.groupValues?.get(1)?.toIntOrNull()
-                val incomplete = Regex("10:incompletei(\\d+)e").find(text)?.groupValues?.get(1)?.toIntOrNull() ?: 0
+                val incomplete = Regex("10:incompletei(\\d+)e").find(text)?.groupValues?.get(1)?.toIntOrNull()
                 if (complete != null) {
-                    Triple(complete, incomplete, 0)
+                    TrackerProbe(
+                        host = host,
+                        seeders = complete,
+                        leechers = incomplete ?: 0,
+                        isPeersOnly = false,
+                    )
                 } else {
                     val peersMatch = Regex("5:peers(\\d+):").find(text)
-                    val peerBytes = peersMatch?.groupValues?.get(1)?.toIntOrNull() ?: 0
-                    if (peerBytes > 0) Triple(peerBytes / 6, 0, 0) else null
+                    val peerBytes = peersMatch?.groupValues?.get(1)?.toIntOrNull() ?: return@runCatching null
+                    val peerCount = peerBytes / 6
+                    TrackerProbe(
+                        host = host,
+                        seeders = peerCount,
+                        leechers = -1,
+                        isPeersOnly = true,
+                    )
                 }
             }
         }.getOrNull()
@@ -186,15 +269,15 @@ class SeederChecker(
         return "$scrapeBase${sep}info_hash=${percentEncodeBytes(hashBytes)}"
     }
 
-    private fun parseHttpScrapeResponse(data: ByteArray): Triple<Int, Int, Int>? {
+    private fun parseHttpScrapeResponse(host: String, data: ByteArray): TrackerProbe? {
         val text = String(data, StandardCharsets.ISO_8859_1)
         val complete = Regex("8:completei(\\d+)e").find(text)?.groupValues?.get(1)?.toIntOrNull() ?: return null
         val incomplete = Regex("10:incompletei(\\d+)e").find(text)?.groupValues?.get(1)?.toIntOrNull() ?: 0
         val downloaded = Regex("10:downloadedi(\\d+)e").find(text)?.groupValues?.get(1)?.toIntOrNull() ?: 0
-        return Triple(complete, incomplete, downloaded)
+        return TrackerProbe(host = host, seeders = complete, leechers = incomplete, completed = downloaded)
     }
 
-    private fun scrapeUdpTracker(trackerUrl: String, hashBytes: ByteArray): Triple<Int, Int, Int>? {
+    private fun scrapeUdpTracker(trackerUrl: String, hashBytes: ByteArray): TrackerProbe? {
         return runCatching {
             val uri = URI(trackerUrl)
             val host = uri.host ?: return@runCatching null
@@ -202,10 +285,9 @@ class SeederChecker(
             val address = InetAddress.getByName(host)
 
             DatagramSocket().use { socket ->
-                socket.soTimeout = 3000
+                socket.soTimeout = 2500
                 val tx1 = Random.nextInt()
 
-                // 1. Connect request (BEP-15)
                 val req1 = ByteBuffer.allocate(16)
                     .putLong(0x41727101980L)
                     .putInt(0)
@@ -220,11 +302,10 @@ class SeederChecker(
                 if (bb1.int != 0 || bb1.int != tx1) return@runCatching null
                 val connId = bb1.long
 
-                // 2. Scrape request
                 val tx2 = Random.nextInt()
                 val req2 = ByteBuffer.allocate(36)
                     .putLong(connId)
-                    .putInt(2) // scrape
+                    .putInt(2)
                     .putInt(tx2)
                     .put(hashBytes)
                     .array()
@@ -239,7 +320,7 @@ class SeederChecker(
                 val seeders = bb2.int
                 val completed = bb2.int
                 val leechers = bb2.int
-                Triple(seeders, leechers, completed)
+                TrackerProbe(host = host, seeders = seeders, leechers = leechers, completed = completed)
             }
         }.getOrNull()
     }

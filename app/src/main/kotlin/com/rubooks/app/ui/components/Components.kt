@@ -123,7 +123,10 @@ fun SeedersBadge(
         seeders > 0 -> Color(0xFF2E7D32)
         else -> Color(0xFFE53935)
     }
-    val label = if (leechers != null) "↑$seeders ↓$leechers" else "↑$seeders"
+    val label = when {
+        leechers == null || leechers < 0 -> if (seeders >= 30) "пиров 30+" else "пиров $seeders"
+        else -> "↑$seeders ↓$leechers"
+    }
     val clickableModifier = if (onClick != null) {
         modifier
             .clip(RoundedCornerShape(8.dp))

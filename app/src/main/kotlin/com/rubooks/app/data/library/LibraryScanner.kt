@@ -75,11 +75,17 @@ class LibraryScanner(
         return File(downloads, "RuBooks/Books").apply { mkdirs() }
     }
 
-    suspend fun scanBooks(extraFolders: List<String>): List<LocalBook> = withContext(Dispatchers.IO) {
+    suspend fun scanBooks(
+        extraFolders: List<String>,
+        downloadFolderPath: String? = null,
+    ): List<LocalBook> = withContext(Dispatchers.IO) {
         val progressMap = userDatabase.getAllProgress()
         val savedTorrents = userDatabase.getSavedTorrents()
         val homeBooks = userDatabase.getHomeBooks()
         val roots = buildList {
+            if (!downloadFolderPath.isNullOrBlank()) {
+                add(File(downloadFolderPath))
+            }
             add(defaultDownloadRoot())
             context.getExternalFilesDir("Books")?.let { add(it) }
             add(File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "JabookAudio"))

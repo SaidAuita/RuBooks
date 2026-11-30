@@ -22,6 +22,11 @@ import com.rubooks.app.data.model.SmbTestState
 import com.rubooks.app.data.model.SortOrder
 import com.rubooks.app.data.model.TorrentDownloadItem
 import com.rubooks.app.data.settings.AppSettings
+import com.rubooks.app.data.settings.OnboardingStep
+import com.rubooks.app.data.settings.ServerConnectionStatus
+import com.rubooks.app.data.settings.ServerDraft
+import com.rubooks.app.data.settings.ServerProfile
+import com.rubooks.app.data.settings.ServerVerificationState
 import com.rubooks.app.data.settings.SmbWatchConfig
 import com.rubooks.app.data.settings.WatchExportFormat
 import com.rubooks.app.data.settings.WatchTargetMode
@@ -94,6 +99,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _completedSmbTestStatus = MutableStateFlow(SmbTestState())
     val completedSmbTestStatus: StateFlow<SmbTestState> = _completedSmbTestStatus.asStateFlow()
+
+    private val _serverVerificationState = MutableStateFlow(ServerVerificationState())
+    val serverVerificationState: StateFlow<ServerVerificationState> = _serverVerificationState.asStateFlow()
+
+    private val _verifyingServerId = MutableStateFlow<String?>(null)
+    val verifyingServerId: StateFlow<String?> = _verifyingServerId.asStateFlow()
+
+    private val _onboardingReopened = MutableStateFlow(false)
+    val onboardingReopened: StateFlow<Boolean> = _onboardingReopened.asStateFlow()
 
     private val _sendingToHomeTopicIds = MutableStateFlow<Set<String>>(emptySet())
     val sendingToHomeTopicIds: StateFlow<Set<String>> = _sendingToHomeTopicIds.asStateFlow()
@@ -243,20 +257,28 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 if (_selectedBook.value?.topicId == book.topicId) {
                     _liveSeeders.value = result
                 }
-                val saved = SavedSeederCheck(
-                    topicId = book.topicId,
-                    seeders = result.seeders,
-                    leechers = result.leechers,
-                    source = result.source,
-                    checkedAtMs = System.currentTimeMillis(),
-                    hasError = result.error != null,
-                )
-                container.userDatabase.saveSeederCheck(saved)
-                _liveSeederChecks.value = _liveSeederChecks.value + (book.topicId to saved)
+                if (result.error == null) {
+                    persistLiveSeederCheck(book.topicId, result)
+                } else if (_selectedBook.value?.topicId != book.topicId) {
+                    _messages.tryEmit("Не удалось проверить «${book.title.take(28)}»: трекеры не ответили")
+                }
             } finally {
                 _checkingTopicIds.value = _checkingTopicIds.value - book.topicId
             }
         }
+    }
+
+    private suspend fun persistLiveSeederCheck(topicId: String, result: LiveSeedersResult) {
+        val saved = SavedSeederCheck(
+            topicId = topicId,
+            seeders = result.seeders,
+            leechers = if (result.isPeersOnly) -1 else result.leechers,
+            source = result.source,
+            checkedAtMs = System.currentTimeMillis(),
+            hasError = false,
+        )
+        container.userDatabase.saveSeederCheck(saved)
+        _liveSeederChecks.value = _liveSeederChecks.value + (topicId to saved)
     }
 
     fun startOrCancelBatchAvailabilityCheck() {
@@ -282,16 +304,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     _checkingTopicIds.value = _checkingTopicIds.value + book.topicId
                     try {
                         val result = container.seederChecker.checkMagnetSeeders(magnet)
-                        val saved = SavedSeederCheck(
-                            topicId = book.topicId,
-                            seeders = result.seeders,
-                            leechers = result.leechers,
-                            source = result.source,
-                            checkedAtMs = System.currentTimeMillis(),
-                            hasError = result.error != null,
-                        )
-                        container.userDatabase.saveSeederCheck(saved)
-                        _liveSeederChecks.value = _liveSeederChecks.value + (book.topicId to saved)
+                        if (result.error == null) {
+                            persistLiveSeederCheck(book.topicId, result)
+                        }
                         done++
                         _batchCheckState.value = BatchAvailabilityState(isRunning = true, total = targets.size, checked = done)
                     } finally {
@@ -465,8 +480,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun refreshLibrary() {
         viewModelScope.launch {
-            val extra = container.settingsRepository.getSnapshot().extraLibraryFolders.toList()
-            _localBooks.value = container.libraryScanner.scanBooks(extra)
+            val snap = container.settingsRepository.getSnapshot()
+            _localBooks.value = container.libraryScanner.scanBooks(
+                extraFolders = snap.extraLibraryFolders.toList(),
+                downloadFolderPath = snap.downloadFolderPath,
+            )
         }
     }
 
@@ -787,6 +805,247 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setWifiOnly(enabled: Boolean) {
         viewModelScope.launch { container.settingsRepository.setWifiOnly(enabled) }
+    }
+
+    fun clearLocalWatchFolder() {
+        viewModelScope.launch {
+            container.settingsRepository.clearLocalWatchFolder()
+            _messages.tryEmit("Локальная папка для отправки очищена")
+        }
+    }
+
+    fun resetDownloadFolderToDefault() {
+        viewModelScope.launch {
+            val def = container.settingsRepository.defaultDownloadDir().absolutePath
+            container.settingsRepository.setDownloadFolder(def)
+            _messages.tryEmit("Папка загрузок: $def")
+        }
+    }
+
+    fun isDownloadFolderWritable(path: String): Boolean {
+        if (path.isBlank()) return false
+        return runCatching {
+            val dir = File(path)
+            dir.mkdirs()
+            dir.exists() && dir.isDirectory && dir.canWrite()
+        }.getOrDefault(false)
+    }
+
+    fun getServerDraft(serverId: String?): ServerDraft {
+        val currentSettings = settings.value
+        val profile = serverId?.let { id -> currentSettings.servers.firstOrNull { it.id == id } }
+        if (profile != null) {
+            val pwd = container.settingsRepository.getServerPassword(profile.id)
+            return ServerDraft.fromProfile(
+                profile = profile,
+                password = pwd,
+                isActive = currentSettings.activeServerId == profile.id,
+            )
+        }
+        val defaultName = when (currentSettings.servers.size) {
+            0 -> "Дом"
+            1 -> "Работа"
+            else -> "Сервер ${currentSettings.servers.size + 1}"
+        }
+        return ServerDraft(
+            name = defaultName,
+            setAsActive = currentSettings.activeServerId == null,
+        )
+    }
+
+    fun clearServerVerificationStatus() {
+        _serverVerificationState.value = ServerVerificationState()
+    }
+
+    fun testServerDraft(draft: ServerDraft) {
+        if (!draft.isValid) {
+            _serverVerificationState.value = ServerVerificationState(
+                isTesting = false,
+                inboxOk = false,
+                inboxMessage = "Укажите название, адрес сервера и имя общей папки",
+            )
+            return
+        }
+        viewModelScope.launch {
+            val inboxCfg = draft.toSmbConfig()
+            val completedCfg = draft.toCompletedSmbConfig()
+            _serverVerificationState.value = ServerVerificationState(
+                isTesting = true,
+                inboxMessage = "Проверяю ${inboxCfg.formattedUncPath()}...",
+            )
+            val inboxRes = container.smbWatchClient.testConnection(inboxCfg)
+            val completedRes = if (inboxRes.isSuccess && completedCfg != null) {
+                container.smbWatchClient.testReadFolder(completedCfg)
+            } else {
+                null
+            }
+            val resultState = ServerVerificationState(
+                isTesting = false,
+                inboxOk = inboxRes.isSuccess,
+                inboxMessage = inboxRes.getOrNull() ?: inboxRes.exceptionOrNull()?.message ?: "Ошибка подключения SMB",
+                completedOk = completedRes?.isSuccess,
+                completedMessage = completedRes?.let { res ->
+                    res.getOrNull() ?: res.exceptionOrNull()?.message ?: "Папка готовых книг недоступна"
+                },
+            )
+            _serverVerificationState.value = resultState
+            val id = draft.id
+            if (!id.isNullOrBlank()) {
+                val status = if (resultState.isOverallSuccess == true) {
+                    ServerConnectionStatus.CONNECTED
+                } else {
+                    ServerConnectionStatus.ERROR
+                }
+                container.settingsRepository.updateServerStatus(id, status, resultState.summaryMessage())
+            }
+        }
+    }
+
+    fun verifyServerProfile(serverId: String) {
+        val profile = settings.value.servers.firstOrNull { it.id == serverId } ?: return
+        viewModelScope.launch {
+            _verifyingServerId.value = serverId
+            try {
+                val pwd = container.settingsRepository.getServerPassword(serverId)
+                val inboxRes = container.smbWatchClient.testConnection(profile.toInboxSmbConfig(pwd))
+                val completedCfg = profile.toCompletedSmbConfig(pwd)
+                val completedRes = if (inboxRes.isSuccess && completedCfg != null) {
+                    container.smbWatchClient.testReadFolder(completedCfg)
+                } else {
+                    null
+                }
+                val ok = inboxRes.isSuccess && (completedRes == null || completedRes.isSuccess)
+                val msg = buildString {
+                    append(inboxRes.getOrNull() ?: inboxRes.exceptionOrNull()?.message ?: "Ошибка SMB")
+                    if (completedRes != null) {
+                        append('\n').append("Готовые книги: ")
+                        append(completedRes.getOrNull() ?: completedRes.exceptionOrNull()?.message ?: "ошибка")
+                    }
+                }
+                val status = if (ok) ServerConnectionStatus.CONNECTED else ServerConnectionStatus.ERROR
+                container.settingsRepository.updateServerStatus(serverId, status, msg)
+                _messages.tryEmit(if (ok) "${profile.name}: соединение установлено" else "${profile.name}: ошибка подключения")
+            } finally {
+                _verifyingServerId.value = null
+            }
+        }
+    }
+
+    fun saveServerDraft(draft: ServerDraft, onSaved: (ServerProfile) -> Unit = {}) {
+        viewModelScope.launch {
+            val prevActiveId = settings.value.activeServerId
+            val verification = _serverVerificationState.value.takeIf { it.isOverallSuccess != null }
+            val saved = container.settingsRepository.saveServerProfile(draft, verification)
+            if (draft.setAsActive || prevActiveId == saved.id || prevActiveId == null) {
+                container.homeServerManager.onActiveServerChanged()
+            }
+            _serverVerificationState.value = ServerVerificationState()
+            _messages.tryEmit("Сервер «${saved.name}» сохранён")
+            onSaved(saved)
+        }
+    }
+
+    fun setActiveServer(serverId: String?) {
+        viewModelScope.launch {
+            container.settingsRepository.setActiveServer(serverId)
+            container.homeServerManager.onActiveServerChanged()
+            val label = if (serverId.isNullOrBlank()) {
+                "Режим: без удалённого сервера"
+            } else {
+                val name = settings.value.servers.firstOrNull { it.id == serverId }?.name ?: "сервер"
+                "Активный сервер: $name"
+            }
+            _messages.tryEmit(label)
+        }
+    }
+
+    fun deleteServerProfile(serverId: String) {
+        viewModelScope.launch {
+            val wasActive = settings.value.activeServerId == serverId
+            container.settingsRepository.deleteServerProfile(serverId)
+            if (wasActive) {
+                container.homeServerManager.onActiveServerChanged()
+            }
+            _messages.tryEmit("Профиль сервера удалён")
+        }
+    }
+
+    fun duplicateServerProfile(serverId: String) {
+        viewModelScope.launch {
+            val copy = container.settingsRepository.duplicateServerProfile(serverId)
+            if (copy != null) {
+                _messages.tryEmit("Создана копия: ${copy.name}")
+            }
+        }
+    }
+
+    fun setOnboardingStep(step: OnboardingStep) {
+        viewModelScope.launch {
+            container.settingsRepository.setOnboardingStep(step)
+        }
+    }
+
+    fun selectOnboardingNoServer() {
+        viewModelScope.launch {
+            container.settingsRepository.setOnboardingUseServer(false)
+            container.settingsRepository.setActiveServer(null)
+            container.settingsRepository.setOnboardingStep(OnboardingStep.SUMMARY)
+            container.homeServerManager.onActiveServerChanged()
+        }
+    }
+
+    fun selectOnboardingConfigureServer() {
+        viewModelScope.launch {
+            clearServerVerificationStatus()
+            container.settingsRepository.setOnboardingUseServer(true)
+            container.settingsRepository.setOnboardingStep(OnboardingStep.SERVER_SETUP)
+        }
+    }
+
+    fun saveOnboardingServerAndContinue(draft: ServerDraft) {
+        if (!draft.isValid) {
+            _serverVerificationState.value = ServerVerificationState(
+                inboxOk = false,
+                inboxMessage = "Заполните название, адрес сервера и имя общей папки",
+            )
+            return
+        }
+        viewModelScope.launch {
+            val verification = _serverVerificationState.value.takeIf { it.isOverallSuccess != null }
+            container.settingsRepository.saveServerProfile(draft.copy(setAsActive = true), verification)
+            container.settingsRepository.setOnboardingUseServer(true)
+            container.settingsRepository.setOnboardingStep(OnboardingStep.SUMMARY)
+            _serverVerificationState.value = ServerVerificationState()
+            container.homeServerManager.onActiveServerChanged()
+        }
+    }
+
+    fun completeOnboarding() {
+        viewModelScope.launch {
+            val snap = container.settingsRepository.getSnapshot()
+            if (snap.downloadFolderPath.isBlank()) {
+                val def = container.settingsRepository.defaultDownloadDir().absolutePath
+                container.settingsRepository.setDownloadFolder(def)
+            }
+            container.settingsRepository.completeOnboarding()
+            _onboardingReopened.value = false
+            refreshLibrary()
+            container.homeServerManager.onActiveServerChanged()
+        }
+    }
+
+    fun reopenOnboarding() {
+        viewModelScope.launch {
+            clearServerVerificationStatus()
+            container.settingsRepository.setOnboardingStep(OnboardingStep.WELCOME)
+            _onboardingReopened.value = true
+        }
+    }
+
+    fun cancelReopenedOnboarding() {
+        if (settings.value.onboardingCompleted) {
+            _onboardingReopened.value = false
+        }
     }
 
     private fun resolvePrimaryStoragePath(treeUri: Uri): String? {

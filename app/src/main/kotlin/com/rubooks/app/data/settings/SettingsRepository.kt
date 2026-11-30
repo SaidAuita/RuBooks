@@ -2,6 +2,9 @@ package com.rubooks.app.data.settings
 
 import android.content.Context
 import android.os.Environment
+import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.MutablePreferences
+import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.floatPreferencesKey
@@ -12,7 +15,14 @@ import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onStart
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 import java.io.File
+import java.util.UUID
 
 private val Context.dataStore by preferencesDataStore(name = "rubooks_settings")
 
@@ -21,6 +31,7 @@ enum class WatchTargetMode {
     SMB,
 }
 
+@Serializable
 enum class WatchExportFormat(val title: String, val ext: String) {
     MAGNET(".magnet (qBittorrent / Deluge)", "magnet"),
     TORRENT(".torrent (Synology / NAS)", "torrent"),
@@ -96,6 +107,7 @@ data class SmbWatchConfig(
 }
 
 data class AppSettings(
+    val isLoaded: Boolean = false,
     val downloadFolderPath: String = "",
     val extraLibraryFolders: Set<String> = emptySet(),
     val watchTargetMode: WatchTargetMode = WatchTargetMode.LOCAL,
@@ -118,7 +130,21 @@ data class AppSettings(
     val rewindSec: Int = 10,
     val forwardSec: Int = 30,
     val wifiOnly: Boolean = false,
+    val servers: List<ServerProfile> = emptyList(),
+    val activeServerId: String? = null,
+    val onboardingCompleted: Boolean = false,
+    val onboardingStep: OnboardingStep = OnboardingStep.WELCOME,
+    val onboardingUseServer: Boolean? = null,
 ) {
+    val activeServer: ServerProfile?
+        get() = servers.firstOrNull { it.id == activeServerId }
+
+    val hasActiveWatchTarget: Boolean
+        get() = when (watchTargetMode) {
+            WatchTargetMode.SMB -> toSmbConfig().isValid
+            WatchTargetMode.LOCAL -> homeWatchFolderUri.isNotBlank()
+        }
+
     fun toSmbConfig(): SmbWatchConfig = SmbWatchConfig(
         host = smbHost,
         share = smbShare,
@@ -133,14 +159,30 @@ data class AppSettings(
         SmbWatchConfig.resolveCompletedTarget(toSmbConfig(), smbCompletedPath)
 
     fun watchTargetHostLabel(): String = when (watchTargetMode) {
-        WatchTargetMode.SMB -> smbHost.trim().ifBlank { "сервер" }
+        WatchTargetMode.SMB -> activeServer?.name?.trim()?.ifBlank { smbHost.trim() }
+            ?: smbHost.trim().ifBlank { "сервер" }
         WatchTargetMode.LOCAL -> homeWatchFolderLabel.trim().ifBlank { "папку" }
     }
 
-    fun serverTabLabel(): String = smbHost.trim().ifBlank { "Сервер SMB" }
+    fun serverTabLabel(): String = activeServer?.name?.trim()?.ifBlank { smbHost.trim() }
+        ?: smbHost.trim().ifBlank { "Сервер SMB" }
 }
 
-class SettingsRepository(private val context: Context) {
+class SettingsRepository internal constructor(
+    private val store: DataStore<Preferences>,
+    private val secretStore: ServerSecretStore,
+    private val defaultDownloadPathProvider: () -> String,
+    private val defaultWatchPathProvider: () -> String,
+    private val existingLocalDataChecker: () -> Boolean,
+) {
+    constructor(context: Context) : this(
+        store = context.dataStore,
+        secretStore = KeystoreServerSecretStore(context),
+        defaultDownloadPathProvider = { computeDefaultDownloadDir(context).absolutePath },
+        defaultWatchPathProvider = { computeDefaultWatchDir(context).absolutePath },
+        existingLocalDataChecker = { hasExistingLocalCatalog(context) },
+    )
+
     private object Keys {
         val DOWNLOAD_FOLDER = stringPreferencesKey("download_folder")
         val EXTRA_FOLDERS = stringSetPreferencesKey("extra_folders")
@@ -164,29 +206,166 @@ class SettingsRepository(private val context: Context) {
         val REWIND_SEC = intPreferencesKey("rewind_sec")
         val FORWARD_SEC = intPreferencesKey("forward_sec")
         val WIFI_ONLY = booleanPreferencesKey("wifi_only")
+
+        // v2 multi-server & onboarding
+        val SERVER_PROFILES_JSON = stringPreferencesKey("server_profiles_json")
+        val ACTIVE_SERVER_ID = stringPreferencesKey("active_server_id")
+        val ONBOARDING_COMPLETED = booleanPreferencesKey("onboarding_completed")
+        val ONBOARDING_STEP = stringPreferencesKey("onboarding_step")
+        val ONBOARDING_USE_SERVER = stringPreferencesKey("onboarding_use_server")
+        val LEGACY_MIGRATED = booleanPreferencesKey("legacy_v2_migrated")
+
+        val LEGACY_DETECTION_KEYS = listOf(
+            DOWNLOAD_FOLDER,
+            EXTRA_FOLDERS,
+            WATCH_TARGET_MODE,
+            WATCH_EXPORT_FORMAT,
+            WATCH_FOLDER_URI,
+            SMB_HOST,
+            SMB_SHARE,
+            SMB_COMPLETED_PATH,
+            CATALOG_RELEASE_TAG,
+            PLAYBACK_SPEED,
+            WIFI_ONLY,
+            SHOW_COVERS,
+        )
     }
 
-    val settingsFlow: Flow<AppSettings> = context.dataStore.data.map { prefs ->
+    private val json = Json {
+        ignoreUnknownKeys = true
+        encodeDefaults = true
+    }
+
+    private val initMutex = Mutex()
+    @Volatile
+    private var initialized = false
+
+    val settingsFlow: Flow<AppSettings> = store.data
+        .onStart { ensureInitialized() }
+        .map { prefs -> mapPreferencesToSettings(prefs) }
+
+    suspend fun ensureInitialized() {
+        if (initialized) return
+        initMutex.withLock {
+            if (initialized) return
+            store.edit { prefs ->
+                migrateLegacyPreferencesLocked(prefs)
+            }
+            initialized = true
+        }
+    }
+
+    private fun migrateLegacyPreferencesLocked(prefs: MutablePreferences) {
+        if (prefs[Keys.LEGACY_MIGRATED] == true) return
+
+        val hasLegacyPrefs = Keys.LEGACY_DETECTION_KEYS.any { prefs.contains(it) }
+        val existingUser = hasLegacyPrefs || existingLocalDataChecker()
+
+        val existingProfilesJson = prefs[Keys.SERVER_PROFILES_JSON]
+        val legacyHost = prefs[Keys.SMB_HOST]?.trim().orEmpty()
+        val legacyShare = prefs[Keys.SMB_SHARE]?.trim()?.trim('\\', '/').orEmpty()
+
+        if (existingProfilesJson.isNullOrBlank() && legacyHost.isNotEmpty() && legacyShare.isNotEmpty()) {
+            val rawFormat = prefs[Keys.WATCH_EXPORT_FORMAT] ?: WatchExportFormat.MAGNET.name
+            val format = runCatching { WatchExportFormat.valueOf(rawFormat) }.getOrDefault(WatchExportFormat.MAGNET)
+            val profileId = "srv_${UUID.randomUUID()}"
+            val legacyProfile = ServerProfile(
+                id = profileId,
+                name = "Дом",
+                type = ServerConnectionType.SMB,
+                host = legacyHost,
+                share = legacyShare,
+                inboxSubPath = prefs[Keys.SMB_SUB_PATH]?.trim()?.trim('\\', '/').orEmpty(),
+                username = prefs[Keys.SMB_USERNAME]?.trim().orEmpty(),
+                domain = prefs[Keys.SMB_DOMAIN]?.trim().orEmpty(),
+                anonymous = prefs[Keys.SMB_ANONYMOUS] ?: false,
+                completedPath = prefs[Keys.SMB_COMPLETED_PATH]?.trim().orEmpty(),
+                autoCheckCompleted = prefs[Keys.HOME_SYNC_AUTO_CHECK] ?: true,
+                exportFormat = format,
+            )
+            val legacyPassword = prefs[Keys.SMB_PASSWORD].orEmpty()
+            if (legacyPassword.isNotEmpty()) {
+                secretStore.setPassword(profileId, legacyPassword)
+            }
+            prefs[Keys.SERVER_PROFILES_JSON] = encodeProfiles(listOf(legacyProfile))
+            val rawMode = prefs[Keys.WATCH_TARGET_MODE] ?: WatchTargetMode.SMB.name
+            if (rawMode == WatchTargetMode.SMB.name) {
+                prefs[Keys.ACTIVE_SERVER_ID] = profileId
+                prefs[Keys.WATCH_TARGET_MODE] = WatchTargetMode.SMB.name
+            }
+        } else if (existingProfilesJson.isNullOrBlank() && prefs[Keys.WATCH_TARGET_MODE] == WatchTargetMode.SMB.name) {
+            // Invalid empty SMB leftover: fallback cleanly
+            prefs[Keys.WATCH_TARGET_MODE] = WatchTargetMode.LOCAL.name
+        }
+
+        // Remove raw plaintext password from Preferences DataStore after migrating to Keystore
+        if (prefs.contains(Keys.SMB_PASSWORD)) {
+            prefs.remove(Keys.SMB_PASSWORD)
+        }
+
+        if (!prefs.contains(Keys.ONBOARDING_COMPLETED)) {
+            prefs[Keys.ONBOARDING_COMPLETED] = existingUser
+            if (!existingUser && !prefs.contains(Keys.ONBOARDING_STEP)) {
+                prefs[Keys.ONBOARDING_STEP] = OnboardingStep.WELCOME.name
+            }
+        }
+
+        prefs[Keys.LEGACY_MIGRATED] = true
+    }
+
+    private fun mapPreferencesToSettings(prefs: Preferences): AppSettings {
         val rawMode = prefs[Keys.WATCH_TARGET_MODE] ?: WatchTargetMode.LOCAL.name
         val mode = runCatching { WatchTargetMode.valueOf(rawMode) }.getOrDefault(WatchTargetMode.LOCAL)
         val rawFormat = prefs[Keys.WATCH_EXPORT_FORMAT] ?: WatchExportFormat.MAGNET.name
-        val exportFormat = runCatching { WatchExportFormat.valueOf(rawFormat) }.getOrDefault(WatchExportFormat.MAGNET)
-        AppSettings(
-            downloadFolderPath = prefs[Keys.DOWNLOAD_FOLDER] ?: defaultDownloadDir().absolutePath,
+        val defaultExportFormat = runCatching { WatchExportFormat.valueOf(rawFormat) }.getOrDefault(WatchExportFormat.MAGNET)
+
+        val profiles = decodeProfiles(prefs[Keys.SERVER_PROFILES_JSON])
+        val savedActiveId = prefs[Keys.ACTIVE_SERVER_ID]?.takeIf { id ->
+            id.isNotBlank() && profiles.any { it.id == id }
+        }
+        val activeProfile = profiles.firstOrNull { it.id == savedActiveId }
+
+        val effectiveMode = when {
+            activeProfile != null && mode == WatchTargetMode.SMB -> WatchTargetMode.SMB
+            activeProfile != null && prefs[Keys.WATCH_FOLDER_URI].isNullOrBlank() && !prefs.contains(Keys.WATCH_TARGET_MODE) -> WatchTargetMode.SMB
+            else -> mode
+        }
+
+        val effectivePassword = if (activeProfile != null) {
+            secretStore.getPassword(activeProfile.id)
+        } else {
+            prefs[Keys.SMB_PASSWORD] ?: ""
+        }
+
+        val onboardingStep = runCatching {
+            OnboardingStep.valueOf(prefs[Keys.ONBOARDING_STEP] ?: OnboardingStep.WELCOME.name)
+        }.getOrDefault(OnboardingStep.WELCOME)
+
+        val useServer = when (prefs[Keys.ONBOARDING_USE_SERVER]) {
+            "true" -> true
+            "false" -> false
+            else -> null
+        }
+
+        val useProfileFields = activeProfile != null && effectiveMode == WatchTargetMode.SMB
+
+        return AppSettings(
+            isLoaded = true,
+            downloadFolderPath = prefs[Keys.DOWNLOAD_FOLDER] ?: defaultDownloadPathProvider(),
             extraLibraryFolders = prefs[Keys.EXTRA_FOLDERS] ?: emptySet(),
-            watchTargetMode = mode,
-            watchExportFormat = exportFormat,
+            watchTargetMode = effectiveMode,
+            watchExportFormat = if (activeProfile != null && useProfileFields) activeProfile.exportFormat else defaultExportFormat,
             homeWatchFolderUri = prefs[Keys.WATCH_FOLDER_URI] ?: "",
             homeWatchFolderLabel = prefs[Keys.WATCH_FOLDER_LABEL] ?: "",
-            smbHost = prefs[Keys.SMB_HOST] ?: "",
-            smbShare = prefs[Keys.SMB_SHARE] ?: "",
-            smbSubPath = prefs[Keys.SMB_SUB_PATH] ?: "",
-            smbUsername = prefs[Keys.SMB_USERNAME] ?: "",
-            smbPassword = prefs[Keys.SMB_PASSWORD] ?: "",
-            smbDomain = prefs[Keys.SMB_DOMAIN] ?: "",
-            smbAnonymous = prefs[Keys.SMB_ANONYMOUS] ?: false,
-            smbCompletedPath = prefs[Keys.SMB_COMPLETED_PATH] ?: "",
-            homeSyncAutoCheck = prefs[Keys.HOME_SYNC_AUTO_CHECK] ?: true,
+            smbHost = if (activeProfile != null && useProfileFields) activeProfile.host else "",
+            smbShare = if (activeProfile != null && useProfileFields) activeProfile.share else "",
+            smbSubPath = if (activeProfile != null && useProfileFields) activeProfile.inboxSubPath else "",
+            smbUsername = if (activeProfile != null && useProfileFields) activeProfile.username else "",
+            smbPassword = if (useProfileFields) effectivePassword else "",
+            smbDomain = if (activeProfile != null && useProfileFields) activeProfile.domain else "",
+            smbAnonymous = if (activeProfile != null && useProfileFields) activeProfile.anonymous else false,
+            smbCompletedPath = if (activeProfile != null && useProfileFields) activeProfile.completedPath else "",
+            homeSyncAutoCheck = if (activeProfile != null && useProfileFields) activeProfile.autoCheckCompleted else (prefs[Keys.HOME_SYNC_AUTO_CHECK] ?: true),
             showCovers = prefs[Keys.SHOW_COVERS] ?: true,
             catalogReleaseTag = prefs[Keys.CATALOG_RELEASE_TAG] ?: "",
             seederFreshnessHours = prefs[Keys.SEEDER_FRESHNESS_HOURS] ?: 24,
@@ -194,107 +373,355 @@ class SettingsRepository(private val context: Context) {
             rewindSec = prefs[Keys.REWIND_SEC] ?: 10,
             forwardSec = prefs[Keys.FORWARD_SEC] ?: 30,
             wifiOnly = prefs[Keys.WIFI_ONLY] ?: false,
+            servers = profiles,
+            activeServerId = savedActiveId,
+            onboardingCompleted = prefs[Keys.ONBOARDING_COMPLETED] ?: false,
+            onboardingStep = onboardingStep,
+            onboardingUseServer = useServer,
         )
     }
 
-    fun defaultDownloadDir(): File {
-        val publicDownloads = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
-        val candidate = File(publicDownloads, "RuBooks/Books")
-        if (runCatching { candidate.mkdirs(); candidate.canWrite() }.getOrDefault(false)) {
-            return candidate
-        }
-        return (context.getExternalFilesDir("Books") ?: File(context.filesDir, "Books")).apply {
-            mkdirs()
-        }
+    private fun decodeProfiles(raw: String?): List<ServerProfile> {
+        if (raw.isNullOrBlank()) return emptyList()
+        return runCatching { json.decodeFromString<List<ServerProfile>>(raw) }.getOrDefault(emptyList())
     }
 
-    fun defaultWatchDir(): File {
-        val publicDownloads = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
-        val candidate = File(publicDownloads, "RuBooks/WatchFolder")
-        if (runCatching { candidate.mkdirs(); candidate.canWrite() }.getOrDefault(false)) {
-            return candidate
-        }
-        return (context.getExternalFilesDir("WatchFolder") ?: File(context.filesDir, "WatchFolder")).apply {
-            mkdirs()
-        }
-    }
+    private fun encodeProfiles(profiles: List<ServerProfile>): String =
+        json.encodeToString(profiles)
 
-    suspend fun getSnapshot(): AppSettings = settingsFlow.first()
+    fun defaultDownloadDir(): File = File(defaultDownloadPathProvider()).apply { mkdirs() }
+
+    fun defaultWatchDir(): File = File(defaultWatchPathProvider()).apply { mkdirs() }
+
+    suspend fun getSnapshot(): AppSettings {
+        ensureInitialized()
+        return store.data.map { mapPreferencesToSettings(it) }.first()
+    }
 
     suspend fun setDownloadFolder(path: String) {
-        context.dataStore.edit { it[Keys.DOWNLOAD_FOLDER] = path }
+        ensureInitialized()
+        store.edit { it[Keys.DOWNLOAD_FOLDER] = path }
     }
 
     suspend fun addExtraLibraryFolder(path: String) {
-        context.dataStore.edit { prefs ->
+        ensureInitialized()
+        store.edit { prefs ->
             val current = prefs[Keys.EXTRA_FOLDERS] ?: emptySet()
             prefs[Keys.EXTRA_FOLDERS] = current + path
         }
     }
 
     suspend fun removeExtraLibraryFolder(path: String) {
-        context.dataStore.edit { prefs ->
+        ensureInitialized()
+        store.edit { prefs ->
             val current = prefs[Keys.EXTRA_FOLDERS] ?: emptySet()
             prefs[Keys.EXTRA_FOLDERS] = current - path
         }
     }
 
     suspend fun setWatchTargetMode(mode: WatchTargetMode) {
-        context.dataStore.edit { it[Keys.WATCH_TARGET_MODE] = mode.name }
-    }
-
-    suspend fun setWatchExportFormat(format: WatchExportFormat) {
-        context.dataStore.edit { it[Keys.WATCH_EXPORT_FORMAT] = format.name }
-    }
-
-    suspend fun setWatchFolder(uri: String, label: String) {
-        context.dataStore.edit {
-            it[Keys.WATCH_TARGET_MODE] = WatchTargetMode.LOCAL.name
-            it[Keys.WATCH_FOLDER_URI] = uri
-            it[Keys.WATCH_FOLDER_LABEL] = label
-        }
-    }
-
-    suspend fun setSmbConfig(config: SmbWatchConfig, activateSmbMode: Boolean = true) {
-        context.dataStore.edit {
-            it[Keys.SMB_HOST] = config.host.trim()
-            it[Keys.SMB_SHARE] = config.share.trim().trim('\\', '/')
-            it[Keys.SMB_SUB_PATH] = config.subPath.trim().trim('\\', '/')
-            it[Keys.SMB_USERNAME] = config.username.trim()
-            it[Keys.SMB_PASSWORD] = config.password
-            it[Keys.SMB_DOMAIN] = config.domain.trim()
-            it[Keys.SMB_ANONYMOUS] = config.anonymous
-            if (activateSmbMode) {
-                it[Keys.WATCH_TARGET_MODE] = WatchTargetMode.SMB.name
+        ensureInitialized()
+        store.edit { prefs ->
+            prefs[Keys.WATCH_TARGET_MODE] = mode.name
+            if (mode == WatchTargetMode.SMB && prefs[Keys.ACTIVE_SERVER_ID].isNullOrBlank()) {
+                val firstId = decodeProfiles(prefs[Keys.SERVER_PROFILES_JSON]).firstOrNull()?.id
+                if (firstId != null) {
+                    prefs[Keys.ACTIVE_SERVER_ID] = firstId
+                }
             }
         }
     }
 
+    suspend fun setWatchExportFormat(format: WatchExportFormat) {
+        ensureInitialized()
+        store.edit { prefs ->
+            prefs[Keys.WATCH_EXPORT_FORMAT] = format.name
+            val activeId = prefs[Keys.ACTIVE_SERVER_ID]
+            if (!activeId.isNullOrBlank()) {
+                val updated = decodeProfiles(prefs[Keys.SERVER_PROFILES_JSON]).map {
+                    if (it.id == activeId) it.copy(exportFormat = format) else it
+                }
+                prefs[Keys.SERVER_PROFILES_JSON] = encodeProfiles(updated)
+            }
+        }
+    }
+
+    suspend fun setWatchFolder(uri: String, label: String) {
+        ensureInitialized()
+        store.edit {
+            it[Keys.WATCH_TARGET_MODE] = WatchTargetMode.LOCAL.name
+            it[Keys.WATCH_FOLDER_URI] = uri
+            it[Keys.WATCH_FOLDER_LABEL] = label
+            it[Keys.ACTIVE_SERVER_ID] = ""
+        }
+    }
+
+    suspend fun clearLocalWatchFolder() {
+        ensureInitialized()
+        store.edit {
+            it.remove(Keys.WATCH_FOLDER_URI)
+            it.remove(Keys.WATCH_FOLDER_LABEL)
+        }
+    }
+
+    suspend fun saveServerProfile(
+        draft: ServerDraft,
+        verification: ServerVerificationState? = null,
+    ): ServerProfile {
+        ensureInitialized()
+        val id = draft.id?.takeIf { it.isNotBlank() } ?: "srv_${UUID.randomUUID()}"
+        val status = when (verification?.isOverallSuccess) {
+            true -> ServerConnectionStatus.CONNECTED
+            false -> ServerConnectionStatus.ERROR
+            null -> ServerConnectionStatus.UNKNOWN
+        }
+        val statusMessage = verification?.summaryMessage().orEmpty()
+        val checkedAt = if (verification?.isOverallSuccess != null) System.currentTimeMillis() else 0L
+
+        var savedProfile = draft.toProfile(id, status, statusMessage, checkedAt)
+        secretStore.setPassword(id, draft.password)
+
+        store.edit { prefs ->
+            val current = decodeProfiles(prefs[Keys.SERVER_PROFILES_JSON])
+            val existing = current.firstOrNull { it.id == id }
+            if (verification?.isOverallSuccess == null && existing != null) {
+                savedProfile = savedProfile.copy(
+                    lastStatus = existing.lastStatus,
+                    lastStatusMessage = existing.lastStatusMessage,
+                    lastCheckedAtMs = existing.lastCheckedAtMs,
+                )
+            }
+            val updatedList = if (existing != null) {
+                current.map { if (it.id == id) savedProfile else it }
+            } else {
+                current + savedProfile
+            }
+            prefs[Keys.SERVER_PROFILES_JSON] = encodeProfiles(updatedList)
+            if (draft.setAsActive || prefs[Keys.ACTIVE_SERVER_ID].isNullOrBlank()) {
+                prefs[Keys.ACTIVE_SERVER_ID] = id
+                prefs[Keys.WATCH_TARGET_MODE] = WatchTargetMode.SMB.name
+            }
+        }
+        return savedProfile
+    }
+
+    suspend fun setActiveServer(serverId: String?) {
+        ensureInitialized()
+        store.edit { prefs ->
+            val cleanId = serverId?.trim().orEmpty()
+            if (cleanId.isEmpty()) {
+                prefs[Keys.ACTIVE_SERVER_ID] = ""
+                prefs[Keys.WATCH_TARGET_MODE] = WatchTargetMode.LOCAL.name
+            } else {
+                val profiles = decodeProfiles(prefs[Keys.SERVER_PROFILES_JSON])
+                if (profiles.any { it.id == cleanId }) {
+                    prefs[Keys.ACTIVE_SERVER_ID] = cleanId
+                    prefs[Keys.WATCH_TARGET_MODE] = WatchTargetMode.SMB.name
+                }
+            }
+        }
+    }
+
+    suspend fun deleteServerProfile(serverId: String) {
+        ensureInitialized()
+        secretStore.deletePassword(serverId)
+        store.edit { prefs ->
+            val remaining = decodeProfiles(prefs[Keys.SERVER_PROFILES_JSON]).filterNot { it.id == serverId }
+            prefs[Keys.SERVER_PROFILES_JSON] = encodeProfiles(remaining)
+            if (prefs[Keys.ACTIVE_SERVER_ID] == serverId) {
+                val fallback = remaining.firstOrNull()
+                if (fallback != null) {
+                    prefs[Keys.ACTIVE_SERVER_ID] = fallback.id
+                } else {
+                    prefs[Keys.ACTIVE_SERVER_ID] = ""
+                    prefs[Keys.WATCH_TARGET_MODE] = WatchTargetMode.LOCAL.name
+                }
+            }
+        }
+    }
+
+    suspend fun duplicateServerProfile(serverId: String): ServerProfile? {
+        ensureInitialized()
+        var duplicated: ServerProfile? = null
+        store.edit { prefs ->
+            val current = decodeProfiles(prefs[Keys.SERVER_PROFILES_JSON])
+            val source = current.firstOrNull { it.id == serverId } ?: return@edit
+            val newId = "srv_${UUID.randomUUID()}"
+            val copy = source.copy(
+                id = newId,
+                name = "${source.name} (копия)",
+                lastStatus = ServerConnectionStatus.UNKNOWN,
+                lastStatusMessage = "",
+                lastCheckedAtMs = 0L,
+            )
+            val pwd = secretStore.getPassword(source.id)
+            if (pwd.isNotEmpty()) {
+                secretStore.setPassword(newId, pwd)
+            }
+            prefs[Keys.SERVER_PROFILES_JSON] = encodeProfiles(current + copy)
+            duplicated = copy
+        }
+        return duplicated
+    }
+
+    suspend fun updateServerStatus(
+        serverId: String,
+        status: ServerConnectionStatus,
+        message: String,
+    ) {
+        ensureInitialized()
+        store.edit { prefs ->
+            val updated = decodeProfiles(prefs[Keys.SERVER_PROFILES_JSON]).map {
+                if (it.id == serverId) {
+                    it.copy(
+                        lastStatus = status,
+                        lastStatusMessage = message,
+                        lastCheckedAtMs = System.currentTimeMillis(),
+                    )
+                } else {
+                    it
+                }
+            }
+            prefs[Keys.SERVER_PROFILES_JSON] = encodeProfiles(updated)
+        }
+    }
+
+    fun getServerPassword(serverId: String): String = secretStore.getPassword(serverId)
+
+    suspend fun setSmbConfig(config: SmbWatchConfig, activateSmbMode: Boolean = true) {
+        ensureInitialized()
+        val snapshot = getSnapshot()
+        val targetId = snapshot.activeServerId ?: snapshot.servers.firstOrNull()?.id
+        val current = snapshot.servers.firstOrNull { it.id == targetId }
+        val draft = ServerDraft(
+            id = targetId,
+            name = current?.name ?: "Дом",
+            host = config.host,
+            share = config.share,
+            inboxSubPath = config.subPath,
+            username = config.username,
+            password = config.password,
+            domain = config.domain,
+            anonymous = config.anonymous,
+            completedPath = current?.completedPath ?: snapshot.smbCompletedPath,
+            autoCheckCompleted = current?.autoCheckCompleted ?: snapshot.homeSyncAutoCheck,
+            exportFormat = current?.exportFormat ?: snapshot.watchExportFormat,
+            setAsActive = activateSmbMode,
+        )
+        saveServerProfile(draft)
+    }
+
     suspend fun setSmbCompletedPath(path: String) {
-        context.dataStore.edit { it[Keys.SMB_COMPLETED_PATH] = path.trim() }
+        ensureInitialized()
+        store.edit { prefs ->
+            val trimmed = path.trim()
+            prefs[Keys.SMB_COMPLETED_PATH] = trimmed
+            val activeId = prefs[Keys.ACTIVE_SERVER_ID]
+            if (!activeId.isNullOrBlank()) {
+                val updated = decodeProfiles(prefs[Keys.SERVER_PROFILES_JSON]).map {
+                    if (it.id == activeId) it.copy(completedPath = trimmed) else it
+                }
+                prefs[Keys.SERVER_PROFILES_JSON] = encodeProfiles(updated)
+            }
+        }
     }
 
     suspend fun setHomeSyncAutoCheck(enabled: Boolean) {
-        context.dataStore.edit { it[Keys.HOME_SYNC_AUTO_CHECK] = enabled }
+        ensureInitialized()
+        store.edit { prefs ->
+            prefs[Keys.HOME_SYNC_AUTO_CHECK] = enabled
+            val activeId = prefs[Keys.ACTIVE_SERVER_ID]
+            if (!activeId.isNullOrBlank()) {
+                val updated = decodeProfiles(prefs[Keys.SERVER_PROFILES_JSON]).map {
+                    if (it.id == activeId) it.copy(autoCheckCompleted = enabled) else it
+                }
+                prefs[Keys.SERVER_PROFILES_JSON] = encodeProfiles(updated)
+            }
+        }
     }
 
     suspend fun setShowCovers(enabled: Boolean) {
-        context.dataStore.edit { it[Keys.SHOW_COVERS] = enabled }
+        ensureInitialized()
+        store.edit { it[Keys.SHOW_COVERS] = enabled }
     }
 
     suspend fun setCatalogReleaseTag(tag: String) {
-        context.dataStore.edit { it[Keys.CATALOG_RELEASE_TAG] = tag }
+        ensureInitialized()
+        store.edit { it[Keys.CATALOG_RELEASE_TAG] = tag }
     }
 
     suspend fun setSeederFreshnessHours(hours: Int) {
-        context.dataStore.edit { it[Keys.SEEDER_FRESHNESS_HOURS] = hours.coerceIn(1, 720) }
+        ensureInitialized()
+        store.edit { it[Keys.SEEDER_FRESHNESS_HOURS] = hours.coerceIn(1, 720) }
     }
 
     suspend fun setPlaybackSpeed(speed: Float) {
-        context.dataStore.edit { it[Keys.PLAYBACK_SPEED] = speed.coerceIn(0.5f, 3.0f) }
+        ensureInitialized()
+        store.edit { it[Keys.PLAYBACK_SPEED] = speed.coerceIn(0.5f, 3.0f) }
     }
 
     suspend fun setWifiOnly(enabled: Boolean) {
-        context.dataStore.edit { it[Keys.WIFI_ONLY] = enabled }
+        ensureInitialized()
+        store.edit { it[Keys.WIFI_ONLY] = enabled }
+    }
+
+    suspend fun setOnboardingStep(step: OnboardingStep) {
+        ensureInitialized()
+        store.edit { it[Keys.ONBOARDING_STEP] = step.name }
+    }
+
+    suspend fun setOnboardingUseServer(useServer: Boolean?) {
+        ensureInitialized()
+        store.edit { prefs ->
+            if (useServer == null) {
+                prefs.remove(Keys.ONBOARDING_USE_SERVER)
+            } else {
+                prefs[Keys.ONBOARDING_USE_SERVER] = useServer.toString()
+            }
+        }
+    }
+
+    suspend fun completeOnboarding() {
+        ensureInitialized()
+        store.edit {
+            it[Keys.ONBOARDING_COMPLETED] = true
+            it[Keys.ONBOARDING_STEP] = OnboardingStep.SUMMARY.name
+        }
+    }
+
+    companion object {
+        private fun computeDefaultDownloadDir(context: Context): File {
+            val publicDownloads = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+            val candidate = File(publicDownloads, "RuBooks/Books")
+            if (runCatching { candidate.mkdirs(); candidate.canWrite() }.getOrDefault(false)) {
+                return candidate
+            }
+            return (context.getExternalFilesDir("Books") ?: File(context.filesDir, "Books")).apply {
+                mkdirs()
+            }
+        }
+
+        private fun computeDefaultWatchDir(context: Context): File {
+            val publicDownloads = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+            val candidate = File(publicDownloads, "RuBooks/WatchFolder")
+            if (runCatching { candidate.mkdirs(); candidate.canWrite() }.getOrDefault(false)) {
+                return candidate
+            }
+            return (context.getExternalFilesDir("WatchFolder") ?: File(context.filesDir, "WatchFolder")).apply {
+                mkdirs()
+            }
+        }
+
+        private fun hasExistingLocalCatalog(context: Context): Boolean {
+            val internalDb = File(context.filesDir, "catalog/rubooks_catalog.db")
+            if (internalDb.exists() && internalDb.length() > 1024L) return true
+            val externalDb = context.getExternalFilesDir(null)?.let { File(it, "catalog/rubooks_catalog.db") }
+            if (externalDb != null && externalDb.exists() && externalDb.length() > 1024L) return true
+            val downloadsDb = File(
+                Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
+                "RuBooks/rubooks_catalog.db",
+            )
+            return downloadsDb.exists() && downloadsDb.length() > 1024L
+        }
     }
 }

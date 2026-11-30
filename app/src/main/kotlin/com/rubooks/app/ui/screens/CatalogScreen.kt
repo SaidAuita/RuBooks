@@ -1,5 +1,6 @@
 package com.rubooks.app.ui.screens
 
+import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -59,6 +60,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -338,7 +340,7 @@ fun CatalogScreen(
                     CatalogBookCard(
                         book = book,
                         effectiveSeeders = effective.seeders,
-                        effectiveLeechers = effective.leechers,
+                        effectiveLeechers = if (effective.isPeersOnly) null else effective.leechers,
                         isSeedersFresh = effective.isFresh,
                         isCheckingSeeders = checkingTopicIds.contains(book.topicId),
                         homeStatus = homeTrackedMap[book.topicId]?.status,
@@ -355,13 +357,16 @@ fun CatalogScreen(
 private fun CatalogBookCard(
     book: CatalogBook,
     effectiveSeeders: Int,
-    effectiveLeechers: Int,
+    effectiveLeechers: Int?,
     isSeedersFresh: Boolean,
     isCheckingSeeders: Boolean,
     homeStatus: HomeBookStatus?,
     onCheckSeeders: () -> Unit,
     onClick: () -> Unit,
 ) {
+    var isTitleExpanded by rememberSaveable(book.topicId) { mutableStateOf(false) }
+    var isTitleOverflowing by remember(book.topicId) { mutableStateOf(false) }
+
     Card(
         modifier = Modifier
             .fillMaxWidth()
@@ -380,15 +385,30 @@ private fun CatalogBookCard(
                 modifier = Modifier.size(width = 70.dp, height = 98.dp),
             )
             Column(
-                modifier = Modifier.weight(1f),
+                modifier = Modifier
+                    .weight(1f)
+                    .animateContentSize(),
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
+                val titleModifier = if (isTitleOverflowing || isTitleExpanded) {
+                    Modifier
+                        .fillMaxWidth()
+                        .clickable { isTitleExpanded = !isTitleExpanded }
+                } else {
+                    Modifier.fillMaxWidth()
+                }
                 Text(
                     text = book.title,
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.SemiBold,
-                    maxLines = 2,
+                    maxLines = if (isTitleExpanded) Int.MAX_VALUE else 2,
                     overflow = TextOverflow.Ellipsis,
+                    onTextLayout = { layoutResult ->
+                        if (!isTitleExpanded) {
+                            isTitleOverflowing = layoutResult.hasVisualOverflow
+                        }
+                    },
+                    modifier = titleModifier,
                 )
                 if (book.author.isNotBlank()) {
                     Text(
@@ -460,6 +480,15 @@ private fun CatalogBookCard(
     }
 }
 
+private fun formatPeersCountLabel(seeders: Int, source: String): String =
+    if (seeders >= 30 && !source.equals("DHT", ignoreCase = true)) "30+ пиров" else "пиров $seeders"
+
+private fun formatPeersSourceNote(seeders: Int, source: String): String = when {
+    source.equals("DHT", ignoreCase = true) -> " (DHT)"
+    seeders >= 30 -> " (лимит анонса $source)"
+    else -> " ($source)"
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun BookDetailSheet(
@@ -469,6 +498,7 @@ fun BookDetailSheet(
     catalogBuiltAtMs: Long,
     seederFreshnessHours: Int,
     homeTracked: HomeTrackedBook?,
+    hasWatchTarget: Boolean,
     watchHostLabel: String,
     isSendingToHome: Boolean,
     sendingError: String?,
@@ -515,7 +545,7 @@ fun BookDetailSheet(
                     )
                     SeedersBadge(
                         seeders = effective.seeders,
-                        leechers = effective.leechers,
+                        leechers = if (effective.isPeersOnly) null else effective.leechers,
                         isFresh = effective.isFresh,
                         isChecking = liveSeeders?.isChecking == true,
                         onClick = if (book.hasMagnet) ({ onCheckSeeders(book) }) else null,
@@ -602,17 +632,20 @@ fun BookDetailSheet(
                                         append(" • ${liveSeeders.error}")
                                     }
                                 }
-                                liveSeeders != null && liveSeeders.source == "DHT" -> {
+                                liveSeeders != null && liveSeeders.isPeersOnly -> {
+                                    withStyle(SpanStyle(color = mutedColor)) { append("Сейчас онлайн: ") }
                                     if (liveSeeders.seeders > 0) {
-                                        withStyle(SpanStyle(color = mutedColor)) { append("Сейчас онлайн (DHT): ") }
                                         withStyle(SpanStyle(color = greenSeedColor, fontWeight = FontWeight.Bold)) {
-                                            append("пиров ${liveSeeders.seeders}")
+                                            append(formatPeersCountLabel(liveSeeders.seeders, liveSeeders.source))
+                                        }
+                                        withStyle(SpanStyle(color = mutedColor)) {
+                                            append(formatPeersSourceNote(liveSeeders.seeders, liveSeeders.source))
                                         }
                                     } else {
                                         withStyle(SpanStyle(color = redSeedColor, fontWeight = FontWeight.Bold)) {
-                                            append("Сидов 0")
+                                            append("Пиров 0")
                                         }
-                                        withStyle(SpanStyle(color = mutedColor)) { append(" (DHT)") }
+                                        withStyle(SpanStyle(color = mutedColor)) { append(" (${liveSeeders.source})") }
                                     }
                                 }
                                 liveSeeders != null -> {
@@ -639,14 +672,23 @@ fun BookDetailSheet(
                                         withStyle(SpanStyle(color = redSeedColor, fontWeight = FontWeight.Bold)) {
                                             append("Сидов 0")
                                         }
+                                    } else if (effective.isPeersOnly) {
+                                        withStyle(SpanStyle(color = greenSeedColor, fontWeight = FontWeight.Bold)) {
+                                            append(formatPeersCountLabel(effective.seeders, effective.source))
+                                        }
                                     } else {
                                         withStyle(SpanStyle(color = greenSeedColor, fontWeight = FontWeight.Bold)) {
-                                            append(if (effective.source == "DHT") "пиров ${effective.seeders}" else "сидов ${effective.seeders}")
+                                            append("сидов ${effective.seeders}")
                                         }
                                     }
                                     if (!effective.hasError && effective.source.isNotBlank()) {
+                                        val tail = if (effective.isPeersOnly) {
+                                            formatPeersSourceNote(effective.seeders, effective.source)
+                                        } else {
+                                            ", личей ${effective.leechers} (${effective.source})"
+                                        }
                                         withStyle(SpanStyle(color = mutedColor)) {
-                                            append(", личей ${effective.leechers} (${effective.source})")
+                                            append(tail)
                                         }
                                     }
                                 }
@@ -776,7 +818,7 @@ fun BookDetailSheet(
                                 Text(label)
                             }
                         }
-                        else -> {
+                        else -> if (hasWatchTarget) {
                             OutlinedButton(
                                 onClick = { onSendToHomeSeedbox(book) },
                                 modifier = Modifier.fillMaxWidth(),

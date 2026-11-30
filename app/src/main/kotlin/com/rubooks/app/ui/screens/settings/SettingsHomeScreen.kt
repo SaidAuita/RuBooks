@@ -1,0 +1,691 @@
+package com.rubooks.app.ui.screens.settings
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.CloudOff
+import androidx.compose.material.icons.rounded.Dns
+import androidx.compose.material.icons.rounded.Folder
+import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.LibraryBooks
+import androidx.compose.material.icons.rounded.MenuBook
+import androidx.compose.material.icons.rounded.PhotoLibrary
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TopAppBar
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.rubooks.app.BuildConfig
+import com.rubooks.app.data.model.CatalogDownloadState
+import com.rubooks.app.data.model.CatalogStats
+import com.rubooks.app.data.settings.AppSettings
+import com.rubooks.app.data.settings.ServerDraft
+import com.rubooks.app.data.settings.ServerProfile
+import com.rubooks.app.data.settings.ServerVerificationState
+import com.rubooks.app.data.settings.WatchTargetMode
+import java.text.NumberFormat
+import java.util.Locale
+
+enum class SettingsSection {
+    HOME,
+    SERVERS,
+    SERVER_EDITOR,
+    LIBRARY,
+    FOLDERS,
+    GENERAL,
+    ABOUT,
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun SettingsNavRoot(
+    stats: CatalogStats,
+    settings: AppSettings,
+    downloadState: CatalogDownloadState,
+    serverVerification: ServerVerificationState,
+    verifyingServerId: String?,
+    hasAllFilesAccess: Boolean,
+    getServerDraft: (String?) -> ServerDraft,
+    onClearServerVerification: () -> Unit,
+    onTestServerDraft: (ServerDraft) -> Unit,
+    onSaveServerDraft: (ServerDraft, onSaved: (ServerProfile) -> Unit) -> Unit,
+    onVerifyServerProfile: (String) -> Unit,
+    onSelectActiveServer: (String?) -> Unit,
+    onDuplicateServer: (String) -> Unit,
+    onDeleteServer: (String) -> Unit,
+    onPickWatchFolder: () -> Unit,
+    onClearWatchFolder: () -> Unit,
+    onImportDatabase: () -> Unit,
+    onImportCoversDb: () -> Unit,
+    onCheckCatalogUpdate: () -> Unit,
+    onDownloadCatalogWithCovers: () -> Unit,
+    onDownloadCatalogOnly: () -> Unit,
+    onDownloadCoversOnly: () -> Unit,
+    onDeleteCoversDb: () -> Unit,
+    onToggleShowCovers: (Boolean) -> Unit,
+    onReloadCatalog: () -> Unit,
+    onPickDownloadFolder: () -> Unit,
+    onResetDownloadFolderDefault: () -> Unit,
+    onAddLibraryFolder: () -> Unit,
+    onRemoveLibraryFolder: (String) -> Unit,
+    onRequestAllFilesAccess: () -> Unit,
+    onSeederFreshnessChange: (Int) -> Unit,
+    onToggleWifiOnly: (Boolean) -> Unit,
+    onReopenOnboarding: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    var section by rememberSaveable { mutableStateOf(SettingsSection.HOME) }
+    var editingServerId by rememberSaveable { mutableStateOf<String?>(null) }
+    var searchOpen by rememberSaveable { mutableStateOf(false) }
+    var searchQuery by rememberSaveable { mutableStateOf("") }
+
+    var editorDraft by remember(section, editingServerId) {
+        mutableStateOf(
+            if (section == SettingsSection.SERVER_EDITOR) {
+                getServerDraft(editingServerId)
+            } else {
+                ServerDraft()
+            },
+        )
+    }
+
+    val navigateBack: () -> Unit = {
+        when (section) {
+            SettingsSection.SERVER_EDITOR -> {
+                onClearServerVerification()
+                section = SettingsSection.SERVERS
+            }
+            SettingsSection.SERVERS,
+            SettingsSection.LIBRARY,
+            SettingsSection.FOLDERS,
+            SettingsSection.GENERAL,
+            SettingsSection.ABOUT,
+            -> {
+                section = SettingsSection.HOME
+            }
+            SettingsSection.HOME -> Unit
+        }
+    }
+
+    BackHandler(enabled = section != SettingsSection.HOME) {
+        navigateBack()
+    }
+
+    Scaffold(
+        modifier = modifier.fillMaxSize(),
+        topBar = {
+            TopAppBar(
+                title = {
+                    val title = when (section) {
+                        SettingsSection.HOME -> "Настройки"
+                        SettingsSection.SERVERS -> "Серверы"
+                        SettingsSection.SERVER_EDITOR -> if (editingServerId == null) "Новый сервер" else "Настройка сервера"
+                        SettingsSection.LIBRARY -> "Библиотека"
+                        SettingsSection.FOLDERS -> "Папки и загрузки"
+                        SettingsSection.GENERAL -> "Общие настройки"
+                        SettingsSection.ABOUT -> "О приложении"
+                    }
+                    Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                },
+                navigationIcon = {
+                    if (section != SettingsSection.HOME) {
+                        IconButton(onClick = navigateBack) {
+                            Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Назад")
+                        }
+                    }
+                },
+                actions = {
+                    when (section) {
+                        SettingsSection.HOME -> {
+                            IconButton(
+                                onClick = {
+                                    searchOpen = !searchOpen
+                                    if (!searchOpen) searchQuery = ""
+                                },
+                            ) {
+                                Icon(
+                                    imageVector = if (searchOpen) Icons.Rounded.Close else Icons.Rounded.Search,
+                                    contentDescription = "Поиск по настройкам",
+                                )
+                            }
+                        }
+                        SettingsSection.SERVERS -> {
+                            IconButton(
+                                onClick = {
+                                    onClearServerVerification()
+                                    editingServerId = null
+                                    editorDraft = getServerDraft(null)
+                                    section = SettingsSection.SERVER_EDITOR
+                                },
+                            ) {
+                                Icon(Icons.Rounded.Add, contentDescription = "Добавить сервер")
+                            }
+                        }
+                        SettingsSection.SERVER_EDITOR -> {
+                            IconButton(
+                                enabled = editorDraft.isValid,
+                                onClick = {
+                                    onSaveServerDraft(editorDraft) {
+                                        section = SettingsSection.SERVERS
+                                    }
+                                },
+                            ) {
+                                Icon(Icons.Rounded.Check, contentDescription = "Сохранить")
+                            }
+                        }
+                        else -> Unit
+                    }
+                },
+            )
+        },
+    ) { innerPadding ->
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding),
+        ) {
+            when (section) {
+                SettingsSection.HOME -> SettingsHomeScreen(
+                    stats = stats,
+                    settings = settings,
+                    downloadState = downloadState,
+                    searchOpen = searchOpen,
+                    searchQuery = searchQuery,
+                    onSearchQueryChange = { searchQuery = it },
+                    onOpenSection = { target -> section = target },
+                )
+                SettingsSection.SERVERS -> ServersListScreen(
+                    settings = settings,
+                    verifyingServerId = verifyingServerId,
+                    onSelectActiveServer = onSelectActiveServer,
+                    onVerifyServer = onVerifyServerProfile,
+                    onAddServer = {
+                        onClearServerVerification()
+                        editingServerId = null
+                        editorDraft = getServerDraft(null)
+                        section = SettingsSection.SERVER_EDITOR
+                    },
+                    onEditServer = { serverId ->
+                        onClearServerVerification()
+                        editingServerId = serverId
+                        editorDraft = getServerDraft(serverId)
+                        section = SettingsSection.SERVER_EDITOR
+                    },
+                    onDuplicateServer = onDuplicateServer,
+                    onDeleteServer = onDeleteServer,
+                    onPickWatchFolder = onPickWatchFolder,
+                    onClearWatchFolder = onClearWatchFolder,
+                )
+                SettingsSection.SERVER_EDITOR -> ServerEditorScreen(
+                    draft = editorDraft,
+                    verification = serverVerification,
+                    isExisting = editingServerId != null,
+                    onDraftChange = { editorDraft = it },
+                    onTestConnection = { onTestServerDraft(editorDraft) },
+                    onSave = {
+                        onSaveServerDraft(editorDraft) {
+                            section = SettingsSection.SERVERS
+                        }
+                    },
+                    onDelete = {
+                        editingServerId?.let { id ->
+                            onDeleteServer(id)
+                            section = SettingsSection.SERVERS
+                        }
+                    },
+                )
+                SettingsSection.LIBRARY -> LibrarySettingsSubScreen(
+                    stats = stats,
+                    downloadState = downloadState,
+                    onImportDatabase = onImportDatabase,
+                    onImportCoversDb = onImportCoversDb,
+                    onCheckCatalogUpdate = onCheckCatalogUpdate,
+                    onDownloadCatalogWithCovers = onDownloadCatalogWithCovers,
+                    onDownloadCatalogOnly = onDownloadCatalogOnly,
+                    onDownloadCoversOnly = onDownloadCoversOnly,
+                    onDeleteCoversDb = onDeleteCoversDb,
+                    onReloadCatalog = onReloadCatalog,
+                )
+                SettingsSection.FOLDERS -> FoldersSettingsSubScreen(
+                    settings = settings,
+                    hasAllFilesAccess = hasAllFilesAccess,
+                    onPickDownloadFolder = onPickDownloadFolder,
+                    onResetDownloadFolderDefault = onResetDownloadFolderDefault,
+                    onAddLibraryFolder = onAddLibraryFolder,
+                    onRemoveLibraryFolder = onRemoveLibraryFolder,
+                    onRequestAllFilesAccess = onRequestAllFilesAccess,
+                )
+                SettingsSection.GENERAL -> GeneralSettingsSubScreen(
+                    settings = settings,
+                    onToggleShowCovers = onToggleShowCovers,
+                    onToggleWifiOnly = onToggleWifiOnly,
+                    onSeederFreshnessChange = onSeederFreshnessChange,
+                    onReopenOnboarding = onReopenOnboarding,
+                )
+                SettingsSection.ABOUT -> AboutSettingsSubScreen(
+                    stats = stats,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SettingsHomeScreen(
+    stats: CatalogStats,
+    settings: AppSettings,
+    downloadState: CatalogDownloadState,
+    searchOpen: Boolean,
+    searchQuery: String,
+    onSearchQueryChange: (String) -> Unit,
+    onOpenSection: (SettingsSection) -> Unit,
+) {
+    val nf = remember { NumberFormat.getIntegerInstance(Locale("ru", "RU")) }
+    val q = searchQuery.trim().lowercase()
+    fun matches(vararg keywords: String): Boolean {
+        if (q.isEmpty()) return true
+        return keywords.any { it.contains(q) }
+    }
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        if (searchOpen) {
+            item {
+                OutlinedTextField(
+                    value = searchQuery,
+                    onValueChange = onSearchQueryChange,
+                    singleLine = true,
+                    placeholder = { Text("Поиск: сервер, smb, обложки, папки, wifi...") },
+                    leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(14.dp),
+                )
+            }
+        }
+
+        if (matches("сервер", "smb", "торрент", "дом", "работа", "watch", "torrent", "magnet", settings.activeServer?.name.orEmpty().lowercase())) {
+            item {
+                Card(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { onOpenSection(SettingsSection.SERVERS) },
+                    shape = RoundedCornerShape(20.dp),
+                    colors = CardDefaults.cardColors(
+                        containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                    ),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        SettingsSectionRowHeader(
+                            icon = Icons.Rounded.Dns,
+                            iconBg = Color(0xFF153B5E),
+                            iconTint = Color(0xFF5FB3FF),
+                            title = "Серверы",
+                            subtitle = "Подключение к торрент-серверам",
+                            badgeText = if (settings.servers.isNotEmpty()) "${settings.servers.size}" else null,
+                        )
+                        val active = settings.activeServer
+                        val statusBg = if (active != null && settings.watchTargetMode == WatchTargetMode.SMB) {
+                            Color(0xFF132E22)
+                        } else {
+                            MaterialTheme.colorScheme.surface.copy(alpha = 0.7f)
+                        }
+                        val statusBorder = if (active != null && settings.watchTargetMode == WatchTargetMode.SMB) {
+                            Color(0xFF2E6F4E)
+                        } else {
+                            MaterialTheme.colorScheme.outlineVariant
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = statusBg,
+                            border = BorderStroke(1.dp, statusBorder),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                if (active != null && settings.watchTargetMode == WatchTargetMode.SMB) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(10.dp)
+                                            .clip(CircleShape)
+                                            .background(Color(0xFF4CAF50)),
+                                    )
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "Активный: ${active.name}",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = Color(0xFFE0F2E9),
+                                        )
+                                        Text(
+                                            text = "${active.host}  •  ${active.type.title}  •  .${active.exportFormat.ext}",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = Color(0xFFA7D3BA),
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                } else if (settings.watchTargetMode == WatchTargetMode.LOCAL && settings.homeWatchFolderUri.isNotBlank()) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Folder,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "Локальная Watch-папка",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            fontWeight = FontWeight.SemiBold,
+                                        )
+                                        Text(
+                                            text = settings.homeWatchFolderLabel.ifBlank { "Выбрана" },
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                } else {
+                                    Icon(
+                                        imageVector = Icons.Rounded.CloudOff,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "Без удалённого сервера",
+                                            style = MaterialTheme.typography.labelLarge,
+                                        )
+                                        Text(
+                                            text = "Книги скачиваются напрямую на телефон",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if (matches("библиотека", "база", "каталог", "обложк", "github", "covers", "sqlite")) {
+            item {
+                Card(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { onOpenSection(SettingsSection.LIBRARY) },
+                    shape = RoundedCornerShape(20.dp),
+                    colors = CardDefaults.cardColors(
+                        containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                    ),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        val updateBadge = if (downloadState.hasCatalogUpdate || downloadState.hasCoversUpdate) "Обн." else null
+                        SettingsSectionRowHeader(
+                            icon = Icons.Rounded.LibraryBooks,
+                            iconBg = Color(0xFF33275E),
+                            iconTint = Color(0xFFB39DFF),
+                            title = "Библиотека",
+                            subtitle = "База книг и обложек",
+                            badgeText = updateBadge,
+                            badgeGreen = updateBadge != null,
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            LibraryStatMiniTile(
+                                icon = Icons.Rounded.MenuBook,
+                                value = if (stats.totalBooks > 0) nf.format(stats.totalBooks) else "Нет",
+                                label = "книг",
+                                modifier = Modifier.weight(1f),
+                            )
+                            LibraryStatMiniTile(
+                                icon = Icons.Rounded.PhotoLibrary,
+                                value = if (stats.coversDbCount > 0) nf.format(stats.coversDbCount) else "0",
+                                label = "обложек",
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        if (matches("папк", "загрузк", "хранилищ", "доступ", "файлы")) {
+            item {
+                val extraCount = settings.extraLibraryFolders.size
+                val summary = buildString {
+                    append(settings.downloadFolderPath)
+                    if (extraCount > 0) append("  •  +$extraCount доп.")
+                }
+                SettingsMenuCard(
+                    icon = Icons.Rounded.Folder,
+                    iconBg = Color(0xFF423615),
+                    iconTint = Color(0xFFF3C64F),
+                    title = "Папки и загрузки",
+                    subtitle = summary,
+                    onClick = { onOpenSection(SettingsSection.FOLDERS) },
+                )
+            }
+        }
+
+        if (matches("общие", "wifi", "сеть", "сид", "обложк", "мастер", "настройк")) {
+            item {
+                SettingsMenuCard(
+                    icon = Icons.Rounded.Settings,
+                    iconBg = Color(0xFF1F3846),
+                    iconTint = Color(0xFF7AD7F0),
+                    title = "Общие настройки",
+                    subtitle = "Обложки, сеть, актуальность сидов и мастер настройки",
+                    onClick = { onOpenSection(SettingsSection.GENERAL) },
+                )
+            }
+        }
+
+        if (matches("о прилож", "версия", "rubooks", BuildConfig.VERSION_NAME.lowercase())) {
+            item {
+                SettingsMenuCard(
+                    icon = Icons.Rounded.Info,
+                    iconBg = Color(0xFF2B2F36),
+                    iconTint = Color(0xFFB8C0CC),
+                    title = "О приложении",
+                    subtitle = "RuBooks v${BuildConfig.VERSION_NAME} (сборка ${BuildConfig.VERSION_CODE})",
+                    onClick = { onOpenSection(SettingsSection.ABOUT) },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SettingsSectionRowHeader(
+    icon: ImageVector,
+    iconBg: Color,
+    iconTint: Color,
+    title: String,
+    subtitle: String,
+    badgeText: String? = null,
+    badgeGreen: Boolean = false,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Box(
+            modifier = Modifier
+                .size(44.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .background(iconBg),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = iconTint,
+                modifier = Modifier.size(22.dp),
+            )
+        }
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold,
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        if (!badgeText.isNullOrBlank()) {
+            Surface(
+                shape = CircleShape,
+                color = if (badgeGreen) Color(0xFF2E7D32) else MaterialTheme.colorScheme.surface,
+            ) {
+                Text(
+                    text = badgeText,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = if (badgeGreen) Color.White else MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp),
+                )
+            }
+        }
+        Icon(
+            imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+}
+
+@Composable
+private fun SettingsMenuCard(
+    icon: ImageVector,
+    iconBg: Color,
+    iconTint: Color,
+    title: String,
+    subtitle: String,
+    onClick: () -> Unit,
+) {
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick),
+        shape = RoundedCornerShape(20.dp),
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+        ),
+    ) {
+        Box(modifier = Modifier.padding(16.dp)) {
+            SettingsSectionRowHeader(
+                icon = icon,
+                iconBg = iconBg,
+                iconTint = iconTint,
+                title = title,
+                subtitle = subtitle,
+            )
+        }
+    }
+}
+
+@Composable
+private fun LibraryStatMiniTile(
+    icon: ImageVector,
+    value: String,
+    label: String,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        modifier = modifier,
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.7f),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(18.dp),
+            )
+            Column {
+                Text(
+                    text = value,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+    }
+}

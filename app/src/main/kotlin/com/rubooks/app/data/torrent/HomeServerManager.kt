@@ -365,6 +365,20 @@ class HomeServerManager(
         reloadTrackedFromDb()
     }
 
+    fun onActiveServerChanged() {
+        _remoteBooks.value = emptyList()
+        _lastError.value = null
+        _lastCheckedAtMs.value = 0L
+        scope.launch {
+            val settings = settingsRepository.getSnapshot()
+            if (settings.toCompletedSmbConfig() != null) {
+                checkCompletedFolder(notifyNewReady = false)
+            } else {
+                syncBackgroundWorker(false)
+            }
+        }
+    }
+
     private fun updateCopyJob(job: SmbCopyProgress) {
         val current = _copyJobs.value.toMutableList()
         val idx = current.indexOfFirst { it.key == job.key }
