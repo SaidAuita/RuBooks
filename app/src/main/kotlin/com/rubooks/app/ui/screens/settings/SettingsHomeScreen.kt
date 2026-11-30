@@ -115,6 +115,8 @@ fun SettingsNavRoot(
     onRequestAllFilesAccess: () -> Unit,
     onSeederFreshnessChange: (Int) -> Unit,
     onToggleWifiOnly: (Boolean) -> Unit,
+    onExportSettings: () -> Unit,
+    onImportSettings: () -> Unit,
     onReopenOnboarding: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -304,6 +306,8 @@ fun SettingsNavRoot(
                     onToggleShowCovers = onToggleShowCovers,
                     onToggleWifiOnly = onToggleWifiOnly,
                     onSeederFreshnessChange = onSeederFreshnessChange,
+                    onExportSettings = onExportSettings,
+                    onImportSettings = onImportSettings,
                     onReopenOnboarding = onReopenOnboarding,
                 )
                 SettingsSection.ABOUT -> AboutSettingsSubScreen(
@@ -529,14 +533,14 @@ private fun SettingsHomeScreen(
             }
         }
 
-        if (matches("общие", "wifi", "сеть", "сид", "обложк", "мастер", "настройк")) {
+        if (matches("общие", "wifi", "сеть", "сид", "обложк", "мастер", "настройк", "экспорт", "импорт", "бэкап", "резерв", "json", "перенос")) {
             item {
                 SettingsMenuCard(
                     icon = Icons.Rounded.Settings,
                     iconBg = Color(0xFF1F3846),
                     iconTint = Color(0xFF7AD7F0),
                     title = "Общие настройки",
-                    subtitle = "Обложки, сеть, актуальность сидов и мастер настройки",
+                    subtitle = "Обложки, сеть, сиды, экспорт/импорт JSON и мастер",
                     onClick = { onOpenSection(SettingsSection.GENERAL) },
                 )
             }

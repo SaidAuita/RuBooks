@@ -122,8 +122,10 @@ private fun RuBooksRoot(viewModel: MainViewModel) {
     val isCheckingHomeServer by viewModel.isCheckingHomeServer.collectAsStateWithLifecycle()
     val homeServerError by viewModel.homeServerError.collectAsStateWithLifecycle()
     val lastHomeCheckedAtMs by viewModel.lastHomeCheckedAtMs.collectAsStateWithLifecycle()
+    val isServerBooksFromCache by viewModel.isServerBooksFromCache.collectAsStateWithLifecycle()
     val sendingToHomeTopicIds by viewModel.sendingToHomeTopicIds.collectAsStateWithLifecycle()
     val sendingErrorsByTopic by viewModel.sendingErrorsByTopic.collectAsStateWithLifecycle()
+    val fetchingFromServerTopicIds by viewModel.fetchingFromServerTopicIds.collectAsStateWithLifecycle()
     val catalogDownloadState by viewModel.catalogDownloadState.collectAsStateWithLifecycle()
     val liveSeederChecks by viewModel.liveSeederChecks.collectAsStateWithLifecycle()
     val checkingTopicIds by viewModel.checkingTopicIds.collectAsStateWithLifecycle()
@@ -194,6 +196,25 @@ private fun RuBooksRoot(viewModel: MainViewModel) {
         if (uri != null) viewModel.importCoversDb(uri)
     }
 
+    val exportSettingsPicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/json"),
+    ) { uri ->
+        if (uri != null) viewModel.exportSettingsToUri(uri)
+    }
+
+    val importSettingsPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) viewModel.importSettingsFromUri(uri)
+    }
+
+    val launchExportSettings: () -> Unit = {
+        val dateTag = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(java.util.Date())
+        exportSettingsPicker.launch("rubooks-settings-$dateTag.json")
+    }
+
+    val launchImportSettings: () -> Unit = {
+        importSettingsPicker.launch(arrayOf("application/json", "text/plain", "*/*"))
+    }
+
     val downloadFolderPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
         if (uri != null) {
             runCatching {
@@ -259,6 +280,7 @@ private fun RuBooksRoot(viewModel: MainViewModel) {
                 onClearServerVerification = viewModel::clearServerVerificationStatus,
                 onSaveServerAndContinue = viewModel::saveOnboardingServerAndContinue,
                 onCompleteOnboarding = viewModel::completeOnboarding,
+                onImportSettings = launchImportSettings,
             )
             return@CompositionLocalProvider
         }
@@ -411,6 +433,10 @@ private fun RuBooksRoot(viewModel: MainViewModel) {
                     isCheckingHomeServer = isCheckingHomeServer,
                     lastHomeCheckedAtMs = lastHomeCheckedAtMs,
                     homeServerError = homeServerError,
+                    serverSortOrder = settings.serverSortOrder,
+                    serverOnlyFolders = settings.serverOnlyFolders,
+                    onServerSortOrderChange = viewModel::setServerSortOrder,
+                    onServerOnlyFoldersChange = viewModel::setServerOnlyFolders,
                     onPause = viewModel::pauseTorrent,
                     onResume = viewModel::resumeTorrent,
                     onDelete = viewModel::deleteTorrent,
@@ -440,14 +466,19 @@ private fun RuBooksRoot(viewModel: MainViewModel) {
                     smbCopyJobs = smbCopyJobs,
                     isCheckingHomeServer = isCheckingHomeServer,
                     lastHomeCheckedAtMs = lastHomeCheckedAtMs,
+                    isServerBooksFromCache = isServerBooksFromCache,
                     homeServerError = homeServerError,
+                    serverSortOrder = settings.serverSortOrder,
+                    serverOnlyFolders = settings.serverOnlyFolders,
+                    onServerSortOrderChange = viewModel::setServerSortOrder,
+                    onServerOnlyFoldersChange = viewModel::setServerOnlyFolders,
                     onRefresh = viewModel::refreshLibrary,
                     onAddFolder = { libraryFolderPicker.launch(null) },
                     onPlayBook = { book ->
                         viewModel.playLocalBook(book)
                         showFullPlayer = true
                     },
-                    onRefreshServer = viewModel::refreshHomeServer,
+                    onRefreshServer = { forceFull -> viewModel.refreshHomeServer(forceFullScan = forceFull) },
                     onPlayRemoteBook = { remote ->
                         viewModel.playRemoteServerBook(remote)
                         showFullPlayer = true
@@ -488,6 +519,8 @@ private fun RuBooksRoot(viewModel: MainViewModel) {
                     onRequestAllFilesAccess = openAllFilesPermission,
                     onSeederFreshnessChange = viewModel::setSeederFreshnessHours,
                     onToggleWifiOnly = viewModel::setWifiOnly,
+                    onExportSettings = launchExportSettings,
+                    onImportSettings = launchImportSettings,
                     onReopenOnboarding = viewModel::reopenOnboarding,
                 )
             }
@@ -495,6 +528,8 @@ private fun RuBooksRoot(viewModel: MainViewModel) {
     }
 
     selectedBook?.let { book ->
+        val activeCopyJob = smbCopyJobs.firstOrNull { !it.isFinished && it.topicId == book.topicId }
+            ?: smbCopyJobs.firstOrNull { it.topicId == book.topicId }
         BookDetailSheet(
             book = book,
             liveSeeders = liveSeeders,
@@ -506,6 +541,8 @@ private fun RuBooksRoot(viewModel: MainViewModel) {
             watchHostLabel = watchHostLabel,
             isSendingToHome = sendingToHomeTopicIds.contains(book.topicId),
             sendingError = sendingErrorsByTopic[book.topicId],
+            isFetchingFromServer = fetchingFromServerTopicIds.contains(book.topicId),
+            smbCopyJob = activeCopyJob,
             onDismiss = viewModel::closeBookDetails,
             onCheckSeeders = viewModel::checkLiveSeeders,
             onStartDownload = {

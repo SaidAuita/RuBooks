@@ -5,6 +5,7 @@ import android.util.Log
 import com.hierynomus.msdtyp.AccessMask
 import com.hierynomus.mserref.NtStatus
 import com.hierynomus.msfscc.FileAttributes
+import com.hierynomus.msfscc.fileinformation.FileIdBothDirectoryInformation
 import com.hierynomus.mssmb2.SMB2CreateDisposition
 import com.hierynomus.mssmb2.SMB2CreateOptions
 import com.hierynomus.mssmb2.SMB2ShareAccess
@@ -242,7 +243,11 @@ class SmbWatchClient {
         )
     }
 
-    suspend fun scanCompletedBooks(config: SmbWatchConfig): Result<List<RemoteServerBook>> = withContext(Dispatchers.IO) {
+    suspend fun scanCompletedBooks(
+        config: SmbWatchConfig,
+        cachedByRelPath: Map<String, RemoteServerBook> = emptyMap(),
+        forceFullScan: Boolean = false,
+    ): Result<List<RemoteServerBook>> = withContext(Dispatchers.IO) {
         runCatching {
             withDiskShare(config) { disk, subDir, _ ->
                 if (subDir.isNotEmpty() && !disk.folderExists(subDir)) {
@@ -255,7 +260,20 @@ class SmbWatchClient {
                 for (entry in topEntries) {
                     val isDir = (entry.fileAttributes and FileAttributes.FILE_ATTRIBUTE_DIRECTORY.value) != 0L
                     val entryRel = joinSmbPath(subDir, entry.fileName)
+                    val entryMtime = extractEntryModifiedMs(entry)
+
                     if (isDir) {
+                        val cachedDirect = if (!forceFullScan) cachedByRelPath[entryRel] else null
+                        if (cachedDirect != null &&
+                            cachedDirect.isDirectory &&
+                            cachedDirect.dirModifiedAtMs > 0L &&
+                            cachedDirect.dirModifiedAtMs == entryMtime &&
+                            cachedDirect.files.isNotEmpty()
+                        ) {
+                            results.add(cachedDirect)
+                            continue
+                        }
+
                         val subEntries = runCatching {
                             disk.list(entryRel).filter { it.fileName != "." && it.fileName != ".." && !it.fileName.startsWith(".") }
                         }.getOrDefault(emptyList())
@@ -273,13 +291,26 @@ class SmbWatchClient {
                         if (looksLikeCollectionFolder) {
                             for (child in subDirs) {
                                 val childRel = joinSmbPath(entryRel, child.fileName)
+                                val childMtime = extractEntryModifiedMs(child)
+                                val cachedChild = if (!forceFullScan) cachedByRelPath[childRel] else null
+                                if (cachedChild != null &&
+                                    cachedChild.isDirectory &&
+                                    cachedChild.dirModifiedAtMs > 0L &&
+                                    cachedChild.dirModifiedAtMs == childMtime &&
+                                    cachedChild.files.isNotEmpty()
+                                ) {
+                                    results.add(cachedChild)
+                                    continue
+                                }
                                 val collected = mutableListOf<RemoteServerAudioFile>()
+                                val maxAudioMtime = LongArray(1)
                                 val hasTemp = collectRemoteAudioFiles(
                                     disk = disk,
                                     dirRelPath = childRel,
                                     baseRelPath = childRel,
                                     depth = 0,
                                     out = collected,
+                                    maxModifiedOut = maxAudioMtime,
                                 )
                                 if (!hasTemp && collected.isNotEmpty()) {
                                     val sorted = collected.sortedWith { a, b ->
@@ -292,18 +323,22 @@ class SmbWatchClient {
                                             isDirectory = true,
                                             totalSizeBytes = sorted.sumOf { it.sizeBytes },
                                             files = sorted,
+                                            modifiedAtMs = maxOf(childMtime, maxAudioMtime[0]),
+                                            dirModifiedAtMs = childMtime,
                                         ),
                                     )
                                 }
                             }
                         } else {
                             val collected = mutableListOf<RemoteServerAudioFile>()
+                            val maxAudioMtime = LongArray(1)
                             val hasTemp = collectRemoteAudioFiles(
                                 disk = disk,
                                 dirRelPath = entryRel,
                                 baseRelPath = entryRel,
                                 depth = 0,
                                 out = collected,
+                                maxModifiedOut = maxAudioMtime,
                             )
                             if (!hasTemp && collected.isNotEmpty()) {
                                 val sorted = collected.sortedWith { a, b ->
@@ -316,6 +351,8 @@ class SmbWatchClient {
                                         isDirectory = true,
                                         totalSizeBytes = sorted.sumOf { it.sizeBytes },
                                         files = sorted,
+                                        modifiedAtMs = maxOf(entryMtime, maxAudioMtime[0]),
+                                        dirModifiedAtMs = entryMtime,
                                     ),
                                 )
                             }
@@ -334,11 +371,13 @@ class SmbWatchClient {
                                         sizeBytes = entry.endOfFile,
                                     ),
                                 ),
+                                modifiedAtMs = entryMtime,
+                                dirModifiedAtMs = entryMtime,
                             ),
                         )
                     }
                 }
-                results.sortedWith { a, b -> AudioFileFormats.naturalCompare(a.name, b.name) }
+                results
             }
         }.fold(
             onSuccess = { Result.success(it) },
@@ -510,12 +549,19 @@ class SmbWatchClient {
         )
     }
 
+    private fun extractEntryModifiedMs(entry: FileIdBothDirectoryInformation): Long {
+        val writeMs = runCatching { entry.lastWriteTime.toEpochMillis() }.getOrDefault(0L).coerceAtLeast(0L)
+        val changeMs = runCatching { entry.changeTime.toEpochMillis() }.getOrDefault(0L).coerceAtLeast(0L)
+        return maxOf(writeMs, changeMs)
+    }
+
     private fun collectRemoteAudioFiles(
         disk: DiskShare,
         dirRelPath: String,
         baseRelPath: String,
         depth: Int,
         out: MutableList<RemoteServerAudioFile>,
+        maxModifiedOut: LongArray = LongArray(1),
     ): Boolean {
         if (depth > 3) return false
         val entries = runCatching { disk.list(dirRelPath) }.getOrNull() ?: return false
@@ -526,10 +572,12 @@ class SmbWatchClient {
             if (lower.endsWith(".!qb") || lower.endsWith(".part") || lower.endsWith(".!ut") || lower.endsWith(".crdownload")) {
                 return true // Torrent client has not finished downloading this folder yet.
             }
+            val mtime = extractEntryModifiedMs(entry)
+            if (mtime > maxModifiedOut[0]) maxModifiedOut[0] = mtime
             val isDir = (entry.fileAttributes and FileAttributes.FILE_ATTRIBUTE_DIRECTORY.value) != 0L
             val childPath = "$dirRelPath\\$name"
             if (isDir) {
-                if (collectRemoteAudioFiles(disk, childPath, baseRelPath, depth + 1, out)) {
+                if (collectRemoteAudioFiles(disk, childPath, baseRelPath, depth + 1, out, maxModifiedOut)) {
                     return true
                 }
             } else if (AudioFileFormats.isAudioFile(name) && entry.endOfFile > 0L) {

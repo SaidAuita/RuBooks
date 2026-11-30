@@ -25,6 +25,7 @@ import androidx.compose.material.icons.rounded.AutoStories
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Dns
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.Smartphone
 import androidx.compose.material3.Button
@@ -84,6 +85,7 @@ fun OnboardingFlowScreen(
     onClearServerVerification: () -> Unit,
     onSaveServerAndContinue: (ServerDraft) -> Unit,
     onCompleteOnboarding: () -> Unit,
+    onImportSettings: () -> Unit = {},
 ) {
     val step = settings.onboardingStep
     var serverDraft by remember(step, settings.activeServerId) {
@@ -166,6 +168,7 @@ fun OnboardingFlowScreen(
             when (step) {
                 OnboardingStep.WELCOME -> WelcomeStep(
                     onStart = { onStepChange(OnboardingStep.FOLDERS) },
+                    onImportSettings = onImportSettings,
                     modifier = Modifier.weight(1f),
                 )
 
@@ -211,6 +214,7 @@ fun OnboardingFlowScreen(
 @Composable
 private fun WelcomeStep(
     onStart: () -> Unit,
+    onImportSettings: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     Column(
@@ -267,14 +271,30 @@ private fun WelcomeStep(
             }
         }
 
-        Button(
-            onClick = onStart,
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(52.dp),
-            shape = RoundedCornerShape(14.dp),
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Text("Начать настройку", style = MaterialTheme.typography.titleMedium)
+            Button(
+                onClick = onStart,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(52.dp),
+                shape = RoundedCornerShape(14.dp),
+            ) {
+                Text("Начать настройку", style = MaterialTheme.typography.titleMedium)
+            }
+            OutlinedButton(
+                onClick = onImportSettings,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp),
+                shape = RoundedCornerShape(14.dp),
+            ) {
+                Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Text("Восстановить настройки из JSON")
+            }
         }
     }
 }

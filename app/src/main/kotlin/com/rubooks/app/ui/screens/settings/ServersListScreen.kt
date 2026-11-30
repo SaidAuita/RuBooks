@@ -510,7 +510,9 @@ private fun ServerPathPreviewRow(
             text = label,
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.width(72.dp),
+            maxLines = 1,
+            softWrap = false,
+            modifier = Modifier.width(84.dp),
         )
         Text(
             text = value,

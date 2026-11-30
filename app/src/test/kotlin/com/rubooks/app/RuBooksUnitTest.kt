@@ -9,12 +9,15 @@ import com.rubooks.app.data.catalog.CatalogRepository
 import com.rubooks.app.data.catalog.DescriptionSpanStyle
 import com.rubooks.app.data.catalog.RichDescriptionParser
 import com.rubooks.app.data.library.AudioFileFormats
+import com.rubooks.app.data.library.RemoteServerCacheStore
 import com.rubooks.app.data.library.SavedSeederCheck
 import com.rubooks.app.data.model.HomeTrackedBook
 import com.rubooks.app.data.model.LocalChapter
 import com.rubooks.app.data.model.RemoteServerAudioFile
 import com.rubooks.app.data.model.RemoteServerBook
+import com.rubooks.app.data.model.RemoteServerBooksHelper
 import com.rubooks.app.data.model.SeederFreshnessHelper
+import com.rubooks.app.data.model.ServerBookSortOrder
 import com.rubooks.app.data.model.SortOrder
 import com.rubooks.app.data.settings.AppSettings
 import com.rubooks.app.data.settings.InMemoryServerSecretStore
@@ -440,5 +443,145 @@ class RuBooksUnitTest {
         repo2.deleteServerProfile(work.id)
         assertEquals("", secretStore.getPassword(work.id))
         assertEquals(2, repo2.getSnapshot().servers.size)
+
+        // Persist server list preferences
+        assertEquals(ServerBookSortOrder.RECENT, repo2.getSnapshot().serverSortOrder)
+        assertFalse(repo2.getSnapshot().serverOnlyFolders)
+        repo2.setServerSortOrder(ServerBookSortOrder.SIZE)
+        repo2.setServerOnlyFolders(true)
+        assertEquals(ServerBookSortOrder.SIZE, repo2.getSnapshot().serverSortOrder)
+        assertTrue(repo2.getSnapshot().serverOnlyFolders)
+    }
+
+    @Test
+    fun `remoteServerBooksHelper sorts by recent date and filters folders`() {
+        val list = listOf(
+            RemoteServerBook("OldFolder", "OldFolder", isDirectory = true, totalSizeBytes = 500, files = emptyList(), modifiedAtMs = 1000L),
+            RemoteServerBook("RootTrack", "RootTrack.mp3", isDirectory = false, totalSizeBytes = 200, files = emptyList(), modifiedAtMs = 5000L),
+            RemoteServerBook("NewFolder", "NewFolder", isDirectory = true, totalSizeBytes = 300, files = emptyList(), modifiedAtMs = 3000L),
+        )
+        val recentAll = RemoteServerBooksHelper.filterAndSort(list, onlyFolders = false, ServerBookSortOrder.RECENT)
+        assertEquals(listOf("RootTrack", "NewFolder", "OldFolder"), recentAll.map { it.name })
+
+        val recentFolders = RemoteServerBooksHelper.filterAndSort(list, onlyFolders = true, ServerBookSortOrder.RECENT)
+        assertEquals(listOf("NewFolder", "OldFolder"), recentFolders.map { it.name })
+
+        val bySizeFolders = RemoteServerBooksHelper.filterAndSort(list, onlyFolders = true, ServerBookSortOrder.SIZE)
+        assertEquals(listOf("OldFolder", "NewFolder"), bySizeFolders.map { it.name })
+
+        val byName = RemoteServerBooksHelper.filterAndSort(list, onlyFolders = false, ServerBookSortOrder.NAME)
+        assertEquals(listOf("NewFolder", "OldFolder", "RootTrack"), byName.map { it.name })
+    }
+
+    @Test
+    fun `settings export and import roundtrip preserves servers passwords folders and filters`() = runTest {
+        val srcStore = InMemoryPreferencesDataStore()
+        val srcSecrets = InMemoryServerSecretStore()
+        val srcRepo = SettingsRepository(
+            store = srcStore,
+            secretStore = srcSecrets,
+            defaultDownloadPathProvider = { "/storage/emulated/0/Download/RuBooks/Books" },
+            defaultWatchPathProvider = { "/storage/emulated/0/Download/RuBooks/WatchFolder" },
+            existingLocalDataChecker = { false },
+        )
+
+        srcRepo.setDownloadFolder("/storage/emulated/0/AudioBooks")
+        srcRepo.addExtraLibraryFolder("/storage/emulated/0/Music/Books")
+        srcRepo.setShowCovers(false)
+        srcRepo.setWifiOnly(true)
+        srcRepo.setSeederFreshnessHours(72)
+        srcRepo.setPlaybackSpeed(1.5f)
+        srcRepo.setServerSortOrder(ServerBookSortOrder.NAME)
+        srcRepo.setServerOnlyFolders(true)
+        val dom = srcRepo.saveServerProfile(
+            ServerDraft(
+                name = "Дом",
+                host = "192.168.1.30",
+                share = "torrent",
+                inboxSubPath = ".inbox",
+                username = "said",
+                password = "secret_dom_pass",
+                completedPath = "done",
+                exportFormat = WatchExportFormat.TORRENT,
+                setAsActive = true,
+            ),
+        )
+        srcRepo.completeOnboarding()
+
+        val exportedJson = srcRepo.exportSettingsToJson(appVersionName = "1.10", appVersionCode = 111)
+        assertTrue(exportedJson.contains("secret_dom_pass"))
+        assertTrue(exportedJson.contains("192.168.1.30"))
+
+        val dstStore = InMemoryPreferencesDataStore()
+        val dstSecrets = InMemoryServerSecretStore()
+        val dstRepo = SettingsRepository(
+            store = dstStore,
+            secretStore = dstSecrets,
+            defaultDownloadPathProvider = { "/storage/emulated/0/Download/RuBooks/Books" },
+            defaultWatchPathProvider = { "/storage/emulated/0/Download/RuBooks/WatchFolder" },
+            existingLocalDataChecker = { false },
+        )
+
+        val importResult = dstRepo.importSettingsFromJson(exportedJson)
+        assertTrue(importResult.isSuccess)
+        val summary = importResult.getOrThrow()
+        assertEquals(1, summary.serverCount)
+        assertEquals(1, summary.extraFolderCount)
+        assertEquals("Дом", summary.activeServerName)
+
+        val restored = dstRepo.getSnapshot()
+        assertTrue(restored.onboardingCompleted)
+        assertEquals("/storage/emulated/0/AudioBooks", restored.downloadFolderPath)
+        assertEquals(setOf("/storage/emulated/0/Music/Books"), restored.extraLibraryFolders)
+        assertFalse(restored.showCovers)
+        assertTrue(restored.wifiOnly)
+        assertEquals(72, restored.seederFreshnessHours)
+        assertEquals(1.5f, restored.playbackSpeed)
+        assertEquals(ServerBookSortOrder.NAME, restored.serverSortOrder)
+        assertTrue(restored.serverOnlyFolders)
+        assertEquals(dom.id, restored.activeServerId)
+        assertEquals("secret_dom_pass", restored.smbPassword)
+        assertEquals("secret_dom_pass", dstSecrets.getPassword(dom.id))
+        assertEquals("done", restored.smbCompletedPath)
+
+        // Invalid or empty JSON is rejected safely
+        assertTrue(dstRepo.importSettingsFromJson("").isFailure)
+        assertTrue(dstRepo.importSettingsFromJson("{\"unrelated\": 123}").isFailure)
+    }
+
+    @Test
+    fun `remoteServerCacheStore persists large catalogs without size limit`() {
+        val tempDir = kotlin.io.path.createTempDirectory("rubooks_srv_cache").toFile()
+        try {
+            val store = RemoteServerCacheStore(tempDir)
+            val hugeList = (1..2500).map { i ->
+                RemoteServerBook(
+                    name = "Автор $i - Большая книга $i",
+                    relativePath = "books/author_$i/book_$i",
+                    isDirectory = true,
+                    totalSizeBytes = i * 1024L,
+                    files = (1..4).map { ch ->
+                        RemoteServerAudioFile(
+                            name = "0$ch.mp3",
+                            relativePath = "books/author_$i/book_$i/0$ch.mp3",
+                            sizeBytes = 256L,
+                        )
+                    },
+                    modifiedAtMs = 1_700_000_000_000L + i,
+                    dirModifiedAtMs = 1_700_000_000_000L + i,
+                )
+            }
+            store.save("192.168.0.3|toorent_ready|", hugeList, 123456789L)
+            val loaded = store.load("192.168.0.3|toorent_ready|")
+            assertNotNull(loaded)
+            assertEquals(2500, loaded?.books?.size)
+            assertEquals(123456789L, loaded?.cachedAtMs)
+            assertEquals("books/author_2500/book_2500", loaded?.books?.last()?.relativePath)
+
+            store.clear("192.168.0.3|toorent_ready|")
+            assertNull(store.load("192.168.0.3|toorent_ready|"))
+        } finally {
+            tempDir.deleteRecursively()
+        }
     }
 }

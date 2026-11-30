@@ -7,18 +7,25 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.MenuBook
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -44,6 +51,8 @@ import coil3.compose.SubcomposeAsyncImage
 import com.rubooks.app.RuBooksApp
 import com.rubooks.app.data.catalog.DescriptionSpanStyle
 import com.rubooks.app.data.catalog.RichDescriptionParser
+import com.rubooks.app.data.model.ServerBookSortOrder
+import com.rubooks.app.data.model.SmbCopyProgress
 
 val LocalShowCovers = compositionLocalOf { true }
 
@@ -234,4 +243,84 @@ fun FormattedDescriptionText(
         style = baseStyle,
         modifier = modifier,
     )
+}
+
+fun formatSmbCopyStatus(job: SmbCopyProgress): String {
+    if (job.copiedBytes <= 0L && job.filesDone == 0) {
+        return "Подключаюсь к серверу (${job.totalFiles} ф.)..."
+    }
+    val pct = (job.progress * 100).toInt()
+    val speed = if (job.speedBytesPerSec > 0L) " • ${formatBytes(job.speedBytesPerSec)}/с" else ""
+    return "Копирование: $pct% (${formatBytes(job.copiedBytes)} / ${formatBytes(job.totalBytes)})$speed"
+}
+
+@Composable
+fun ServerBooksFilterBar(
+    onlyFolders: Boolean,
+    sortOrder: ServerBookSortOrder,
+    onOnlyFoldersChange: (Boolean) -> Unit,
+    onSortOrderChange: (ServerBookSortOrder) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val activeGreenBg = Color(0xFF2E7D32)
+    val activeGreenBorder = Color(0xFF4CAF50)
+    val greenChipColors = FilterChipDefaults.filterChipColors(
+        selectedContainerColor = activeGreenBg,
+        selectedLabelColor = Color.White,
+        selectedLeadingIconColor = Color.White,
+    )
+
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        FilterChip(
+            selected = onlyFolders,
+            onClick = { onOnlyFoldersChange(!onlyFolders) },
+            colors = greenChipColors,
+            border = FilterChipDefaults.filterChipBorder(
+                enabled = true,
+                selected = onlyFolders,
+                selectedBorderColor = activeGreenBorder,
+                selectedBorderWidth = 1.dp,
+            ),
+            leadingIcon = {
+                Icon(
+                    imageVector = Icons.Rounded.Folder,
+                    contentDescription = null,
+                    modifier = Modifier.size(16.dp),
+                )
+            },
+            label = { Text("Только папки", maxLines = 1) },
+        )
+        ServerBookSortOrder.entries.forEach { order ->
+            val isSelected = sortOrder == order
+            FilterChip(
+                selected = isSelected,
+                onClick = { onSortOrderChange(order) },
+                colors = greenChipColors,
+                border = FilterChipDefaults.filterChipBorder(
+                    enabled = true,
+                    selected = isSelected,
+                    selectedBorderColor = activeGreenBorder,
+                    selectedBorderWidth = 1.dp,
+                ),
+                leadingIcon = if (isSelected) {
+                    {
+                        Icon(
+                            imageVector = Icons.Rounded.Check,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    }
+                } else {
+                    null
+                },
+                label = { Text(order.label, maxLines = 1) },
+            )
+        }
+    }
 }

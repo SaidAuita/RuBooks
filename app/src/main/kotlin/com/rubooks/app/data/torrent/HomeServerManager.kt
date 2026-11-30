@@ -23,6 +23,7 @@ import com.rubooks.app.data.model.HomeTrackedBook
 import com.rubooks.app.data.model.RemoteServerBook
 import com.rubooks.app.data.model.SmbCopyProgress
 import com.rubooks.app.data.settings.SettingsRepository
+import com.rubooks.app.data.settings.SmbWatchConfig
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -135,6 +136,9 @@ class HomeServerManager(
     private val _lastCheckedAtMs = MutableStateFlow(0L)
     val lastCheckedAtMs: StateFlow<Long> = _lastCheckedAtMs.asStateFlow()
 
+    private val _isFromCache = MutableStateFlow(false)
+    val isFromCache: StateFlow<Boolean> = _isFromCache.asStateFlow()
+
     private var watcherJob: Job? = null
     private val checkMutex = Mutex()
     private var onLibraryUpdated: (() -> Unit)? = null
@@ -144,7 +148,10 @@ class HomeServerManager(
     }
 
     fun start() {
-        scope.launch { reloadTrackedFromDb() }
+        scope.launch {
+            reloadTrackedFromDb()
+            loadCachedRemoteBooks()
+        }
         if (watcherJob == null) {
             watcherJob = scope.launch {
                 while (isActive) {
@@ -168,7 +175,53 @@ class HomeServerManager(
         }
     }
 
-    suspend fun checkCompletedFolder(notifyNewReady: Boolean = false, waitIfRunning: Boolean = false): Result<Int> {
+    suspend fun loadCachedRemoteBooks() {
+        runCatching {
+            val cfg = settingsRepository.getSnapshot().toCompletedSmbConfig() ?: return
+            val cached = userDatabase.getRemoteServerCache(cacheKeyFor(cfg)) ?: return
+            if (cached.books.isEmpty()) return
+            val tracked = userDatabase.getHomeBooks()
+            val matchedMap = mutableMapOf<String, HomeTrackedBook>()
+            for (item in tracked) {
+                BookFolderMatcher.findMatch(item, cached.books)?.let { matchedMap[it.relativePath] = item }
+            }
+            _remoteBooks.value = enrichRemoteBooks(cached.books, matchedMap)
+            _lastCheckedAtMs.value = cached.cachedAtMs
+            _isFromCache.value = true
+        }
+    }
+
+    suspend fun clearServerCache() {
+        userDatabase.clearRemoteServerCache()
+    }
+
+    private fun cacheKeyFor(cfg: SmbWatchConfig): String =
+        "${cfg.host.trim().lowercase()}|${cfg.share.trim().trim('\\', '/').lowercase()}|${cfg.subPath.trim().trim('\\', '/').lowercase()}"
+
+    private suspend fun enrichRemoteBooks(
+        raw: List<RemoteServerBook>,
+        matchedMap: Map<String, HomeTrackedBook>,
+    ): List<RemoteServerBook> = raw.map { remote ->
+        val linked = matchedMap[remote.relativePath]
+        val catBook = linked?.topicId?.let { catalogRepository.getBookById(it) }
+        val cover = catBook?.coverModel
+            ?: linked?.topicId?.let { catalogRepository.resolveLocalCoverModel(it) }
+            ?: linked?.coverModel
+        remote.copy(
+            matchedTopicId = linked?.topicId ?: remote.matchedTopicId,
+            matchedTitle = linked?.title ?: remote.matchedTitle,
+            matchedAuthor = linked?.author ?: remote.matchedAuthor,
+            matchedPerformer = catBook?.performer ?: remote.matchedPerformer,
+            coverModel = cover,
+            trackedStatus = linked?.status ?: remote.trackedStatus,
+        )
+    }
+
+    suspend fun checkCompletedFolder(
+        notifyNewReady: Boolean = false,
+        waitIfRunning: Boolean = false,
+        forceFullScan: Boolean = false,
+    ): Result<Int> {
         val settings = settingsRepository.getSnapshot()
         val smbCfg = settings.toCompletedSmbConfig()
             ?: return Result.failure(IllegalStateException("Папка готовых книг SMB не настроена"))
@@ -180,64 +233,68 @@ class HomeServerManager(
             _isChecking.value = true
             _lastError.value = null
             try {
-                val scanRes = smbWatchClient.scanCompletedBooks(smbCfg)
-            if (scanRes.isFailure) {
-                val msg = scanRes.exceptionOrNull()?.message ?: "Не удалось прочитать папку готовых книг"
-                _lastError.value = msg
-                return@withLock Result.failure(IllegalStateException(msg))
-            }
-
-            val scanned = scanRes.getOrThrow()
-            val tracked = userDatabase.getHomeBooks()
-            val matchedMap = mutableMapOf<String, HomeTrackedBook>()
-            val newlyReadyTitles = mutableListOf<String>()
-
-            for (item in tracked) {
-                val match = BookFolderMatcher.findMatch(item, scanned)
-                if (match != null) {
-                    matchedMap[match.relativePath] = item
-                    val localExists = !item.localPath.isNullOrBlank() && File(item.localPath).exists()
-                    val targetStatus = if (localExists || item.status == HomeBookStatus.COPIED_TO_PHONE) {
-                        HomeBookStatus.COPIED_TO_PHONE
-                    } else {
-                        HomeBookStatus.READY_ON_SERVER
-                    }
-                    if (item.status == HomeBookStatus.SENT && targetStatus == HomeBookStatus.READY_ON_SERVER) {
-                        newlyReadyTitles += item.title
-                    }
-                    userDatabase.updateHomeBookState(
-                        topicId = item.topicId,
-                        status = targetStatus,
-                        remotePath = match.relativePath,
-                        remoteSizeBytes = match.totalSizeBytes,
-                        remoteFilesCount = match.files.size,
-                    )
+                val key = cacheKeyFor(smbCfg)
+                val sentIds = userDatabase.getHomeBooks()
+                    .filter { it.status == HomeBookStatus.SENT }
+                    .mapTo(hashSetOf()) { it.topicId }
+                val cachedMap = if (forceFullScan) {
+                    emptyMap()
+                } else {
+                    userDatabase.getRemoteServerCache(key)
+                        ?.books
+                        ?.filter { it.matchedTopicId == null || it.matchedTopicId !in sentIds }
+                        ?.associateBy { it.relativePath }
+                        .orEmpty()
                 }
-            }
 
-            _remoteBooks.value = scanned.map { remote ->
-                val linked = matchedMap[remote.relativePath]
-                val catBook = linked?.topicId?.let { catalogRepository.getBookById(it) }
-                val cover = catBook?.coverModel
-                    ?: linked?.topicId?.let { catalogRepository.resolveLocalCoverModel(it) }
-                    ?: linked?.coverModel
-                remote.copy(
-                    matchedTopicId = linked?.topicId,
-                    matchedTitle = linked?.title,
-                    matchedAuthor = linked?.author,
-                    matchedPerformer = catBook?.performer,
-                    coverModel = cover,
-                    trackedStatus = linked?.status,
-                )
-            }
-            reloadTrackedFromDb()
-            _lastCheckedAtMs.value = System.currentTimeMillis()
+                val scanRes = smbWatchClient.scanCompletedBooks(smbCfg, cachedMap, forceFullScan)
+                if (scanRes.isFailure) {
+                    val msg = scanRes.exceptionOrNull()?.message ?: "Не удалось прочитать папку готовых книг"
+                    _lastError.value = msg
+                    return@withLock Result.failure(IllegalStateException(msg))
+                }
 
-            if (notifyNewReady && newlyReadyTitles.isNotEmpty()) {
-                postReadyNotification(newlyReadyTitles)
-            }
+                val scanned = scanRes.getOrThrow()
+                val tracked = userDatabase.getHomeBooks()
+                val matchedMap = mutableMapOf<String, HomeTrackedBook>()
+                val newlyReadyTitles = mutableListOf<String>()
 
-            Result.success(scanned.size)
+                for (item in tracked) {
+                    val match = BookFolderMatcher.findMatch(item, scanned)
+                    if (match != null) {
+                        matchedMap[match.relativePath] = item
+                        val localExists = !item.localPath.isNullOrBlank() && File(item.localPath).exists()
+                        val targetStatus = if (localExists || item.status == HomeBookStatus.COPIED_TO_PHONE) {
+                            HomeBookStatus.COPIED_TO_PHONE
+                        } else {
+                            HomeBookStatus.READY_ON_SERVER
+                        }
+                        if (item.status == HomeBookStatus.SENT && targetStatus == HomeBookStatus.READY_ON_SERVER) {
+                            newlyReadyTitles += item.title
+                        }
+                        userDatabase.updateHomeBookState(
+                            topicId = item.topicId,
+                            status = targetStatus,
+                            remotePath = match.relativePath,
+                            remoteSizeBytes = match.totalSizeBytes,
+                            remoteFilesCount = match.files.size,
+                        )
+                    }
+                }
+
+                reloadTrackedFromDb()
+                val enriched = enrichRemoteBooks(scanned, matchedMap)
+                val nowMs = System.currentTimeMillis()
+                _remoteBooks.value = enriched
+                _lastCheckedAtMs.value = nowMs
+                _isFromCache.value = false
+                userDatabase.saveRemoteServerCache(key, enriched.map { it.copy(coverModel = null) }, nowMs)
+
+                if (notifyNewReady && newlyReadyTitles.isNotEmpty()) {
+                    postReadyNotification(newlyReadyTitles)
+                }
+
+                Result.success(scanned.size)
             } finally {
                 _isChecking.value = false
             }
@@ -369,7 +426,9 @@ class HomeServerManager(
         _remoteBooks.value = emptyList()
         _lastError.value = null
         _lastCheckedAtMs.value = 0L
+        _isFromCache.value = false
         scope.launch {
+            loadCachedRemoteBooks()
             val settings = settingsRepository.getSnapshot()
             if (settings.toCompletedSmbConfig() != null) {
                 checkCompletedFolder(notifyNewReady = false)

@@ -1,6 +1,8 @@
 package com.rubooks.app.data.model
 
 import com.rubooks.app.data.library.SavedSeederCheck
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.Transient
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -208,22 +210,54 @@ data class HomeTrackedBook(
     val updatedAtMs: Long = 0L,
 )
 
+enum class ServerBookSortOrder(val label: String) {
+    RECENT("Сначала новые"),
+    NAME("По названию"),
+    SIZE("По размеру"),
+}
+
+object RemoteServerBooksHelper {
+    fun filterAndSort(
+        books: List<RemoteServerBook>,
+        onlyFolders: Boolean,
+        sortOrder: ServerBookSortOrder,
+    ): List<RemoteServerBook> {
+        val filtered = if (onlyFolders) books.filter { it.isDirectory } else books
+        return when (sortOrder) {
+            ServerBookSortOrder.RECENT -> filtered.sortedWith(
+                compareByDescending<RemoteServerBook> { it.modifiedAtMs }
+                    .thenBy { it.name.lowercase() },
+            )
+            ServerBookSortOrder.NAME -> filtered.sortedBy { it.name.lowercase() }
+            ServerBookSortOrder.SIZE -> filtered.sortedWith(
+                compareByDescending<RemoteServerBook> { it.totalSizeBytes }
+                    .thenBy { it.name.lowercase() },
+            )
+        }
+    }
+}
+
+@Serializable
 data class RemoteServerAudioFile(
     val relativePath: String,
     val name: String,
     val sizeBytes: Long,
 )
 
+@Serializable
 data class RemoteServerBook(
     val name: String,
     val relativePath: String,
     val isDirectory: Boolean,
     val totalSizeBytes: Long,
     val files: List<RemoteServerAudioFile>,
+    val modifiedAtMs: Long = 0L,
+    val dirModifiedAtMs: Long = 0L,
     val matchedTopicId: String? = null,
     val matchedTitle: String? = null,
     val matchedAuthor: String? = null,
     val matchedPerformer: String? = null,
+    @Transient
     val coverModel: Any? = null,
     val trackedStatus: HomeBookStatus? = null,
 )

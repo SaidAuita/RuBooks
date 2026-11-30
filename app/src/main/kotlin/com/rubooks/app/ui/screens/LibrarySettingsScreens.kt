@@ -52,10 +52,15 @@ import com.rubooks.app.data.model.HomeBookStatus
 import com.rubooks.app.data.model.HomeTrackedBook
 import com.rubooks.app.data.model.LocalBook
 import com.rubooks.app.data.model.RemoteServerBook
+import com.rubooks.app.data.model.RemoteServerBooksHelper
+import com.rubooks.app.data.model.SeederFreshnessHelper
+import com.rubooks.app.data.model.ServerBookSortOrder
 import com.rubooks.app.data.model.SmbCopyProgress
 import com.rubooks.app.ui.components.BookCoverImage
+import com.rubooks.app.ui.components.ServerBooksFilterBar
 import com.rubooks.app.ui.components.formatBytes
 import com.rubooks.app.ui.components.formatDurationMs
+import com.rubooks.app.ui.components.formatSmbCopyStatus
 
 @Composable
 fun LibraryScreen(
@@ -68,17 +73,29 @@ fun LibraryScreen(
     smbCopyJobs: List<SmbCopyProgress>,
     isCheckingHomeServer: Boolean,
     lastHomeCheckedAtMs: Long,
+    isServerBooksFromCache: Boolean,
     homeServerError: String?,
+    serverSortOrder: ServerBookSortOrder,
+    serverOnlyFolders: Boolean,
+    onServerSortOrderChange: (ServerBookSortOrder) -> Unit,
+    onServerOnlyFoldersChange: (Boolean) -> Unit,
     onRefresh: () -> Unit,
     onAddFolder: () -> Unit,
     onPlayBook: (LocalBook) -> Unit,
-    onRefreshServer: () -> Unit,
+    onRefreshServer: (forceFullScan: Boolean) -> Unit,
     onPlayRemoteBook: (RemoteServerBook) -> Unit,
     onCopyRemoteBook: (RemoteServerBook) -> Unit,
     onRemoveHomeTracked: (String) -> Unit,
 ) {
     var selectedSubTab by rememberSaveable { mutableIntStateOf(0) }
     val copyByPath = remember(smbCopyJobs) { smbCopyJobs.associateBy { it.key } }
+    val displayedRemoteBooks = remember(remoteServerBooks, serverOnlyFolders, serverSortOrder) {
+        RemoteServerBooksHelper.filterAndSort(
+            books = remoteServerBooks,
+            onlyFolders = serverOnlyFolders,
+            sortOrder = serverSortOrder,
+        )
+    }
 
     Column(modifier = Modifier.fillMaxSize()) {
         // Compact 2-pill source switcher: Телефон | <serverHost>
@@ -97,7 +114,7 @@ fun LibraryScreen(
             ) {
                 listOf(
                     0 to "Телефон (${books.size})",
-                    1 to "$serverTabLabel (${remoteServerBooks.size})",
+                    1 to "$serverTabLabel (${displayedRemoteBooks.size})",
                 ).forEach { (tabIdx, title) ->
                     val selected = selectedSubTab == tabIdx
                     Surface(
@@ -271,8 +288,9 @@ fun LibraryScreen(
                                     isCheckingHomeServer -> "Проверяю папку готовых книг..."
                                     homeServerError != null -> homeServerError
                                     lastHomeCheckedAtMs > 0L -> {
-                                        val fmt = java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.getDefault())
-                                        "Проверено в ${fmt.format(java.util.Date(lastHomeCheckedAtMs))} • готовых книг: ${remoteServerBooks.size}"
+                                        val timeStr = SeederFreshnessHelper.formatDateTime(lastHomeCheckedAtMs)
+                                        val prefix = if (isServerBooksFromCache) "Кэш от $timeStr" else "Обновлено $timeStr"
+                                        "$prefix • книг: ${displayedRemoteBooks.size}/${remoteServerBooks.size}"
                                     }
                                     else -> "Нажмите «Обновить список», чтобы загрузить книги с $serverTabLabel"
                                 }
@@ -281,21 +299,40 @@ fun LibraryScreen(
                                     style = MaterialTheme.typography.bodySmall,
                                     color = if (homeServerError != null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
-                                OutlinedButton(
-                                    onClick = onRefreshServer,
-                                    enabled = !isCheckingHomeServer,
+                                Row(
                                     modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
-                                    if (isCheckingHomeServer) {
-                                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
-                                        Spacer(Modifier.width(8.dp))
-                                        Text("Обновление...")
-                                    } else {
-                                        Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
-                                        Spacer(Modifier.width(6.dp))
-                                        Text("Обновить список с $serverTabLabel")
+                                    OutlinedButton(
+                                        onClick = { onRefreshServer(false) },
+                                        enabled = !isCheckingHomeServer,
+                                        modifier = Modifier.weight(1f),
+                                    ) {
+                                        if (isCheckingHomeServer) {
+                                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                                            Spacer(Modifier.width(8.dp))
+                                            Text("Обновление...")
+                                        } else {
+                                            Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                                            Spacer(Modifier.width(6.dp))
+                                            Text("Обновить", maxLines = 1)
+                                        }
+                                    }
+                                    if (remoteServerBooks.isNotEmpty()) {
+                                        OutlinedButton(
+                                            onClick = { onRefreshServer(true) },
+                                            enabled = !isCheckingHomeServer,
+                                        ) {
+                                            Text("Перескан.", maxLines = 1)
+                                        }
                                     }
                                 }
+                                ServerBooksFilterBar(
+                                    onlyFolders = serverOnlyFolders,
+                                    sortOrder = serverSortOrder,
+                                    onOnlyFoldersChange = onServerOnlyFoldersChange,
+                                    onSortOrderChange = onServerSortOrderChange,
+                                )
                             }
                         }
                     }
@@ -350,16 +387,17 @@ fun LibraryScreen(
                     }
                 }
 
-                if (remoteServerBooks.isNotEmpty()) {
+                if (displayedRemoteBooks.isNotEmpty()) {
                     item {
                         Text(
-                            text = "Доступно на $serverTabLabel (${remoteServerBooks.size})",
+                            text = "Доступно на $serverTabLabel (${displayedRemoteBooks.size})",
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.SemiBold,
                         )
                     }
-                    items(remoteServerBooks, key = { "srv_ready_${it.relativePath}" }) { remote ->
+                    items(displayedRemoteBooks, key = { "srv_ready_${it.relativePath}" }) { remote ->
                         val job = copyByPath[remote.relativePath]
+                        val isCopying = job != null && !job.isFinished && job.errorMessage == null
                         val isCopied = remote.trackedStatus == HomeBookStatus.COPIED_TO_PHONE || job?.isFinished == true
                         Card(
                             shape = RoundedCornerShape(14.dp),
@@ -393,21 +431,32 @@ fun LibraryScreen(
                                                 maxLines = 1,
                                             )
                                         }
+                                        val dtPart = if (remote.modifiedAtMs > 0L) {
+                                            "${SeederFreshnessHelper.formatDateTime(remote.modifiedAtMs)} • "
+                                        } else {
+                                            ""
+                                        }
                                         Text(
-                                            text = "${formatBytes(remote.totalSizeBytes)} • глав: ${remote.files.size}",
+                                            text = "${dtPart}${formatBytes(remote.totalSizeBytes)} • глав: ${remote.files.size}",
                                             style = MaterialTheme.typography.labelSmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         )
                                     }
                                 }
-                                if (job != null && !job.isFinished && job.errorMessage == null) {
-                                    val pct = (job.progress * 100).toInt()
+                                if (isCopying && job != null) {
                                     Text(
-                                        text = "Скачивание: $pct% • ${formatBytes(job.speedBytesPerSec)}/с",
+                                        text = formatSmbCopyStatus(job),
                                         style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.primary,
                                     )
                                     LinearProgressIndicator(progress = { job.progress }, modifier = Modifier.fillMaxWidth())
+                                }
+                                job?.errorMessage?.let { errMsg ->
+                                    Text(
+                                        text = errMsg,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.error,
+                                    )
                                 }
                                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                     Button(
@@ -430,12 +479,18 @@ fun LibraryScreen(
                                     } else {
                                         OutlinedButton(
                                             onClick = { onCopyRemoteBook(remote) },
-                                            enabled = job == null || job.errorMessage != null,
+                                            enabled = !isCopying,
                                             modifier = Modifier.fillMaxWidth(),
                                         ) {
-                                            Icon(Icons.Rounded.CloudDownload, contentDescription = null, modifier = Modifier.size(18.dp))
-                                            Spacer(Modifier.width(6.dp))
-                                            Text("Скачать на телефон")
+                                            if (isCopying) {
+                                                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                                                Spacer(Modifier.width(8.dp))
+                                                Text("Копируется на телефон...")
+                                            } else {
+                                                Icon(Icons.Rounded.CloudDownload, contentDescription = null, modifier = Modifier.size(18.dp))
+                                                Spacer(Modifier.width(6.dp))
+                                                Text("Скачать на телефон")
+                                            }
                                         }
                                     }
                                 }

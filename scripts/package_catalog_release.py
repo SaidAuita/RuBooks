@@ -12,7 +12,7 @@ from PIL import Image
 SRC_DB = Path(r"c:\_CODE\Android\jabook\catalog\jabook_catalog.db")
 SRC_COVERS = Path(r"c:\_CODE\Android\jabook\catalog\covers")
 LLM_CACHE_DB = Path(r"c:\_CODE\Android\RuBooks\test_data\llm_descriptions_cache.db")
-OUT_DIR = Path(r"c:\_CODE\Android\RuBooks\test_data\release_assets")
+OUT_DIR = Path(r"c:\_CODE\Android\RuBooks\releases")
 OUT_CATALOG_DB = OUT_DIR / "rubooks_catalog.db"
 OUT_COVERS_DB = OUT_DIR / "covers.db"
 

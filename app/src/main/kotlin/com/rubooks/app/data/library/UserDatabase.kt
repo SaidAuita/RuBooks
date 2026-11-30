@@ -5,8 +5,18 @@ import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 import com.rubooks.app.data.model.HomeBookStatus
 import com.rubooks.app.data.model.HomeTrackedBook
+import com.rubooks.app.data.model.RemoteServerBook
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.ExperimentalSerializationApi
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.decodeFromStream
+import kotlinx.serialization.json.encodeToStream
+import java.io.File
+import java.security.MessageDigest
+import java.util.zip.GZIPInputStream
+import java.util.zip.GZIPOutputStream
 
 data class BookProgressRecord(
     val bookId: String,
@@ -39,7 +49,90 @@ data class SavedSeederCheck(
     val hasError: Boolean = false,
 )
 
-class UserDatabase(context: Context) : SQLiteOpenHelper(context, "rubooks_user.db", null, 4) {
+data class CachedServerLibrary(
+    val serverKey: String,
+    val books: List<RemoteServerBook>,
+    val cachedAtMs: Long,
+)
+
+@Serializable
+private data class RemoteServerCachePayload(
+    val serverKey: String,
+    val cachedAtMs: Long,
+    val books: List<RemoteServerBook>,
+)
+
+/**
+ * File-backed gzipped JSON cache for remote server book listings.
+ * Avoids Android SQLite CursorWindow (~2 MB row limit) crashes on large SMB libraries.
+ */
+class RemoteServerCacheStore(
+    private val cacheDir: File,
+) {
+    private val cacheJson = Json {
+        ignoreUnknownKeys = true
+        encodeDefaults = true
+    }
+
+    @OptIn(ExperimentalSerializationApi::class)
+    fun save(serverKey: String, books: List<RemoteServerBook>, cachedAtMs: Long) {
+        if (serverKey.isBlank()) return
+        cacheDir.mkdirs()
+        val target = fileForKey(serverKey)
+        val tmp = File(cacheDir, "${target.name}.tmp")
+        val payload = RemoteServerCachePayload(serverKey = serverKey, cachedAtMs = cachedAtMs, books = books)
+        runCatching {
+            GZIPOutputStream(tmp.outputStream().buffered()).use { gz ->
+                cacheJson.encodeToStream(payload, gz)
+            }
+            if (target.exists()) target.delete()
+            if (!tmp.renameTo(target)) {
+                tmp.copyTo(target, overwrite = true)
+                tmp.delete()
+            }
+        }.onFailure {
+            tmp.delete()
+        }
+    }
+
+    @OptIn(ExperimentalSerializationApi::class)
+    fun load(serverKey: String): CachedServerLibrary? {
+        if (serverKey.isBlank()) return null
+        val file = fileForKey(serverKey)
+        if (!file.exists() || !file.isFile) return null
+        return runCatching {
+            val payload = GZIPInputStream(file.inputStream().buffered()).use { gz ->
+                cacheJson.decodeFromStream<RemoteServerCachePayload>(gz)
+            }
+            CachedServerLibrary(
+                serverKey = serverKey,
+                books = payload.books,
+                cachedAtMs = payload.cachedAtMs,
+            )
+        }.onFailure {
+            runCatching { file.delete() }
+        }.getOrNull()
+    }
+
+    fun clear(serverKey: String? = null) {
+        if (serverKey.isNullOrBlank()) {
+            cacheDir.listFiles()?.forEach { runCatching { it.delete() } }
+        } else {
+            runCatching { fileForKey(serverKey).delete() }
+        }
+    }
+
+    private fun fileForKey(serverKey: String): File {
+        val digest = MessageDigest.getInstance("SHA-256").digest(serverKey.toByteArray(Charsets.UTF_8))
+        val hex = digest.joinToString("") { "%02x".format(it) }
+        return File(cacheDir, "$hex.json.gz")
+    }
+}
+
+class UserDatabase(context: Context) : SQLiteOpenHelper(context, "rubooks_user.db", null, 6) {
+    private val serverCacheStore = RemoteServerCacheStore(
+        File(context.applicationContext.filesDir, "remote_server_cache"),
+    )
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL(
             """
@@ -113,6 +206,9 @@ class UserDatabase(context: Context) : SQLiteOpenHelper(context, "rubooks_user.d
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
+        if (oldVersion < 6) {
+            runCatching { db.execSQL("DROP TABLE IF EXISTS remote_server_cache") }
+        }
         onCreate(db)
     }
 
@@ -370,5 +466,21 @@ class UserDatabase(context: Context) : SQLiteOpenHelper(context, "rubooks_user.d
             }
         }
         map
+    }
+
+    suspend fun saveRemoteServerCache(
+        serverKey: String,
+        books: List<RemoteServerBook>,
+        cachedAtMs: Long,
+    ) = withContext(Dispatchers.IO) {
+        serverCacheStore.save(serverKey, books, cachedAtMs)
+    }
+
+    suspend fun getRemoteServerCache(serverKey: String): CachedServerLibrary? = withContext(Dispatchers.IO) {
+        serverCacheStore.load(serverKey)
+    }
+
+    suspend fun clearRemoteServerCache(serverKey: String? = null) = withContext(Dispatchers.IO) {
+        serverCacheStore.clear(serverKey)
     }
 }

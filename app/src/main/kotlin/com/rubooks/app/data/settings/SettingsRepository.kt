@@ -12,6 +12,7 @@ import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.rubooks.app.data.model.ServerBookSortOrder
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
@@ -21,6 +22,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
 import java.io.File
 import java.util.UUID
 
@@ -135,6 +137,8 @@ data class AppSettings(
     val onboardingCompleted: Boolean = false,
     val onboardingStep: OnboardingStep = OnboardingStep.WELCOME,
     val onboardingUseServer: Boolean? = null,
+    val serverSortOrder: ServerBookSortOrder = ServerBookSortOrder.RECENT,
+    val serverOnlyFolders: Boolean = false,
 ) {
     val activeServer: ServerProfile?
         get() = servers.firstOrNull { it.id == activeServerId }
@@ -167,6 +171,90 @@ data class AppSettings(
     fun serverTabLabel(): String = activeServer?.name?.trim()?.ifBlank { smbHost.trim() }
         ?: smbHost.trim().ifBlank { "Сервер SMB" }
 }
+
+@Serializable
+data class ExportedServerProfile(
+    val id: String,
+    val name: String,
+    val type: ServerConnectionType = ServerConnectionType.SMB,
+    val host: String = "",
+    val share: String = "",
+    val inboxSubPath: String = "",
+    val username: String = "",
+    val password: String = "",
+    val domain: String = "",
+    val anonymous: Boolean = false,
+    val completedPath: String = "",
+    val autoCheckCompleted: Boolean = true,
+    val exportFormat: WatchExportFormat = WatchExportFormat.MAGNET,
+) {
+    fun toServerProfile(resolvedId: String): ServerProfile = ServerProfile(
+        id = resolvedId,
+        name = name.trim().ifBlank { host.trim().ifBlank { "Сервер" } },
+        type = type,
+        host = host.trim(),
+        share = share.trim().trim('\\', '/'),
+        inboxSubPath = inboxSubPath.trim().trim('\\', '/'),
+        username = username.trim(),
+        domain = domain.trim(),
+        anonymous = anonymous,
+        completedPath = completedPath.trim(),
+        autoCheckCompleted = autoCheckCompleted,
+        exportFormat = exportFormat,
+    )
+
+    companion object {
+        fun fromProfile(profile: ServerProfile, password: String): ExportedServerProfile =
+            ExportedServerProfile(
+                id = profile.id,
+                name = profile.name,
+                type = profile.type,
+                host = profile.host,
+                share = profile.share,
+                inboxSubPath = profile.inboxSubPath,
+                username = profile.username,
+                password = password,
+                domain = profile.domain,
+                anonymous = profile.anonymous,
+                completedPath = profile.completedPath,
+                autoCheckCompleted = profile.autoCheckCompleted,
+                exportFormat = profile.exportFormat,
+            )
+    }
+}
+
+@Serializable
+data class SettingsBackup(
+    val app: String = "RuBooks",
+    val formatVersion: Int = 1,
+    val exportedAtMs: Long = 0L,
+    val appVersionName: String = "",
+    val appVersionCode: Int = 0,
+    val downloadFolderPath: String = "",
+    val extraLibraryFolders: List<String> = emptyList(),
+    val watchTargetMode: String = WatchTargetMode.LOCAL.name,
+    val watchExportFormat: String = WatchExportFormat.MAGNET.name,
+    val homeWatchFolderUri: String = "",
+    val homeWatchFolderLabel: String = "",
+    val homeSyncAutoCheck: Boolean = true,
+    val showCovers: Boolean = true,
+    val seederFreshnessHours: Int = 24,
+    val playbackSpeed: Float = 1.0f,
+    val rewindSec: Int = 10,
+    val forwardSec: Int = 30,
+    val wifiOnly: Boolean = false,
+    val serverSortOrder: String = ServerBookSortOrder.RECENT.name,
+    val serverOnlyFolders: Boolean = false,
+    val activeServerId: String? = null,
+    val servers: List<ExportedServerProfile> = emptyList(),
+    val onboardingCompleted: Boolean = true,
+)
+
+data class SettingsImportSummary(
+    val serverCount: Int,
+    val extraFolderCount: Int,
+    val activeServerName: String?,
+)
 
 class SettingsRepository internal constructor(
     private val store: DataStore<Preferences>,
@@ -214,6 +302,8 @@ class SettingsRepository internal constructor(
         val ONBOARDING_STEP = stringPreferencesKey("onboarding_step")
         val ONBOARDING_USE_SERVER = stringPreferencesKey("onboarding_use_server")
         val LEGACY_MIGRATED = booleanPreferencesKey("legacy_v2_migrated")
+        val SERVER_SORT_ORDER = stringPreferencesKey("server_sort_order")
+        val SERVER_ONLY_FOLDERS = booleanPreferencesKey("server_only_folders")
 
         val LEGACY_DETECTION_KEYS = listOf(
             DOWNLOAD_FOLDER,
@@ -234,6 +324,12 @@ class SettingsRepository internal constructor(
     private val json = Json {
         ignoreUnknownKeys = true
         encodeDefaults = true
+    }
+
+    private val backupJson = Json {
+        ignoreUnknownKeys = true
+        encodeDefaults = true
+        prettyPrint = true
     }
 
     private val initMutex = Mutex()
@@ -378,6 +474,10 @@ class SettingsRepository internal constructor(
             onboardingCompleted = prefs[Keys.ONBOARDING_COMPLETED] ?: false,
             onboardingStep = onboardingStep,
             onboardingUseServer = useServer,
+            serverSortOrder = runCatching {
+                ServerBookSortOrder.valueOf(prefs[Keys.SERVER_SORT_ORDER] ?: ServerBookSortOrder.RECENT.name)
+            }.getOrDefault(ServerBookSortOrder.RECENT),
+            serverOnlyFolders = prefs[Keys.SERVER_ONLY_FOLDERS] ?: false,
         )
     }
 
@@ -665,6 +765,16 @@ class SettingsRepository internal constructor(
         store.edit { it[Keys.WIFI_ONLY] = enabled }
     }
 
+    suspend fun setServerSortOrder(order: ServerBookSortOrder) {
+        ensureInitialized()
+        store.edit { it[Keys.SERVER_SORT_ORDER] = order.name }
+    }
+
+    suspend fun setServerOnlyFolders(onlyFolders: Boolean) {
+        ensureInitialized()
+        store.edit { it[Keys.SERVER_ONLY_FOLDERS] = onlyFolders }
+    }
+
     suspend fun setOnboardingStep(step: OnboardingStep) {
         ensureInitialized()
         store.edit { it[Keys.ONBOARDING_STEP] = step.name }
@@ -686,6 +796,162 @@ class SettingsRepository internal constructor(
         store.edit {
             it[Keys.ONBOARDING_COMPLETED] = true
             it[Keys.ONBOARDING_STEP] = OnboardingStep.SUMMARY.name
+        }
+    }
+
+    suspend fun exportSettingsToJson(
+        appVersionName: String = "",
+        appVersionCode: Int = 0,
+    ): String {
+        val snap = getSnapshot()
+        val exportedServers = snap.servers.map { profile ->
+            ExportedServerProfile.fromProfile(profile, secretStore.getPassword(profile.id))
+        }
+        val backup = SettingsBackup(
+            app = "RuBooks",
+            formatVersion = 1,
+            exportedAtMs = System.currentTimeMillis(),
+            appVersionName = appVersionName,
+            appVersionCode = appVersionCode,
+            downloadFolderPath = snap.downloadFolderPath,
+            extraLibraryFolders = snap.extraLibraryFolders.toList().sorted(),
+            watchTargetMode = snap.watchTargetMode.name,
+            watchExportFormat = snap.watchExportFormat.name,
+            homeWatchFolderUri = snap.homeWatchFolderUri,
+            homeWatchFolderLabel = snap.homeWatchFolderLabel,
+            homeSyncAutoCheck = snap.homeSyncAutoCheck,
+            showCovers = snap.showCovers,
+            seederFreshnessHours = snap.seederFreshnessHours,
+            playbackSpeed = snap.playbackSpeed,
+            rewindSec = snap.rewindSec,
+            forwardSec = snap.forwardSec,
+            wifiOnly = snap.wifiOnly,
+            serverSortOrder = snap.serverSortOrder.name,
+            serverOnlyFolders = snap.serverOnlyFolders,
+            activeServerId = snap.activeServerId,
+            servers = exportedServers,
+            onboardingCompleted = snap.onboardingCompleted,
+        )
+        return backupJson.encodeToString(backup)
+    }
+
+    suspend fun importSettingsFromJson(rawJson: String): Result<SettingsImportSummary> {
+        ensureInitialized()
+        return runCatching {
+            val trimmed = rawJson.trim()
+            require(trimmed.isNotEmpty()) { "Файл настроек пуст" }
+            val jsonObj = backupJson.parseToJsonElement(trimmed).jsonObject
+            val recognizedKeys = setOf(
+                "servers",
+                "downloadFolderPath",
+                "watchTargetMode",
+                "showCovers",
+                "wifiOnly",
+                "formatVersion",
+                "app",
+            )
+            require(recognizedKeys.any { jsonObj.containsKey(it) }) {
+                "Файл не является резервной копией настроек RuBooks"
+            }
+            val backup = backupJson.decodeFromString<SettingsBackup>(trimmed)
+            require(backup.app.isBlank() || backup.app.equals("RuBooks", ignoreCase = true)) {
+                "Неподдерживаемый формат файла: ${backup.app}"
+            }
+            require(backup.formatVersion == 1) {
+                "Неподдерживаемая версия формата: ${backup.formatVersion}"
+            }
+
+            val usedIds = HashSet<String>()
+            val importedProfiles = ArrayList<ServerProfile>(backup.servers.size)
+            val importedPasswords = LinkedHashMap<String, String>()
+            val idRemap = HashMap<String, String>()
+            for (entry in backup.servers) {
+                val baseId = entry.id.trim().ifBlank { "srv_${UUID.randomUUID()}" }
+                val finalId = if (usedIds.add(baseId)) {
+                    baseId
+                } else {
+                    "srv_${UUID.randomUUID()}".also { usedIds.add(it) }
+                }
+                if (entry.id.isNotBlank()) {
+                    idRemap[entry.id] = finalId
+                }
+                importedProfiles.add(entry.toServerProfile(finalId))
+                importedPasswords[finalId] = entry.password
+            }
+
+            val resolvedActiveId = backup.activeServerId
+                ?.trim()
+                ?.takeIf { it.isNotEmpty() }
+                ?.let { rawId -> idRemap[rawId] ?: rawId }
+                ?.takeIf { id -> importedProfiles.any { it.id == id } }
+
+            val targetMode = runCatching { WatchTargetMode.valueOf(backup.watchTargetMode) }
+                .getOrDefault(if (resolvedActiveId != null) WatchTargetMode.SMB else WatchTargetMode.LOCAL)
+            val effectiveActiveId = if (targetMode == WatchTargetMode.SMB && resolvedActiveId == null) {
+                importedProfiles.firstOrNull()?.id
+            } else {
+                resolvedActiveId
+            }
+            val exportFormat = runCatching { WatchExportFormat.valueOf(backup.watchExportFormat) }
+                .getOrDefault(WatchExportFormat.MAGNET)
+            val sortOrder = runCatching { ServerBookSortOrder.valueOf(backup.serverSortOrder) }
+                .getOrDefault(ServerBookSortOrder.RECENT)
+
+            val previousIds = store.data.first()[Keys.SERVER_PROFILES_JSON]
+                ?.let { decodeProfiles(it) }
+                ?.map { it.id }
+                ?: emptyList()
+
+            previousIds.forEach { oldId ->
+                if (!importedPasswords.containsKey(oldId)) {
+                    secretStore.deletePassword(oldId)
+                }
+            }
+            importedPasswords.forEach { (id, pwd) ->
+                if (pwd.isNotEmpty()) {
+                    secretStore.setPassword(id, pwd)
+                } else {
+                    secretStore.deletePassword(id)
+                }
+            }
+
+            val cleanFolders = backup.extraLibraryFolders
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+                .toSet()
+
+            store.edit { prefs ->
+                if (backup.downloadFolderPath.isNotBlank()) {
+                    prefs[Keys.DOWNLOAD_FOLDER] = backup.downloadFolderPath.trim()
+                }
+                prefs[Keys.EXTRA_FOLDERS] = cleanFolders
+                prefs[Keys.WATCH_TARGET_MODE] = targetMode.name
+                prefs[Keys.WATCH_EXPORT_FORMAT] = exportFormat.name
+                prefs[Keys.WATCH_FOLDER_URI] = backup.homeWatchFolderUri.trim()
+                prefs[Keys.WATCH_FOLDER_LABEL] = backup.homeWatchFolderLabel.trim()
+                prefs[Keys.HOME_SYNC_AUTO_CHECK] = backup.homeSyncAutoCheck
+                prefs[Keys.SHOW_COVERS] = backup.showCovers
+                prefs[Keys.SEEDER_FRESHNESS_HOURS] = backup.seederFreshnessHours.coerceIn(1, 720)
+                prefs[Keys.PLAYBACK_SPEED] = backup.playbackSpeed.coerceIn(0.5f, 3.0f)
+                prefs[Keys.REWIND_SEC] = backup.rewindSec.coerceIn(1, 300)
+                prefs[Keys.FORWARD_SEC] = backup.forwardSec.coerceIn(1, 300)
+                prefs[Keys.WIFI_ONLY] = backup.wifiOnly
+                prefs[Keys.SERVER_SORT_ORDER] = sortOrder.name
+                prefs[Keys.SERVER_ONLY_FOLDERS] = backup.serverOnlyFolders
+                prefs[Keys.SERVER_PROFILES_JSON] = encodeProfiles(importedProfiles)
+                prefs[Keys.ACTIVE_SERVER_ID] = effectiveActiveId.orEmpty()
+                prefs[Keys.LEGACY_MIGRATED] = true
+                if (backup.onboardingCompleted || importedProfiles.isNotEmpty() || backup.downloadFolderPath.isNotBlank()) {
+                    prefs[Keys.ONBOARDING_COMPLETED] = true
+                    prefs[Keys.ONBOARDING_STEP] = OnboardingStep.SUMMARY.name
+                }
+            }
+
+            SettingsImportSummary(
+                serverCount = importedProfiles.size,
+                extraFolderCount = cleanFolders.size,
+                activeServerName = importedProfiles.firstOrNull { it.id == effectiveActiveId }?.name,
+            )
         }
     }
 

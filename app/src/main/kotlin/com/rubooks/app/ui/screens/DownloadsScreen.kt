@@ -53,11 +53,16 @@ import androidx.compose.ui.unit.dp
 import com.rubooks.app.data.model.HomeBookStatus
 import com.rubooks.app.data.model.HomeTrackedBook
 import com.rubooks.app.data.model.RemoteServerBook
+import com.rubooks.app.data.model.RemoteServerBooksHelper
+import com.rubooks.app.data.model.SeederFreshnessHelper
+import com.rubooks.app.data.model.ServerBookSortOrder
 import com.rubooks.app.data.model.SmbCopyProgress
 import com.rubooks.app.data.model.TorrentDownloadItem
 import com.rubooks.app.data.model.TorrentStateLabel
 import com.rubooks.app.ui.components.BookCoverImage
+import com.rubooks.app.ui.components.ServerBooksFilterBar
 import com.rubooks.app.ui.components.formatBytes
+import com.rubooks.app.ui.components.formatSmbCopyStatus
 
 @Composable
 fun DownloadsScreen(
@@ -71,6 +76,10 @@ fun DownloadsScreen(
     isCheckingHomeServer: Boolean,
     lastHomeCheckedAtMs: Long,
     homeServerError: String?,
+    serverSortOrder: ServerBookSortOrder,
+    serverOnlyFolders: Boolean,
+    onServerSortOrderChange: (ServerBookSortOrder) -> Unit,
+    onServerOnlyFoldersChange: (Boolean) -> Unit,
     onPause: (String) -> Unit,
     onResume: (String) -> Unit,
     onDelete: (String) -> Unit,
@@ -82,6 +91,14 @@ fun DownloadsScreen(
     onOpenLibraryTab: () -> Unit,
 ) {
     var showAllServerBooks by remember(remoteServerBooks.size) { mutableStateOf(true) }
+    val unlinkedRemotes = remember(remoteServerBooks, serverOnlyFolders, serverSortOrder) {
+        RemoteServerBooksHelper.filterAndSort(
+            books = remoteServerBooks.filter { it.matchedTopicId == null },
+            onlyFolders = serverOnlyFolders,
+            sortOrder = serverSortOrder,
+        )
+    }
+    val copyByPath = remember(smbCopyJobs) { smbCopyJobs.associateBy { it.key } }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -175,22 +192,32 @@ fun DownloadsScreen(
             )
         }
 
-        val unlinkedRemotes = remoteServerBooks.filter { it.matchedTopicId == null }
-        if (unlinkedRemotes.isNotEmpty()) {
+        if (remoteServerBooks.any { it.matchedTopicId == null }) {
             item {
-                TextButton(onClick = { showAllServerBooks = !showAllServerBooks }) {
-                    Icon(
-                        imageVector = if (showAllServerBooks) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
-                        contentDescription = null,
-                    )
-                    Spacer(Modifier.width(4.dp))
-                    Text("Готовые книги на $watchHostLabel (${unlinkedRemotes.size})")
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    TextButton(onClick = { showAllServerBooks = !showAllServerBooks }) {
+                        Icon(
+                            imageVector = if (showAllServerBooks) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                            contentDescription = null,
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Text("Готовые книги на $watchHostLabel (${unlinkedRemotes.size})")
+                    }
+                    if (showAllServerBooks) {
+                        ServerBooksFilterBar(
+                            onlyFolders = serverOnlyFolders,
+                            sortOrder = serverSortOrder,
+                            onOnlyFoldersChange = onServerOnlyFoldersChange,
+                            onSortOrderChange = onServerSortOrderChange,
+                        )
+                    }
                 }
             }
             if (showAllServerBooks) {
                 items(unlinkedRemotes, key = { "remote_${it.relativePath}" }) { remote ->
                     RemoteServerBookCard(
                         remote = remote,
+                        copyJob = copyByPath[remote.relativePath],
                         onCopy = { onCopyRemoteBook(remote) },
                         onStream = { onPlayRemoteBook(remote) },
                     )
@@ -462,9 +489,11 @@ private fun SmbCopyCard(
 @Composable
 private fun RemoteServerBookCard(
     remote: RemoteServerBook,
+    copyJob: SmbCopyProgress?,
     onCopy: () -> Unit,
     onStream: () -> Unit,
 ) {
+    val isCopying = copyJob != null && !copyJob.isFinished && copyJob.errorMessage == null
     Card(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(14.dp),
@@ -481,11 +510,24 @@ private fun RemoteServerBookCard(
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
+            val dtPart = if (remote.modifiedAtMs > 0L) {
+                "${SeederFreshnessHelper.formatDateTime(remote.modifiedAtMs)} • "
+            } else {
+                ""
+            }
             Text(
-                text = "${formatBytes(remote.totalSizeBytes)} • файлов: ${remote.files.size}",
+                text = "${dtPart}${formatBytes(remote.totalSizeBytes)} • файлов: ${remote.files.size}",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+            if (isCopying && copyJob != null) {
+                Text(
+                    text = formatSmbCopyStatus(copyJob),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+                LinearProgressIndicator(progress = { copyJob.progress }, modifier = Modifier.fillMaxWidth())
+            }
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Button(
                     onClick = onStream,
@@ -497,11 +539,18 @@ private fun RemoteServerBookCard(
                 }
                 OutlinedButton(
                     onClick = onCopy,
+                    enabled = !isCopying,
                     modifier = Modifier.fillMaxWidth(),
                 ) {
-                    Icon(Icons.Rounded.CloudDownload, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("Скачать на телефон")
+                    if (isCopying) {
+                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                        Spacer(Modifier.width(8.dp))
+                        Text("Копируется...")
+                    } else {
+                        Icon(Icons.Rounded.CloudDownload, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Скачать на телефон")
+                    }
                 }
             }
         }

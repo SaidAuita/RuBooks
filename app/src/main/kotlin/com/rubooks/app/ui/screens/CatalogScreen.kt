@@ -80,9 +80,11 @@ import com.rubooks.app.data.model.HomeBookStatus
 import com.rubooks.app.data.model.HomeTrackedBook
 import com.rubooks.app.data.model.LiveSeedersResult
 import com.rubooks.app.data.model.SeederFreshnessHelper
+import com.rubooks.app.data.model.SmbCopyProgress
 import com.rubooks.app.data.model.SortOrder
 import com.rubooks.app.ui.components.BookCoverImage
 import com.rubooks.app.ui.components.SeedersBadge
+import com.rubooks.app.ui.components.formatSmbCopyStatus
 import com.rubooks.app.ui.components.formatBytes
 
 @Composable
@@ -502,6 +504,8 @@ fun BookDetailSheet(
     watchHostLabel: String,
     isSendingToHome: Boolean,
     sendingError: String?,
+    isFetchingFromServer: Boolean,
+    smbCopyJob: SmbCopyProgress?,
     onDismiss: () -> Unit,
     onCheckSeeders: (CatalogBook) -> Unit,
     onStartDownload: (CatalogBook) -> Unit,
@@ -775,6 +779,45 @@ fun BookDetailSheet(
                                 color = errRedFg,
                             )
                         }
+                        isFetchingFromServer || (smbCopyJob != null && !smbCopyJob.isFinished && smbCopyJob.errorMessage == null) || homeTracked?.status == HomeBookStatus.COPYING -> {
+                            val activeLabel = when {
+                                smbCopyJob != null && smbCopyJob.copiedBytes > 0L ->
+                                    "Копируется: ${(smbCopyJob.progress * 100).toInt()}%"
+                                smbCopyJob != null -> "Подключаюсь к $watchHostLabel..."
+                                isFetchingFromServer -> "Поиск книги на $watchHostLabel..."
+                                else -> "Копируется на телефон..."
+                            }
+                            OutlinedButton(
+                                onClick = { },
+                                enabled = false,
+                                colors = ButtonDefaults.outlinedButtonColors(
+                                    containerColor = sentGreenBg,
+                                    disabledContainerColor = sentGreenBg,
+                                    disabledContentColor = sentGreenFg,
+                                ),
+                                border = BorderStroke(1.dp, sentGreenBorder),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(16.dp),
+                                    strokeWidth = 2.dp,
+                                    color = sentGreenFg,
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Text(activeLabel)
+                            }
+                            if (smbCopyJob != null && smbCopyJob.errorMessage == null) {
+                                LinearProgressIndicator(
+                                    progress = { smbCopyJob.progress },
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                                Text(
+                                    text = formatSmbCopyStatus(smbCopyJob),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = sentGreenFg,
+                                )
+                            }
+                        }
                         homeTracked?.status == HomeBookStatus.READY_ON_SERVER -> {
                             Button(
                                 onClick = { onFetchFromHomeServer(book) },
@@ -787,6 +830,13 @@ fun BookDetailSheet(
                                 Icon(Icons.Rounded.CloudDownload, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.width(6.dp))
                                 Text("Забрать с $watchHostLabel")
+                            }
+                            smbCopyJob?.errorMessage?.let { copyErr ->
+                                Text(
+                                    text = copyErr,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = errRedFg,
+                                )
                             }
                         }
                         homeTracked != null -> {

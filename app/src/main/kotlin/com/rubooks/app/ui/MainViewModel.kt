@@ -5,6 +5,7 @@ import android.net.Uri
 import android.provider.DocumentsContract
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.rubooks.app.BuildConfig
 import com.rubooks.app.RuBooksApp
 import com.rubooks.app.data.library.SavedSeederCheck
 import com.rubooks.app.data.model.BatchAvailabilityState
@@ -17,6 +18,7 @@ import com.rubooks.app.data.model.LiveSeedersResult
 import com.rubooks.app.data.model.LocalBook
 import com.rubooks.app.data.model.LocalChapter
 import com.rubooks.app.data.model.RemoteServerBook
+import com.rubooks.app.data.model.ServerBookSortOrder
 import com.rubooks.app.data.model.SmbCopyProgress
 import com.rubooks.app.data.model.SmbTestState
 import com.rubooks.app.data.model.SortOrder
@@ -32,6 +34,7 @@ import com.rubooks.app.data.settings.WatchExportFormat
 import com.rubooks.app.data.settings.WatchTargetMode
 import com.rubooks.app.data.torrent.SmbStreamUri
 import com.rubooks.app.player.PlayerUiState
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -44,6 +47,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
@@ -115,6 +119,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _sendingErrorsByTopic = MutableStateFlow<Map<String, String>>(emptyMap())
     val sendingErrorsByTopic: StateFlow<Map<String, String>> = _sendingErrorsByTopic.asStateFlow()
 
+    private val _fetchingFromServerTopicIds = MutableStateFlow<Set<String>>(emptySet())
+    val fetchingFromServerTopicIds: StateFlow<Set<String>> = _fetchingFromServerTopicIds.asStateFlow()
+
     private val _catalogDownloadState = MutableStateFlow(CatalogDownloadState())
     val catalogDownloadState: StateFlow<CatalogDownloadState> = _catalogDownloadState.asStateFlow()
 
@@ -133,6 +140,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val isCheckingHomeServer: StateFlow<Boolean> = container.homeServerManager.isChecking
     val homeServerError: StateFlow<String?> = container.homeServerManager.lastError
     val lastHomeCheckedAtMs: StateFlow<Long> = container.homeServerManager.lastCheckedAtMs
+    val isServerBooksFromCache: StateFlow<Boolean> = container.homeServerManager.isFromCache
 
     private val _messages = MutableSharedFlow<String>(extraBufferCapacity = 16)
     val messages: SharedFlow<String> = _messages.asSharedFlow()
@@ -371,22 +379,29 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun fetchReadyBookFromServer(book: CatalogBook) {
+        if (_fetchingFromServerTopicIds.value.contains(book.topicId)) return
         viewModelScope.launch {
-            val remote = remoteServerBooks.value.firstOrNull { it.matchedTopicId == book.topicId }
-            if (remote != null) {
-                copyRemoteBookToPhone(remote)
-                return@launch
-            }
-            val checkRes = container.homeServerManager.checkCompletedFolder(notifyNewReady = false)
-            if (checkRes.isFailure) {
-                _messages.tryEmit(checkRes.exceptionOrNull()?.message ?: "Не удалось проверить сервер")
-                return@launch
-            }
-            val matched = remoteServerBooks.value.firstOrNull { it.matchedTopicId == book.topicId }
-            if (matched != null) {
-                copyRemoteBookToPhone(matched)
-            } else {
-                _messages.tryEmit("Книга ещё не появилась в папке готовых книг на сервере")
+            _fetchingFromServerTopicIds.value = _fetchingFromServerTopicIds.value + book.topicId
+            try {
+                val remote = remoteServerBooks.value.firstOrNull { it.matchedTopicId == book.topicId }
+                if (remote != null) {
+                    copyRemoteBookToPhone(remote)
+                    return@launch
+                }
+                _messages.tryEmit("Ищу «${book.title.take(26)}» на сервере...")
+                val checkRes = container.homeServerManager.checkCompletedFolder(notifyNewReady = false, waitIfRunning = true)
+                if (checkRes.isFailure) {
+                    _messages.tryEmit(checkRes.exceptionOrNull()?.message ?: "Не удалось проверить сервер")
+                    return@launch
+                }
+                val matched = remoteServerBooks.value.firstOrNull { it.matchedTopicId == book.topicId }
+                if (matched != null) {
+                    copyRemoteBookToPhone(matched)
+                } else {
+                    _messages.tryEmit("Книга ещё не появилась в папке готовых книг на сервере")
+                }
+            } finally {
+                _fetchingFromServerTopicIds.value = _fetchingFromServerTopicIds.value - book.topicId
             }
         }
     }
@@ -402,15 +417,27 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun refreshHomeServer() {
+    fun refreshHomeServer(forceFullScan: Boolean = false) {
         viewModelScope.launch {
-            val res = container.homeServerManager.checkCompletedFolder(notifyNewReady = false, waitIfRunning = true)
+            val res = container.homeServerManager.checkCompletedFolder(
+                notifyNewReady = false,
+                waitIfRunning = true,
+                forceFullScan = forceFullScan,
+            )
             if (res.isSuccess) {
                 _messages.tryEmit("На сервере найдено книг: ${res.getOrDefault(0)}")
             } else {
                 _messages.tryEmit(res.exceptionOrNull()?.message ?: "Ошибка проверки сервера")
             }
         }
+    }
+
+    fun setServerSortOrder(order: ServerBookSortOrder) {
+        viewModelScope.launch { container.settingsRepository.setServerSortOrder(order) }
+    }
+
+    fun setServerOnlyFolders(onlyFolders: Boolean) {
+        viewModelScope.launch { container.settingsRepository.setServerOnlyFolders(onlyFolders) }
     }
 
     fun playRemoteServerBook(remote: RemoteServerBook) {
@@ -1045,6 +1072,51 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun cancelReopenedOnboarding() {
         if (settings.value.onboardingCompleted) {
             _onboardingReopened.value = false
+        }
+    }
+
+    fun exportSettingsToUri(uri: Uri) {
+        viewModelScope.launch {
+            runCatching {
+                val jsonText = container.settingsRepository.exportSettingsToJson(
+                    appVersionName = BuildConfig.VERSION_NAME,
+                    appVersionCode = BuildConfig.VERSION_CODE,
+                )
+                withContext(Dispatchers.IO) {
+                    getApplication<Application>().contentResolver.openOutputStream(uri)?.use { out ->
+                        out.write(jsonText.toByteArray(Charsets.UTF_8))
+                        out.flush()
+                    } ?: error("Не удалось открыть файл для записи")
+                }
+            }.onSuccess {
+                _messages.tryEmit("Настройки экспортированы в JSON")
+            }.onFailure { err ->
+                _messages.tryEmit("Ошибка экспорта настроек: ${err.message}")
+            }
+        }
+    }
+
+    fun importSettingsFromUri(uri: Uri) {
+        viewModelScope.launch {
+            runCatching {
+                val rawJson = withContext(Dispatchers.IO) {
+                    getApplication<Application>().contentResolver.openInputStream(uri)?.use { input ->
+                        input.readBytes().toString(Charsets.UTF_8)
+                    } ?: error("Не удалось прочитать выбранный файл")
+                }
+                container.settingsRepository.importSettingsFromJson(rawJson).getOrThrow()
+            }.onSuccess { summary ->
+                val updated = container.settingsRepository.getSnapshot()
+                container.playerController.setPlaybackSpeed(updated.playbackSpeed)
+                _onboardingReopened.value = false
+                refreshLibrary()
+                container.homeServerManager.onActiveServerChanged()
+                val srvPart = if (summary.serverCount > 0) "серверов: ${summary.serverCount}" else "без серверов"
+                val foldersPart = if (summary.extraFolderCount > 0) ", доп. папок: ${summary.extraFolderCount}" else ""
+                _messages.tryEmit("Настройки импортированы ($srvPart$foldersPart)")
+            }.onFailure { err ->
+                _messages.tryEmit("Ошибка импорта настроек: ${err.message}")
+            }
         }
     }
 
