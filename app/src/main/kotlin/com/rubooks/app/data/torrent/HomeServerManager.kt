@@ -29,10 +29,14 @@ import com.rubooks.app.data.settings.RemoteLibraryProfile
 import com.rubooks.app.data.settings.SettingsRepository
 import com.rubooks.app.data.settings.SmbWatchConfig
 import com.rubooks.app.data.settings.StorageAccessHelper
+import com.rubooks.app.data.settings.WatchTargetMode
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -162,8 +166,11 @@ class HomeServerManager(
 
     private var watcherJob: Job? = null
     private val checkMutex = Mutex()
+    private val autoSwitchMutex = Mutex()
     private val libraryScanMutexes = mutableMapOf<String, Mutex>()
     private var onLibraryUpdated: (() -> Unit)? = null
+    @Volatile
+    private var lastAutoSwitchCheckAtMs: Long = 0L
 
     fun setOnLibraryUpdatedListener(listener: () -> Unit) {
         onLibraryUpdated = listener
@@ -677,6 +684,96 @@ class HomeServerManager(
                 )
             }
             Result.success(enriched.size)
+        }
+    }
+
+    suspend fun autoSwitchServersIfNeeded(force: Boolean = false): String? {
+        val snap = settingsRepository.getSnapshot()
+        if (!snap.autoSwitchServersByNetwork && !force) return null
+        if (snap.servers.isEmpty() && snap.libraryServers.isEmpty()) return null
+
+        val now = System.currentTimeMillis()
+        if (!force && (now - lastAutoSwitchCheckAtMs) < 15_000L) return null
+
+        return autoSwitchMutex.withLock {
+            val latest = settingsRepository.getSnapshot()
+            if (!latest.autoSwitchServersByNetwork && !force) return@withLock null
+            val currentMs = System.currentTimeMillis()
+            if (!force && (currentMs - lastAutoSwitchCheckAtMs) < 15_000L) return@withLock null
+            lastAutoSwitchCheckAtMs = currentMs
+
+            val hosts = linkedSetOf<String>()
+            latest.servers.forEach { srv ->
+                val h = srv.host.trim()
+                if (h.isNotEmpty()) hosts += h
+            }
+            latest.libraryServers.forEach { lib ->
+                val h = lib.displayHost().trim()
+                if (h.isNotEmpty()) hosts += h
+            }
+            if (hosts.isEmpty()) return@withLock null
+
+            val reachableMap = coroutineScope {
+                hosts.map { host ->
+                    async { host to smbWatchClient.isHostReachable(host, timeoutMs = 750) }
+                }.awaitAll().toMap()
+            }
+
+            if (reachableMap.values.none { it }) {
+                return@withLock null
+            }
+
+            val reachableServers = latest.servers.filter { reachableMap[it.host.trim()] == true }
+            val currentActiveReachable = latest.activeServer?.let { reachableMap[it.host.trim()] == true } == true
+            val targetServerId: String? = when {
+                latest.servers.isEmpty() -> null
+                currentActiveReachable && latest.watchTargetMode == WatchTargetMode.SMB -> latest.activeServerId
+                reachableServers.isNotEmpty() -> reachableServers.first().id
+                else -> null
+            }
+            val serverChanged = targetServerId != null && (
+                targetServerId != latest.activeServerId || latest.watchTargetMode != WatchTargetMode.SMB
+            )
+
+            val targetLibIds = if (latest.libraryServers.isNotEmpty()) {
+                latest.libraryServers
+                    .filter { reachableMap[it.displayHost().trim()] == true }
+                    .map { it.id }
+                    .toSet()
+            } else {
+                null
+            }
+            val currentEnabledLibIds = latest.enabledLibraries.map { it.id }.toSet()
+            val libsChanged = targetLibIds != null && targetLibIds != currentEnabledLibIds
+
+            if (!serverChanged && !libsChanged) {
+                return@withLock null
+            }
+
+            settingsRepository.applyNetworkAutoSwitch(
+                newActiveServerId = if (serverChanged) targetServerId else null,
+                newEnabledLibraryIds = if (libsChanged) targetLibIds else null,
+            )
+            if (serverChanged) {
+                onActiveServerChanged()
+            }
+
+            val parts = mutableListOf<String>()
+            if (serverChanged) {
+                val srvName = latest.servers.firstOrNull { it.id == targetServerId }?.name ?: "сервер"
+                parts += "сервер: $srvName"
+            }
+            if (libsChanged && targetLibIds != null) {
+                val names = latest.libraryServers.filter { it.id in targetLibIds }.map { it.name }
+                parts += if (names.isEmpty()) {
+                    "полки скрыты (вне домашней сети)"
+                } else {
+                    "полки: ${names.joinToString(", ")}"
+                }
+            }
+            val summary = "Автопереключение: ${parts.joinToString("; ")}"
+            AppDebugLog.i("RuBooksAutoSwitch", summary)
+            summary
         }
     }
 }

@@ -37,6 +37,7 @@ import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.SwapVert
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -75,8 +76,10 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
+import com.rubooks.app.data.library.ManagedTorrentTaskRecord
 import com.rubooks.app.data.library.SavedSeederCheck
 import com.rubooks.app.data.model.CatalogBook
+import com.rubooks.app.data.model.CatalogCategoryHelper
 import com.rubooks.app.data.model.CatalogDownloadState
 import com.rubooks.app.data.model.CatalogSearchScope
 import com.rubooks.app.data.model.CatalogStats
@@ -87,7 +90,11 @@ import com.rubooks.app.data.model.LocalBook
 import com.rubooks.app.data.model.SeederFreshnessHelper
 import com.rubooks.app.data.model.SmbCopyProgress
 import com.rubooks.app.data.model.SortOrder
+import com.rubooks.app.data.torrents.DownloadIntegrationMode
+import com.rubooks.app.data.torrents.ManagedServerProfile
+import com.rubooks.app.data.torrents.ManagedTaskStatus
 import com.rubooks.app.ui.components.BookCoverImage
+import com.rubooks.app.ui.components.RemoteBookActionRow
 import com.rubooks.app.ui.components.SeedersBadge
 import com.rubooks.app.ui.components.formatSmbCopyStatus
 import com.rubooks.app.ui.components.formatBytes
@@ -189,7 +196,11 @@ fun CatalogScreen(
                 FilterChip(
                     selected = selectedCategory != null,
                     onClick = { showCategoryMenu = true },
-                    label = { Text(selectedCategory?.take(22) ?: "Все жанры") },
+                    label = {
+                        Text(
+                            selectedCategory?.let { CatalogCategoryHelper.formatDisplayName(it).take(22) } ?: "Все жанры",
+                        )
+                    },
                 )
                 DropdownMenu(
                     expanded = showCategoryMenu,
@@ -204,7 +215,7 @@ fun CatalogScreen(
                     )
                     stats.categories.forEach { cat ->
                         DropdownMenuItem(
-                            text = { Text(cat) },
+                            text = { Text(CatalogCategoryHelper.formatDisplayName(cat)) },
                             onClick = {
                                 onCategorySelected(cat)
                                 showCategoryMenu = false
@@ -537,7 +548,7 @@ private fun CatalogBookCard(
                         if (book.duration.isNotBlank()) add(book.duration)
                     }.joinToString(" • ")
                     Text(
-                        text = metaText.ifBlank { book.category.take(24) },
+                        text = metaText.ifBlank { CatalogCategoryHelper.formatDisplayName(book.category).take(24) },
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
@@ -603,15 +614,28 @@ fun BookDetailSheet(
     sendingError: String?,
     isFetchingFromServer: Boolean,
     smbCopyJob: SmbCopyProgress?,
+    integrationMode: DownloadIntegrationMode = DownloadIntegrationMode.LEGACY_WATCH_FOLDER,
+    managedServers: List<ManagedServerProfile> = emptyList(),
+    activeManagedServerId: String? = null,
+    managedTasksForBook: List<ManagedTorrentTaskRecord> = emptyList(),
     onDismiss: () -> Unit,
     onCheckSeeders: (CatalogBook) -> Unit,
     onStartDownload: (CatalogBook) -> Unit,
     onPlayLocalBook: (LocalBook) -> Unit,
     onSendToHomeSeedbox: (CatalogBook) -> Unit,
     onFetchFromHomeServer: (CatalogBook) -> Unit,
+    onDispatchManagedBook: (CatalogBook, String, Boolean) -> Unit = { _, _, _ -> },
+    onRetryManagedTask: (String) -> Unit = {},
+    onCopyManagedTask: (String) -> Unit = {},
+    onPlayManagedTask: (String) -> Unit = {},
+    onGoToPhoneLibrary: () -> Unit = {},
     onSearchByPerformer: (String) -> Unit = {},
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    var selectedManagedServerId by remember(book.topicId, activeManagedServerId, managedServers) {
+        mutableStateOf(activeManagedServerId ?: managedServers.firstOrNull()?.id)
+    }
+    var showDuplicateLegacyConfirm by remember { mutableStateOf(false) }
     val effective = remember(book.topicId, book.seeders, book.leechers, savedLiveCheck, catalogBuiltAtMs, seederFreshnessHours) {
         SeederFreshnessHelper.resolve(
             bookSeeders = book.seeders,
@@ -699,7 +723,7 @@ fun BookDetailSheet(
                         }
                     }
                     Text(
-                        text = book.category,
+                        text = CatalogCategoryHelper.formatDisplayName(book.category),
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -874,6 +898,129 @@ fun BookDetailSheet(
                     val errRedBorder = Color(0xFFE57373)
 
                     when {
+                        integrationMode == DownloadIntegrationMode.DISABLED_REMOTE -> Unit
+                        integrationMode == DownloadIntegrationMode.MANAGED_TORRENT_CLIENT -> {
+                            val selectedSrv = managedServers.firstOrNull { it.id == selectedManagedServerId }
+                                ?: managedServers.firstOrNull()
+                            val activeTask = managedTasksForBook.firstOrNull { it.serverId == selectedSrv?.id }
+                                ?: managedTasksForBook.firstOrNull()
+
+                            if (managedServers.size >= 2) {
+                                Row(
+                                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    managedServers.forEach { srv ->
+                                        FilterChip(
+                                            selected = selectedSrv?.id == srv.id,
+                                            onClick = { selectedManagedServerId = srv.id },
+                                            label = { Text(srv.name, maxLines = 1) },
+                                        )
+                                    }
+                                }
+                            }
+
+                            when {
+                                isSendingToHome -> {
+                                    OutlinedButton(
+                                        onClick = {},
+                                        enabled = false,
+                                        modifier = Modifier.fillMaxWidth(),
+                                    ) {
+                                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("Отправка на сервер...")
+                                    }
+                                }
+                                activeTask != null && (activeTask.status == ManagedTaskStatus.COMPLETED || activeTask.status == ManagedTaskStatus.SEEDING) && activeTask.isDispatched -> {
+                                    Surface(
+                                        color = sentGreenBg,
+                                        shape = RoundedCornerShape(10.dp),
+                                        border = BorderStroke(1.dp, sentGreenBorder),
+                                        modifier = Modifier.fillMaxWidth(),
+                                    ) {
+                                        Text(
+                                            text = "${activeTask.status.titleRu} • ${activeTask.relativePath}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = sentGreenFg,
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                        )
+                                    }
+                                    if (selectedSrv?.smbShareUnc?.isNotBlank() == true) {
+                                        RemoteBookActionRow(
+                                            isCopying = false,
+                                            isCopied = localMatch != null,
+                                            onPlayRemoteBook = { onPlayManagedTask(activeTask.taskUid) },
+                                            onCopyRemoteBook = { onCopyManagedTask(activeTask.taskUid) },
+                                            onGoToPhone = {
+                                                onDismiss()
+                                                onGoToPhoneLibrary()
+                                            },
+                                        )
+                                    }
+                                }
+                                activeTask != null && (activeTask.status == ManagedTaskStatus.ERROR || !activeTask.isDispatched) -> {
+                                    OutlinedButton(
+                                        onClick = { onRetryManagedTask(activeTask.taskUid) },
+                                        colors = ButtonDefaults.outlinedButtonColors(
+                                            containerColor = errRedBg,
+                                            contentColor = errRedFg,
+                                        ),
+                                        border = BorderStroke(1.dp, errRedBorder),
+                                        modifier = Modifier.fillMaxWidth(),
+                                    ) {
+                                        Icon(Icons.Rounded.ErrorOutline, contentDescription = null, modifier = Modifier.size(18.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("Повторить отправку (${selectedSrv?.name ?: "сервер"})")
+                                    }
+                                    activeTask.errorMessage?.let { err ->
+                                        Text(err, style = MaterialTheme.typography.labelSmall, color = errRedFg)
+                                    }
+                                }
+                                activeTask != null -> {
+                                    Surface(
+                                        color = sentGreenBg,
+                                        shape = RoundedCornerShape(10.dp),
+                                        border = BorderStroke(1.dp, sentGreenBorder),
+                                        modifier = Modifier.fillMaxWidth(),
+                                    ) {
+                                        Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
+                                            Text(
+                                                text = "${activeTask.status.titleRu} (${(activeTask.progress * 100).toInt()}%) • ${activeTask.relativePath}",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = sentGreenFg,
+                                            )
+                                            if (activeTask.status == ManagedTaskStatus.DOWNLOADING) {
+                                                Spacer(Modifier.height(4.dp))
+                                                LinearProgressIndicator(
+                                                    progress = { activeTask.progress.coerceIn(0f, 1f) },
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                                selectedSrv != null -> {
+                                    OutlinedButton(
+                                        onClick = {
+                                            if (homeTracked != null) {
+                                                showDuplicateLegacyConfirm = true
+                                            } else {
+                                                onDispatchManagedBook(book, selectedSrv.id, false)
+                                            }
+                                        },
+                                        modifier = Modifier.fillMaxWidth(),
+                                    ) {
+                                        Icon(Icons.Rounded.CloudUpload, contentDescription = null, modifier = Modifier.size(18.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("На ${selectedSrv.name} (в структуру папок)")
+                                    }
+                                    sendingError?.let { err ->
+                                        Text(err, style = MaterialTheme.typography.labelSmall, color = errRedFg)
+                                    }
+                                }
+                            }
+                        }
                         isSendingToHome -> {
                             OutlinedButton(
                                 onClick = {},
@@ -1042,5 +1189,29 @@ fun BookDetailSheet(
                 )
             }
         }
+    }
+
+    if (showDuplicateLegacyConfirm) {
+        val targetSrv = managedServers.firstOrNull { it.id == selectedManagedServerId } ?: managedServers.firstOrNull()
+        AlertDialog(
+            onDismissRequest = { showDuplicateLegacyConfirm = false },
+            title = { Text("Книга уже отправлялась") },
+            text = { Text("Эта книга ранее отправлялась через старую систему Watch Folder. Отправить её также на сервер «${targetSrv?.name ?: "торрент-сервер"}»?") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showDuplicateLegacyConfirm = false
+                        targetSrv?.id?.let { onDispatchManagedBook(book, it, true) }
+                    },
+                ) {
+                    Text("Отправить")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDuplicateLegacyConfirm = false }) {
+                    Text("Отмена")
+                }
+            },
+        )
     }
 }

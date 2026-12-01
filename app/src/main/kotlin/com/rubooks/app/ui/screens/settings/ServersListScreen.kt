@@ -81,6 +81,8 @@ fun ServersListScreen(
     onEditLibrary: (String) -> Unit,
     onDuplicateLibrary: (String) -> Unit,
     onDeleteLibrary: (String) -> Unit,
+    onToggleAutoSwitch: (Boolean) -> Unit = {},
+    onRunAutoSwitchNow: () -> Unit = {},
     onPickWatchFolder: () -> Unit,
     onClearWatchFolder: () -> Unit,
 ) {
@@ -273,6 +275,51 @@ fun ServersListScreen(
                         onDuplicate = { onDuplicateLibrary(library.id) },
                         onDeleteRequest = { pendingDeleteLibrary = library },
                     )
+                }
+            }
+
+            // Автопереключение по локальной сети
+            item {
+                Card(
+                    shape = RoundedCornerShape(18.dp),
+                    colors = CardDefaults.cardColors(
+                        containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
+                    ),
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                                Text(
+                                    text = "Автопереключение по сети",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                                Text(
+                                    text = "При запуске проверять доступность SMB-серверов (дом / работа) и автоматически переключать активный трекер-сервер и библиотеки",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            androidx.compose.material3.Switch(
+                                checked = settings.autoSwitchServersByNetwork,
+                                onCheckedChange = onToggleAutoSwitch,
+                            )
+                        }
+                        if (settings.servers.isNotEmpty() || settings.libraryServers.isNotEmpty()) {
+                            OutlinedButton(onClick = onRunAutoSwitchNow) {
+                                Text("Определить сеть сейчас")
+                            }
+                        }
+                    }
                 }
             }
 
@@ -608,7 +655,7 @@ private fun LibraryProfileCard(
     onDeleteRequest: () -> Unit,
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
-    val enabledBlue = MaterialTheme.colorScheme.primary
+    val activeGreen = Color(0xFF43A047)
 
     Card(
         modifier = Modifier
@@ -616,15 +663,15 @@ private fun LibraryProfileCard(
             .clickable(onClick = onEdit),
         shape = RoundedCornerShape(20.dp),
         border = if (profile.enabled) {
-            BorderStroke(1.2.dp, enabledBlue.copy(alpha = 0.65f))
+            BorderStroke(1.5.dp, activeGreen)
         } else {
             BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
         },
         colors = CardDefaults.cardColors(
             containerColor = if (profile.enabled) {
-                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.16f)
+                Color(0xFF13261E).copy(alpha = 0.85f)
             } else {
-                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
+                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
             },
         ),
     ) {
@@ -644,7 +691,7 @@ private fun LibraryProfileCard(
                         .clip(RoundedCornerShape(13.dp))
                         .background(
                             if (profile.enabled) {
-                                MaterialTheme.colorScheme.primary.copy(alpha = 0.18f)
+                                Color(0xFF1F4B2C)
                             } else {
                                 MaterialTheme.colorScheme.surfaceVariant
                             },
@@ -654,7 +701,7 @@ private fun LibraryProfileCard(
                     Icon(
                         imageVector = Icons.Rounded.Lan,
                         contentDescription = null,
-                        tint = if (profile.enabled) enabledBlue else MaterialTheme.colorScheme.onSurfaceVariant,
+                        tint = if (profile.enabled) Color(0xFF81C784) else MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
 

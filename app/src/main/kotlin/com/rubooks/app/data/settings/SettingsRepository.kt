@@ -13,6 +13,14 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.rubooks.app.data.model.ServerBookSortOrder
+import com.rubooks.app.data.model.TorrentSeedingMode
+import com.rubooks.app.data.torrents.BookMediaType
+import com.rubooks.app.data.torrents.DownloadIntegrationMode
+import com.rubooks.app.data.torrents.ManagedServerProfile
+import com.rubooks.app.data.torrents.MissingValuePolicyConfig
+import com.rubooks.app.data.torrents.PathTemplate
+import com.rubooks.app.data.torrents.PathTemplateEngine
+import com.rubooks.app.data.torrents.TorrentClientType
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
@@ -132,6 +140,7 @@ data class AppSettings(
     val rewindSec: Int = 10,
     val forwardSec: Int = 30,
     val wifiOnly: Boolean = false,
+    val torrentSeedingMode: TorrentSeedingMode = TorrentSeedingMode.STOP_AFTER_DOWNLOAD,
     val servers: List<ServerProfile> = emptyList(),
     val activeServerId: String? = null,
     val onboardingCompleted: Boolean = false,
@@ -139,8 +148,21 @@ data class AppSettings(
     val onboardingUseServer: Boolean? = null,
     val serverSortOrder: ServerBookSortOrder = ServerBookSortOrder.RECENT,
     val serverOnlyFolders: Boolean = false,
+    val autoSwitchServersByNetwork: Boolean = false,
     val libraryServers: List<RemoteLibraryProfile> = emptyList(),
+    // Isolated Torrent Server & Storage Manager (v3+, disabled/legacy by default)
+    val integrationMode: DownloadIntegrationMode = DownloadIntegrationMode.LEGACY_WATCH_FOLDER,
+    val pathTemplates: List<PathTemplate> = emptyList(),
+    val defaultAudioTemplateId: String = PathTemplateEngine.PRESET_AUTHOR_ID,
+    val defaultEbookTemplateId: String = PathTemplateEngine.PRESET_EBOOKS_ID,
+    val missingValuePolicy: MissingValuePolicyConfig = MissingValuePolicyConfig(),
+    val managedServers: List<ManagedServerProfile> = emptyList(),
+    val activeManagedServerId: String? = null,
 ) {
+    val allPathTemplates: List<PathTemplate>
+        get() = PathTemplateEngine.BUILTIN_PRESETS + pathTemplates
+    val activeManagedServer: ManagedServerProfile?
+        get() = managedServers.firstOrNull { it.id == activeManagedServerId } ?: managedServers.firstOrNull()
     val enabledLibraries: List<RemoteLibraryProfile>
         get() = libraryServers.filter { it.enabled }
     val activeServer: ServerProfile?
@@ -263,6 +285,89 @@ data class ExportedLibraryProfile(
 }
 
 @Serializable
+data class ExportedManagedServerProfile(
+    val id: String,
+    val name: String,
+    val clientType: TorrentClientType = TorrentClientType.QBITTORRENT,
+    val host: String = "",
+    val port: Int = 8080,
+    val useHttps: Boolean = false,
+    val trustSelfSignedCert: Boolean = false,
+    val basePath: String = "",
+    val username: String = "",
+    val apiPassword: String = "",
+    val libraryRootPath: String = "",
+    val tempDownloadPath: String = "",
+    val category: String = "RuBooks",
+    val sendAsTorrentFile: Boolean = false,
+    val audioTemplateId: String? = null,
+    val ebookTemplateId: String? = null,
+    val enabledBookTypes: Set<BookMediaType> = setOf(BookMediaType.AUDIOBOOK, BookMediaType.EBOOK),
+    val smbShareUnc: String = "",
+    val smbUsername: String = "",
+    val smbPassword: String = "",
+    val smbDomain: String = "",
+    val smbAnonymous: Boolean = false,
+    val fetchFilesEnabled: Boolean = true,
+) {
+    fun toProfile(resolvedId: String): ManagedServerProfile = ManagedServerProfile(
+        id = resolvedId,
+        name = name.trim().ifBlank { host.trim().ifBlank { "Сервер" } },
+        clientType = clientType,
+        host = host.trim(),
+        port = port.coerceIn(1, 65535),
+        useHttps = useHttps,
+        trustSelfSignedCert = trustSelfSignedCert,
+        basePath = basePath.trim(),
+        username = username.trim(),
+        libraryRootPath = libraryRootPath.trim(),
+        tempDownloadPath = tempDownloadPath.trim(),
+        category = category.trim(),
+        sendAsTorrentFile = sendAsTorrentFile,
+        audioTemplateId = audioTemplateId?.takeIf { it.isNotBlank() },
+        ebookTemplateId = ebookTemplateId?.takeIf { it.isNotBlank() },
+        enabledBookTypes = enabledBookTypes,
+        smbShareUnc = smbShareUnc.trim(),
+        smbUsername = smbUsername.trim(),
+        smbDomain = smbDomain.trim(),
+        smbAnonymous = smbAnonymous,
+        fetchFilesEnabled = fetchFilesEnabled,
+    )
+
+    companion object {
+        fun fromProfile(
+            profile: ManagedServerProfile,
+            apiPassword: String,
+            smbPassword: String,
+        ): ExportedManagedServerProfile = ExportedManagedServerProfile(
+            id = profile.id,
+            name = profile.name,
+            clientType = profile.clientType,
+            host = profile.host,
+            port = profile.port,
+            useHttps = profile.useHttps,
+            trustSelfSignedCert = profile.trustSelfSignedCert,
+            basePath = profile.basePath,
+            username = profile.username,
+            apiPassword = apiPassword,
+            libraryRootPath = profile.libraryRootPath,
+            tempDownloadPath = profile.tempDownloadPath,
+            category = profile.category,
+            sendAsTorrentFile = profile.sendAsTorrentFile,
+            audioTemplateId = profile.audioTemplateId,
+            ebookTemplateId = profile.ebookTemplateId,
+            enabledBookTypes = profile.enabledBookTypes,
+            smbShareUnc = profile.smbShareUnc,
+            smbUsername = profile.smbUsername,
+            smbPassword = smbPassword,
+            smbDomain = profile.smbDomain,
+            smbAnonymous = profile.smbAnonymous,
+            fetchFilesEnabled = profile.fetchFilesEnabled,
+        )
+    }
+}
+
+@Serializable
 data class SettingsBackup(
     val app: String = "RuBooks",
     val formatVersion: Int = 1,
@@ -282,12 +387,21 @@ data class SettingsBackup(
     val rewindSec: Int = 10,
     val forwardSec: Int = 30,
     val wifiOnly: Boolean = false,
+    val torrentSeedingMode: String = TorrentSeedingMode.STOP_AFTER_DOWNLOAD.name,
     val serverSortOrder: String = ServerBookSortOrder.RECENT.name,
     val serverOnlyFolders: Boolean = false,
+    val autoSwitchServersByNetwork: Boolean = false,
     val activeServerId: String? = null,
     val servers: List<ExportedServerProfile> = emptyList(),
     val libraryServers: List<ExportedLibraryProfile> = emptyList(),
     val onboardingCompleted: Boolean = true,
+    val integrationMode: String = DownloadIntegrationMode.LEGACY_WATCH_FOLDER.name,
+    val pathTemplates: List<PathTemplate> = emptyList(),
+    val defaultAudioTemplateId: String = PathTemplateEngine.PRESET_AUTHOR_ID,
+    val defaultEbookTemplateId: String = PathTemplateEngine.PRESET_EBOOKS_ID,
+    val missingValuePolicy: MissingValuePolicyConfig = MissingValuePolicyConfig(),
+    val managedServers: List<ExportedManagedServerProfile> = emptyList(),
+    val activeManagedServerId: String? = null,
 )
 
 data class SettingsImportSummary(
@@ -335,6 +449,7 @@ class SettingsRepository internal constructor(
         val REWIND_SEC = intPreferencesKey("rewind_sec")
         val FORWARD_SEC = intPreferencesKey("forward_sec")
         val WIFI_ONLY = booleanPreferencesKey("wifi_only")
+        val TORRENT_SEEDING_MODE = stringPreferencesKey("torrent_seeding_mode")
 
         // v2 multi-server & onboarding
         val SERVER_PROFILES_JSON = stringPreferencesKey("server_profiles_json")
@@ -345,7 +460,17 @@ class SettingsRepository internal constructor(
         val LEGACY_MIGRATED = booleanPreferencesKey("legacy_v2_migrated")
         val SERVER_SORT_ORDER = stringPreferencesKey("server_sort_order")
         val SERVER_ONLY_FOLDERS = booleanPreferencesKey("server_only_folders")
+        val AUTO_SWITCH_SERVERS_BY_NETWORK = booleanPreferencesKey("auto_switch_servers_by_network")
         val LIBRARY_PROFILES_JSON = stringPreferencesKey("library_profiles_json")
+
+        // Isolated Torrent Server & Storage Manager keys
+        val TSM_INTEGRATION_MODE = stringPreferencesKey("tsm_integration_mode")
+        val TSM_TEMPLATES_JSON = stringPreferencesKey("tsm_templates_json")
+        val TSM_DEFAULT_AUDIO_TEMPLATE_ID = stringPreferencesKey("tsm_default_audio_template_id")
+        val TSM_DEFAULT_EBOOK_TEMPLATE_ID = stringPreferencesKey("tsm_default_ebook_template_id")
+        val TSM_MISSING_POLICY_JSON = stringPreferencesKey("tsm_missing_policy_json")
+        val TSM_MANAGED_SERVERS_JSON = stringPreferencesKey("tsm_managed_servers_json")
+        val TSM_ACTIVE_MANAGED_SERVER_ID = stringPreferencesKey("tsm_active_managed_server_id")
 
         val LEGACY_DETECTION_KEYS = listOf(
             DOWNLOAD_FOLDER,
@@ -511,6 +636,9 @@ class SettingsRepository internal constructor(
             rewindSec = prefs[Keys.REWIND_SEC] ?: 10,
             forwardSec = prefs[Keys.FORWARD_SEC] ?: 30,
             wifiOnly = prefs[Keys.WIFI_ONLY] ?: false,
+            torrentSeedingMode = runCatching {
+                TorrentSeedingMode.valueOf(prefs[Keys.TORRENT_SEEDING_MODE] ?: TorrentSeedingMode.STOP_AFTER_DOWNLOAD.name)
+            }.getOrDefault(TorrentSeedingMode.STOP_AFTER_DOWNLOAD),
             servers = profiles,
             activeServerId = savedActiveId,
             onboardingCompleted = prefs[Keys.ONBOARDING_COMPLETED] ?: false,
@@ -520,8 +648,43 @@ class SettingsRepository internal constructor(
                 ServerBookSortOrder.valueOf(prefs[Keys.SERVER_SORT_ORDER] ?: ServerBookSortOrder.RECENT.name)
             }.getOrDefault(ServerBookSortOrder.RECENT),
             serverOnlyFolders = prefs[Keys.SERVER_ONLY_FOLDERS] ?: false,
+            autoSwitchServersByNetwork = prefs[Keys.AUTO_SWITCH_SERVERS_BY_NETWORK] ?: false,
             libraryServers = decodeLibraryProfiles(prefs[Keys.LIBRARY_PROFILES_JSON]),
+            integrationMode = runCatching {
+                DownloadIntegrationMode.valueOf(
+                    prefs[Keys.TSM_INTEGRATION_MODE] ?: DownloadIntegrationMode.LEGACY_WATCH_FOLDER.name,
+                )
+            }.getOrDefault(DownloadIntegrationMode.LEGACY_WATCH_FOLDER),
+            pathTemplates = decodePathTemplates(prefs[Keys.TSM_TEMPLATES_JSON]),
+            defaultAudioTemplateId = prefs[Keys.TSM_DEFAULT_AUDIO_TEMPLATE_ID]?.takeIf { it.isNotBlank() }
+                ?: PathTemplateEngine.PRESET_AUTHOR_ID,
+            defaultEbookTemplateId = prefs[Keys.TSM_DEFAULT_EBOOK_TEMPLATE_ID]?.takeIf { it.isNotBlank() }
+                ?: PathTemplateEngine.PRESET_EBOOKS_ID,
+            missingValuePolicy = decodeMissingPolicy(prefs[Keys.TSM_MISSING_POLICY_JSON]),
+            managedServers = decodeManagedServers(prefs[Keys.TSM_MANAGED_SERVERS_JSON]),
+            activeManagedServerId = prefs[Keys.TSM_ACTIVE_MANAGED_SERVER_ID]?.takeIf { it.isNotBlank() },
         )
+    }
+
+    private fun decodeManagedServers(raw: String?): List<ManagedServerProfile> {
+        if (raw.isNullOrBlank()) return emptyList()
+        return runCatching { json.decodeFromString<List<ManagedServerProfile>>(raw) }.getOrDefault(emptyList())
+    }
+
+    private fun encodeManagedServers(servers: List<ManagedServerProfile>): String =
+        json.encodeToString(servers)
+
+    private fun decodePathTemplates(raw: String?): List<PathTemplate> {
+        if (raw.isNullOrBlank()) return emptyList()
+        return runCatching { json.decodeFromString<List<PathTemplate>>(raw) }.getOrDefault(emptyList())
+    }
+
+    private fun encodePathTemplates(templates: List<PathTemplate>): String =
+        json.encodeToString(templates.filterNot { it.isBuiltIn })
+
+    private fun decodeMissingPolicy(raw: String?): MissingValuePolicyConfig {
+        if (raw.isNullOrBlank()) return MissingValuePolicyConfig()
+        return runCatching { json.decodeFromString<MissingValuePolicyConfig>(raw) }.getOrDefault(MissingValuePolicyConfig())
     }
 
     private fun decodeProfiles(raw: String?): List<ServerProfile> {
@@ -753,7 +916,23 @@ class SettingsRepository internal constructor(
         snap.servers.firstOrNull { it.id == cleanId }?.let { srv ->
             return srv.toCompletedSmbConfig(secretStore.getPassword(srv.id))
         }
+        snap.managedServers.firstOrNull { it.id == cleanId }?.let { ms ->
+            return resolveManagedServerSmbConfig(ms)
+        }
         return snap.toCompletedSmbConfig()
+    }
+
+    fun resolveManagedServerSmbConfig(profile: ManagedServerProfile): SmbWatchConfig? {
+        val parsed = SmbWatchConfig.parsePath(profile.smbShareUnc) ?: return null
+        return SmbWatchConfig(
+            host = parsed.first,
+            share = parsed.second,
+            subPath = parsed.third,
+            username = profile.smbUsername.trim(),
+            password = getManagedServerSmbPassword(profile.id),
+            domain = profile.smbDomain.trim(),
+            anonymous = profile.smbAnonymous,
+        )
     }
 
     suspend fun saveLibraryProfile(
@@ -939,6 +1118,152 @@ class SettingsRepository internal constructor(
         store.edit { it[Keys.WIFI_ONLY] = enabled }
     }
 
+    suspend fun setTorrentSeedingMode(mode: TorrentSeedingMode) {
+        ensureInitialized()
+        store.edit { it[Keys.TORRENT_SEEDING_MODE] = mode.name }
+    }
+
+    suspend fun setDownloadIntegrationMode(mode: DownloadIntegrationMode) {
+        ensureInitialized()
+        store.edit { it[Keys.TSM_INTEGRATION_MODE] = mode.name }
+    }
+
+    suspend fun savePathTemplate(template: PathTemplate): PathTemplate {
+        ensureInitialized()
+        val id = template.id.trim().takeIf { it.isNotEmpty() } ?: "tpl_${UUID.randomUUID()}"
+        val clean = template.copy(
+            id = id,
+            name = template.name.trim().ifEmpty { "Пользовательский шаблон" },
+            pattern = template.pattern.trim(),
+            isBuiltIn = false,
+        )
+        store.edit { prefs ->
+            val current = decodePathTemplates(prefs[Keys.TSM_TEMPLATES_JSON])
+            val updated = if (current.any { it.id == id }) {
+                current.map { if (it.id == id) clean else it }
+            } else {
+                current + clean
+            }
+            prefs[Keys.TSM_TEMPLATES_JSON] = encodePathTemplates(updated)
+        }
+        return clean
+    }
+
+    suspend fun deletePathTemplate(templateId: String) {
+        ensureInitialized()
+        store.edit { prefs ->
+            val updated = decodePathTemplates(prefs[Keys.TSM_TEMPLATES_JSON]).filterNot { it.id == templateId }
+            prefs[Keys.TSM_TEMPLATES_JSON] = encodePathTemplates(updated)
+            if (prefs[Keys.TSM_DEFAULT_AUDIO_TEMPLATE_ID] == templateId) {
+                prefs[Keys.TSM_DEFAULT_AUDIO_TEMPLATE_ID] = PathTemplateEngine.PRESET_AUTHOR_ID
+            }
+            if (prefs[Keys.TSM_DEFAULT_EBOOK_TEMPLATE_ID] == templateId) {
+                prefs[Keys.TSM_DEFAULT_EBOOK_TEMPLATE_ID] = PathTemplateEngine.PRESET_EBOOKS_ID
+            }
+        }
+    }
+
+    suspend fun setDefaultAudioTemplateId(templateId: String) {
+        ensureInitialized()
+        store.edit { it[Keys.TSM_DEFAULT_AUDIO_TEMPLATE_ID] = templateId.ifBlank { PathTemplateEngine.PRESET_AUTHOR_ID } }
+    }
+
+    suspend fun setDefaultEbookTemplateId(templateId: String) {
+        ensureInitialized()
+        store.edit { it[Keys.TSM_DEFAULT_EBOOK_TEMPLATE_ID] = templateId.ifBlank { PathTemplateEngine.PRESET_EBOOKS_ID } }
+    }
+
+    suspend fun setMissingValuePolicy(policy: MissingValuePolicyConfig) {
+        ensureInitialized()
+        store.edit { it[Keys.TSM_MISSING_POLICY_JSON] = json.encodeToString(policy) }
+    }
+
+    fun getManagedServerApiPassword(serverId: String): String =
+        if (serverId.isBlank()) "" else secretStore.getPassword("tsm_api_$serverId")
+
+    fun getManagedServerSmbPassword(serverId: String): String =
+        if (serverId.isBlank()) "" else secretStore.getPassword("tsm_smb_$serverId")
+
+    suspend fun saveManagedServer(
+        profile: ManagedServerProfile,
+        apiPassword: String,
+        smbPassword: String,
+        setAsActive: Boolean = false,
+    ): ManagedServerProfile {
+        ensureInitialized()
+        val id = profile.id.trim().takeIf { it.isNotEmpty() } ?: "tsm_${UUID.randomUUID()}"
+        val clean = profile.copy(
+            id = id,
+            name = profile.name.trim().ifBlank { profile.host.trim().ifBlank { "Сервер" } },
+            host = profile.host.trim(),
+            port = profile.port.coerceIn(1, 65535),
+            basePath = profile.basePath.trim(),
+            username = profile.username.trim(),
+            libraryRootPath = profile.libraryRootPath.trim(),
+            tempDownloadPath = profile.tempDownloadPath.trim(),
+            category = profile.category.trim(),
+            smbShareUnc = profile.smbShareUnc.trim(),
+            smbUsername = profile.smbUsername.trim(),
+            smbDomain = profile.smbDomain.trim(),
+        )
+        secretStore.setPassword("tsm_api_$id", apiPassword)
+        secretStore.setPassword("tsm_smb_$id", smbPassword)
+        store.edit { prefs ->
+            val current = decodeManagedServers(prefs[Keys.TSM_MANAGED_SERVERS_JSON])
+            val updated = if (current.any { it.id == id }) {
+                current.map { if (it.id == id) clean else it }
+            } else {
+                current + clean
+            }
+            prefs[Keys.TSM_MANAGED_SERVERS_JSON] = encodeManagedServers(updated)
+            if (setAsActive || prefs[Keys.TSM_ACTIVE_MANAGED_SERVER_ID].isNullOrBlank()) {
+                prefs[Keys.TSM_ACTIVE_MANAGED_SERVER_ID] = id
+            }
+        }
+        return clean
+    }
+
+    suspend fun deleteManagedServer(serverId: String) {
+        ensureInitialized()
+        secretStore.deletePassword("tsm_api_$serverId")
+        secretStore.deletePassword("tsm_smb_$serverId")
+        store.edit { prefs ->
+            val remaining = decodeManagedServers(prefs[Keys.TSM_MANAGED_SERVERS_JSON]).filterNot { it.id == serverId }
+            prefs[Keys.TSM_MANAGED_SERVERS_JSON] = encodeManagedServers(remaining)
+            if (prefs[Keys.TSM_ACTIVE_MANAGED_SERVER_ID] == serverId) {
+                prefs[Keys.TSM_ACTIVE_MANAGED_SERVER_ID] = remaining.firstOrNull()?.id.orEmpty()
+            }
+        }
+    }
+
+    suspend fun setActiveManagedServer(serverId: String?) {
+        ensureInitialized()
+        store.edit { it[Keys.TSM_ACTIVE_MANAGED_SERVER_ID] = serverId.orEmpty() }
+    }
+
+    suspend fun updateManagedServerCheckResult(
+        serverId: String,
+        ok: Boolean,
+        message: String,
+    ) {
+        ensureInitialized()
+        store.edit { prefs ->
+            val current = decodeManagedServers(prefs[Keys.TSM_MANAGED_SERVERS_JSON])
+            val updated = current.map {
+                if (it.id == serverId) {
+                    it.copy(
+                        lastCheckOk = ok,
+                        lastStatusMessage = message,
+                        lastCheckedAtMs = System.currentTimeMillis(),
+                    )
+                } else {
+                    it
+                }
+            }
+            prefs[Keys.TSM_MANAGED_SERVERS_JSON] = encodeManagedServers(updated)
+        }
+    }
+
     suspend fun setServerSortOrder(order: ServerBookSortOrder) {
         ensureInitialized()
         store.edit { it[Keys.SERVER_SORT_ORDER] = order.name }
@@ -947,6 +1272,31 @@ class SettingsRepository internal constructor(
     suspend fun setServerOnlyFolders(onlyFolders: Boolean) {
         ensureInitialized()
         store.edit { it[Keys.SERVER_ONLY_FOLDERS] = onlyFolders }
+    }
+
+    suspend fun setAutoSwitchServersByNetwork(enabled: Boolean) {
+        ensureInitialized()
+        store.edit { it[Keys.AUTO_SWITCH_SERVERS_BY_NETWORK] = enabled }
+    }
+
+    suspend fun applyNetworkAutoSwitch(
+        newActiveServerId: String?,
+        newEnabledLibraryIds: Set<String>?,
+    ) {
+        ensureInitialized()
+        store.edit { prefs ->
+            if (newActiveServerId != null) {
+                prefs[Keys.ACTIVE_SERVER_ID] = newActiveServerId
+                prefs[Keys.WATCH_TARGET_MODE] = WatchTargetMode.SMB.name
+            }
+            if (newEnabledLibraryIds != null) {
+                val updatedLibs = decodeLibraryProfiles(prefs[Keys.LIBRARY_PROFILES_JSON]).map { lib ->
+                    val shouldEnable = lib.id in newEnabledLibraryIds
+                    if (lib.enabled == shouldEnable) lib else lib.copy(enabled = shouldEnable)
+                }
+                prefs[Keys.LIBRARY_PROFILES_JSON] = encodeLibraryProfiles(updatedLibs)
+            }
+        }
     }
 
     suspend fun setOnboardingStep(step: OnboardingStep) {
@@ -1003,12 +1353,27 @@ class SettingsRepository internal constructor(
             rewindSec = snap.rewindSec,
             forwardSec = snap.forwardSec,
             wifiOnly = snap.wifiOnly,
+            torrentSeedingMode = snap.torrentSeedingMode.name,
             serverSortOrder = snap.serverSortOrder.name,
             serverOnlyFolders = snap.serverOnlyFolders,
+            autoSwitchServersByNetwork = snap.autoSwitchServersByNetwork,
             activeServerId = snap.activeServerId,
             servers = exportedServers,
             libraryServers = exportedLibraries,
             onboardingCompleted = snap.onboardingCompleted,
+            integrationMode = snap.integrationMode.name,
+            pathTemplates = snap.pathTemplates.filterNot { it.isBuiltIn },
+            defaultAudioTemplateId = snap.defaultAudioTemplateId,
+            defaultEbookTemplateId = snap.defaultEbookTemplateId,
+            missingValuePolicy = snap.missingValuePolicy,
+            managedServers = snap.managedServers.map { srv ->
+                ExportedManagedServerProfile.fromProfile(
+                    profile = srv,
+                    apiPassword = getManagedServerApiPassword(srv.id),
+                    smbPassword = getManagedServerSmbPassword(srv.id),
+                )
+            },
+            activeManagedServerId = snap.activeManagedServerId,
         )
         return backupJson.encodeToString(backup)
     }
@@ -1075,6 +1440,10 @@ class SettingsRepository internal constructor(
                 .getOrDefault(WatchExportFormat.MAGNET)
             val sortOrder = runCatching { ServerBookSortOrder.valueOf(backup.serverSortOrder) }
                 .getOrDefault(ServerBookSortOrder.RECENT)
+            val seedingMode = runCatching { TorrentSeedingMode.valueOf(backup.torrentSeedingMode) }
+                .getOrDefault(TorrentSeedingMode.STOP_AFTER_DOWNLOAD)
+            val integrationMode = runCatching { DownloadIntegrationMode.valueOf(backup.integrationMode) }
+                .getOrDefault(DownloadIntegrationMode.LEGACY_WATCH_FOLDER)
 
             val importedLibraries = ArrayList<RemoteLibraryProfile>(backup.libraryServers.size)
             val usedLibIds = HashSet<String>()
@@ -1089,6 +1458,29 @@ class SettingsRepository internal constructor(
                 importedPasswords[finalId] = entry.password
             }
 
+            val importedManagedServers = ArrayList<ManagedServerProfile>(backup.managedServers.size)
+            val usedManagedIds = HashSet<String>()
+            val managedIdRemap = HashMap<String, String>()
+            for (entry in backup.managedServers) {
+                val baseId = entry.id.trim().ifBlank { "tsm_${UUID.randomUUID()}" }
+                val finalId = if (usedManagedIds.add(baseId)) baseId else "tsm_${UUID.randomUUID()}".also { usedManagedIds.add(it) }
+                if (entry.id.isNotBlank()) managedIdRemap[entry.id] = finalId
+                importedManagedServers.add(entry.toProfile(finalId))
+                importedPasswords["tsm_api_$finalId"] = entry.apiPassword
+                importedPasswords["tsm_smb_$finalId"] = entry.smbPassword
+            }
+            val resolvedActiveManagedId = backup.activeManagedServerId
+                ?.trim()
+                ?.takeIf { it.isNotEmpty() }
+                ?.let { raw -> managedIdRemap[raw] ?: raw }
+                ?.takeIf { id -> importedManagedServers.any { it.id == id } }
+                ?: importedManagedServers.firstOrNull()?.id
+
+            val prevManagedIds = store.data.first()[Keys.TSM_MANAGED_SERVERS_JSON]
+                ?.let { decodeManagedServers(it) }
+                ?.flatMap { listOf("tsm_api_${it.id}", "tsm_smb_${it.id}") }
+                ?: emptyList()
+
             val previousLibIds = store.data.first()[Keys.LIBRARY_PROFILES_JSON]
                 ?.let { decodeLibraryProfiles(it) }
                 ?.map { it.id }
@@ -1097,7 +1489,7 @@ class SettingsRepository internal constructor(
             val previousIds = (store.data.first()[Keys.SERVER_PROFILES_JSON]
                 ?.let { decodeProfiles(it) }
                 ?.map { it.id }
-                ?: emptyList()) + previousLibIds
+                ?: emptyList()) + previousLibIds + prevManagedIds
 
             previousIds.forEach { oldId ->
                 if (!importedPasswords.containsKey(oldId)) {
@@ -1133,11 +1525,20 @@ class SettingsRepository internal constructor(
                 prefs[Keys.REWIND_SEC] = backup.rewindSec.coerceIn(1, 300)
                 prefs[Keys.FORWARD_SEC] = backup.forwardSec.coerceIn(1, 300)
                 prefs[Keys.WIFI_ONLY] = backup.wifiOnly
+                prefs[Keys.TORRENT_SEEDING_MODE] = seedingMode.name
                 prefs[Keys.SERVER_SORT_ORDER] = sortOrder.name
                 prefs[Keys.SERVER_ONLY_FOLDERS] = backup.serverOnlyFolders
+                prefs[Keys.AUTO_SWITCH_SERVERS_BY_NETWORK] = backup.autoSwitchServersByNetwork
                 prefs[Keys.SERVER_PROFILES_JSON] = encodeProfiles(importedProfiles)
                 prefs[Keys.LIBRARY_PROFILES_JSON] = encodeLibraryProfiles(importedLibraries)
                 prefs[Keys.ACTIVE_SERVER_ID] = effectiveActiveId.orEmpty()
+                prefs[Keys.TSM_INTEGRATION_MODE] = integrationMode.name
+                prefs[Keys.TSM_TEMPLATES_JSON] = encodePathTemplates(backup.pathTemplates)
+                prefs[Keys.TSM_DEFAULT_AUDIO_TEMPLATE_ID] = backup.defaultAudioTemplateId.ifBlank { PathTemplateEngine.PRESET_AUTHOR_ID }
+                prefs[Keys.TSM_DEFAULT_EBOOK_TEMPLATE_ID] = backup.defaultEbookTemplateId.ifBlank { PathTemplateEngine.PRESET_EBOOKS_ID }
+                prefs[Keys.TSM_MISSING_POLICY_JSON] = json.encodeToString(backup.missingValuePolicy)
+                prefs[Keys.TSM_MANAGED_SERVERS_JSON] = encodeManagedServers(importedManagedServers)
+                prefs[Keys.TSM_ACTIVE_MANAGED_SERVER_ID] = resolvedActiveManagedId.orEmpty()
                 prefs[Keys.LEGACY_MIGRATED] = true
                 if (backup.onboardingCompleted || importedProfiles.isNotEmpty() || importedLibraries.isNotEmpty() || backup.downloadFolderPath.isNotBlank()) {
                     prefs[Keys.ONBOARDING_COMPLETED] = true

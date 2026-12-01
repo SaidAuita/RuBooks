@@ -38,7 +38,9 @@ import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.Inet4Address
 import java.net.InetAddress
+import java.net.InetSocketAddress
 import java.net.NetworkInterface
+import java.net.Socket
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
 import java.util.EnumSet
@@ -177,6 +179,19 @@ class SmbWatchClient {
         }
     }
 
+    suspend fun isHostReachable(host: String, port: Int = 445, timeoutMs: Int = 750): Boolean =
+        withContext(Dispatchers.IO) {
+            val clean = host.trim()
+            if (clean.isEmpty()) return@withContext false
+            runCatching {
+                val resolved = resolveHostAddress(clean)
+                Socket().use { socket ->
+                    socket.connect(InetSocketAddress(resolved, port), timeoutMs)
+                }
+                true
+            }.getOrDefault(false)
+        }
+
     suspend fun testConnection(config: SmbWatchConfig): Result<String> = withContext(Dispatchers.IO) {
         runCatching {
             withDiskShare(config) { disk, subDir, resolvedHost ->
@@ -232,6 +247,20 @@ class SmbWatchClient {
             onSuccess = { Result.success(it) },
             onFailure = { Result.failure(IllegalStateException(formatError(config, it), it)) },
         )
+    }
+
+    suspend fun ensureDirectory(config: SmbWatchConfig, extraSubPath: String): Boolean = withContext(Dispatchers.IO) {
+        runCatching {
+            withDiskShare(config) { disk, baseSubDir, _ ->
+                val full = listOf(normalizeSubPath(baseSubDir), normalizeSubPath(extraSubPath))
+                    .filter { it.isNotEmpty() }
+                    .joinToString("\\")
+                if (full.isNotEmpty()) {
+                    ensureDirectoryHierarchy(disk, full)
+                }
+                true
+            }
+        }.getOrDefault(false)
     }
 
     suspend fun writeMagnetFile(

@@ -1,5 +1,6 @@
 package com.rubooks.app.ui.screens
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.isSystemInDarkTheme
@@ -10,7 +11,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -19,20 +19,17 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CheckCircle
-import androidx.compose.material.icons.rounded.CloudDownload
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
-import androidx.compose.material.icons.rounded.Lan
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -45,6 +42,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -52,17 +50,27 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.rubooks.app.data.library.ManagedTorrentTaskRecord
 import com.rubooks.app.data.model.HomeBookStatus
 import com.rubooks.app.data.model.HomeTrackedBook
+import com.rubooks.app.data.model.LibraryBrowserMode
+import com.rubooks.app.data.model.RemoteFolderBrowser
 import com.rubooks.app.data.model.RemoteServerBook
 import com.rubooks.app.data.model.RemoteServerBooksHelper
-import com.rubooks.app.data.model.SeederFreshnessHelper
 import com.rubooks.app.data.model.ServerBookSortOrder
 import com.rubooks.app.data.model.SmbCopyProgress
 import com.rubooks.app.data.model.TorrentDownloadItem
 import com.rubooks.app.data.model.TorrentStateLabel
+import com.rubooks.app.data.settings.SmbWatchConfig
+import com.rubooks.app.data.torrents.ManagedServerProfile
 import com.rubooks.app.ui.components.BookCoverImage
-import com.rubooks.app.ui.components.ServerBooksFilterBar
+import com.rubooks.app.ui.components.FolderBreadcrumbsBar
+import com.rubooks.app.ui.components.ManagedTaskCard
+import com.rubooks.app.ui.components.RemoteBookActionRow
+import com.rubooks.app.ui.components.RemoteBookCard
+import com.rubooks.app.ui.components.RemoteFolderRowCard
+import com.rubooks.app.ui.components.RemoteSourceHeaderCard
+import com.rubooks.app.ui.components.buildRemoteStatusLine
 import com.rubooks.app.ui.components.formatBytes
 import com.rubooks.app.ui.components.formatSmbCopyStatus
 
@@ -77,37 +85,82 @@ fun DownloadsScreen(
     smbCopyJobs: List<SmbCopyProgress>,
     isCheckingHomeServer: Boolean,
     lastHomeCheckedAtMs: Long,
+    isServerBooksFromCache: Boolean = false,
     homeServerError: String?,
     serverSortOrder: ServerBookSortOrder,
     serverOnlyFolders: Boolean,
+    remoteSearchQuery: String = "",
+    browserMode: LibraryBrowserMode = LibraryBrowserMode.LIST,
+    managedTasks: List<ManagedTorrentTaskRecord> = emptyList(),
+    managedServers: List<ManagedServerProfile> = emptyList(),
+    isSyncingManagedTasks: Boolean = false,
+    onSyncManagedTasks: () -> Unit = {},
+    onRetryManagedTask: (String) -> Unit = {},
+    onPauseManagedTask: (String) -> Unit = {},
+    onResumeManagedTask: (String) -> Unit = {},
+    onPlayManagedTask: (String) -> Unit = {},
+    onCopyManagedTask: (String) -> Unit = {},
+    onRemoveManagedTask: (String) -> Unit = {},
+    onRemoteSearchQueryChange: (String) -> Unit = {},
     onServerSortOrderChange: (ServerBookSortOrder) -> Unit,
     onServerOnlyFoldersChange: (Boolean) -> Unit,
     onPause: (String) -> Unit,
     onResume: (String) -> Unit,
-    onDelete: (String) -> Unit,
+    onDelete: (String, Boolean) -> Unit,
     onPlayReady: (TorrentDownloadItem) -> Unit,
-    onRefreshHomeServer: () -> Unit,
+    onRefreshHomeServer: (forceFullScan: Boolean) -> Unit,
     onCopyRemoteBook: (RemoteServerBook) -> Unit,
     onPlayRemoteBook: (RemoteServerBook) -> Unit,
     onRemoveHomeTracked: (String) -> Unit,
     onOpenLibraryTab: () -> Unit,
+    onGoToPhoneLibrary: () -> Unit = onOpenLibraryTab,
 ) {
     var showAllServerBooks by remember(remoteServerBooks.size) { mutableStateOf(true) }
-    val unlinkedRemotes = remember(remoteServerBooks, serverOnlyFolders, serverSortOrder) {
+    var pendingDeleteTorrent by remember { mutableStateOf<TorrentDownloadItem?>(null) }
+    var currentTreePath by rememberSaveable(smbCompletedUnc) { mutableStateOf("") }
+
+    val unlinkedAll = remember(remoteServerBooks) {
+        remoteServerBooks.filter { it.matchedTopicId == null }
+    }
+    val unlinkedRemotes = remember(unlinkedAll, serverOnlyFolders, serverSortOrder, remoteSearchQuery) {
         RemoteServerBooksHelper.filterAndSort(
-            books = remoteServerBooks.filter { it.matchedTopicId == null },
+            books = unlinkedAll,
             onlyFolders = serverOnlyFolders,
             sortOrder = serverSortOrder,
+            query = remoteSearchQuery,
         )
     }
+    val rootSubPath = remember(smbCompletedUnc) {
+        SmbWatchConfig.parsePath(smbCompletedUnc)?.third.orEmpty()
+    }
+    val folderLevel = remember(unlinkedAll, rootSubPath, currentTreePath, serverSortOrder, browserMode, remoteSearchQuery) {
+        if (browserMode == LibraryBrowserMode.TREE && remoteSearchQuery.isBlank() && unlinkedAll.isNotEmpty()) {
+            RemoteFolderBrowser.buildLevel(
+                books = unlinkedAll,
+                rootSubPath = rootSubPath,
+                currentPath = currentTreePath,
+                sortOrder = serverSortOrder,
+            )
+        } else {
+            null
+        }
+    }
     val copyByPath = remember(smbCopyJobs) { smbCopyJobs.associateBy { it.key } }
+
+    BackHandler(
+        enabled = showAllServerBooks &&
+            folderLevel != null &&
+            currentTreePath.isNotEmpty(),
+    ) {
+        currentTreePath = currentTreePath.substringBeforeLast('\\', "")
+    }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        if (downloads.isEmpty() && homeTrackedBooks.isEmpty() && smbCopyJobs.isEmpty() && remoteServerBooks.isEmpty()) {
+        if (downloads.isEmpty() && homeTrackedBooks.isEmpty() && smbCopyJobs.isEmpty() && remoteServerBooks.isEmpty() && managedTasks.isEmpty() && !completedSmbConfigured) {
             item {
                 Card(shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()) {
                     Column(
@@ -129,6 +182,55 @@ fun DownloadsScreen(
             }
         }
 
+        if (managedTasks.isNotEmpty()) {
+            item {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "Торрент-серверы (папки по шаблону)",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    TextButton(
+                        onClick = onSyncManagedTasks,
+                        enabled = !isSyncingManagedTasks,
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                    ) {
+                        Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text(
+                            text = if (isSyncingManagedTasks) "Синк..." else "Обновить",
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                    }
+                }
+            }
+            items(managedTasks, key = { "tsm_${it.taskUid}" }) { mTask ->
+                val srv = managedServers.firstOrNull { it.id == mTask.serverId }
+                val jobForTask = smbCopyJobs.firstOrNull { it.topicId == mTask.topicId }
+                ManagedTaskCard(
+                    task = mTask,
+                    serverName = srv?.name ?: "Сервер",
+                    hasSmbShare = srv?.smbShareUnc?.isNotBlank() == true,
+                    isCopiedOnPhone = jobForTask?.isFinished == true,
+                    onRetry = { onRetryManagedTask(mTask.taskUid) },
+                    onPause = { onPauseManagedTask(mTask.taskUid) },
+                    onResume = { onResumeManagedTask(mTask.taskUid) },
+                    onPlaySmb = { onPlayManagedTask(mTask.taskUid) },
+                    onCopyToPhone = { onCopyManagedTask(mTask.taskUid) },
+                    onGoToPhone = onGoToPhoneLibrary,
+                    onRemoveRecord = { onRemoveManagedTask(mTask.taskUid) },
+                )
+            }
+        }
+
         if (downloads.isNotEmpty()) {
             item {
                 Text(
@@ -142,7 +244,13 @@ fun DownloadsScreen(
                     item = item,
                     onPause = { onPause(item.infoHash) },
                     onResume = { onResume(item.infoHash) },
-                    onDelete = { onDelete(item.infoHash) },
+                    onDelete = {
+                        if (item.state == TorrentStateLabel.COMPLETED || item.state == TorrentStateLabel.SEEDING) {
+                            pendingDeleteTorrent = item
+                        } else {
+                            onDelete(item.infoHash, true)
+                        }
+                    },
                     onPlayReady = { onPlayReady(item) },
                 )
             }
@@ -157,151 +265,173 @@ fun DownloadsScreen(
                 )
             }
             items(smbCopyJobs, key = { it.key }) { job ->
-                SmbCopyCard(job = job, onOpenLibraryTab = onOpenLibraryTab)
+                SmbCopyCard(job = job, onOpenLibraryTab = onGoToPhoneLibrary)
             }
         }
 
         if (completedSmbConfigured || homeTrackedBooks.isNotEmpty() || remoteServerBooks.isNotEmpty()) {
             item {
-                HomeServerSectionHeader(
-                    completedSmbConfigured = completedSmbConfigured,
-                    hostLabel = watchHostLabel,
-                    smbCompletedUnc = smbCompletedUnc,
-                    foundCount = remoteServerBooks.size,
-                    lastCheckedAtMs = lastHomeCheckedAtMs,
-                    isChecking = isCheckingHomeServer,
+                val statusLine = buildRemoteStatusLine(
+                    configured = completedSmbConfigured,
+                    unconfiguredHint = "Укажите «Папку готовых книг (SMB)» в Настройках, чтобы отслеживать скачанные на сервере книги, слушать их по Wi-Fi или забирать на телефон.",
+                    isScanning = isCheckingHomeServer,
+                    scanningText = "Проверяю папку готовых книг...",
                     error = homeServerError,
-                    onRefresh = onRefreshHomeServer,
+                    lastCheckedAtMs = lastHomeCheckedAtMs,
+                    isFromCache = isServerBooksFromCache,
+                    sourceUnc = smbCompletedUnc,
+                )
+                RemoteSourceHeaderCard(
+                    title = watchHostLabel,
+                    configured = completedSmbConfigured,
+                    isScanning = isCheckingHomeServer,
+                    hasBooks = remoteServerBooks.isNotEmpty(),
+                    statusLine = statusLine,
+                    isError = homeServerError != null && completedSmbConfigured,
+                    searchQuery = remoteSearchQuery,
+                    onSearchQueryChange = onRemoteSearchQueryChange,
+                    onlyFolders = serverOnlyFolders,
+                    sortOrder = serverSortOrder,
+                    onOnlyFoldersChange = onServerOnlyFoldersChange,
+                    onSortOrderChange = onServerSortOrderChange,
+                    onRefresh = { onRefreshHomeServer(false) },
+                    onRescan = { onRefreshHomeServer(true) },
                 )
             }
         }
 
         items(homeTrackedBooks, key = { "tracked_${it.topicId}" }) { tracked ->
             val remoteMatch = remoteServerBooks.firstOrNull { it.matchedTopicId == tracked.topicId }
+            val copyJob = remoteMatch?.let { copyByPath[RemoteServerBooksHelper.copyJobKey(it)] }
             HomeTrackedCard(
                 tracked = tracked,
                 remoteMatch = remoteMatch,
+                copyJob = copyJob,
                 onCopy = {
                     if (remoteMatch != null) {
                         onCopyRemoteBook(remoteMatch)
                     } else {
-                        onRefreshHomeServer()
+                        onRefreshHomeServer(false)
                     }
                 },
                 onStream = { remoteMatch?.let(onPlayRemoteBook) },
-                onOpenLibraryTab = onOpenLibraryTab,
+                onGoToPhone = onGoToPhoneLibrary,
                 onRemove = { onRemoveHomeTracked(tracked.topicId) },
             )
         }
 
-        if (remoteServerBooks.any { it.matchedTopicId == null }) {
+        if (unlinkedAll.isNotEmpty()) {
             item {
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    TextButton(onClick = { showAllServerBooks = !showAllServerBooks }) {
-                        Icon(
-                            imageVector = if (showAllServerBooks) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
-                            contentDescription = null,
-                        )
-                        Spacer(Modifier.width(4.dp))
-                        Text("Готовые книги на $watchHostLabel (${unlinkedRemotes.size})")
-                    }
-                    if (showAllServerBooks) {
-                        ServerBooksFilterBar(
-                            onlyFolders = serverOnlyFolders,
-                            sortOrder = serverSortOrder,
-                            onOnlyFoldersChange = onServerOnlyFoldersChange,
-                            onSortOrderChange = onServerSortOrderChange,
-                        )
-                    }
+                val countLabel = if (folderLevel != null) unlinkedAll.size else unlinkedRemotes.size
+                TextButton(onClick = { showAllServerBooks = !showAllServerBooks }) {
+                    Icon(
+                        imageVector = if (showAllServerBooks) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                        contentDescription = null,
+                    )
+                    Spacer(Modifier.width(4.dp))
+                    Text("Готовые книги на $watchHostLabel ($countLabel)")
                 }
             }
             if (showAllServerBooks) {
-                items(unlinkedRemotes, key = { "remote_${it.relativePath}" }) { remote ->
-                    RemoteServerBookCard(
-                        remote = remote,
-                        copyJob = copyByPath[RemoteServerBooksHelper.copyJobKey(remote)],
-                        onCopy = { onCopyRemoteBook(remote) },
-                        onStream = { onPlayRemoteBook(remote) },
-                    )
+                if (folderLevel != null) {
+                    item(key = "dl_tree_breadcrumbs") {
+                        FolderBreadcrumbsBar(
+                            rootLabel = watchHostLabel,
+                            breadcrumbs = folderLevel.breadcrumbs,
+                            onNavigateToPath = { currentTreePath = it },
+                        )
+                    }
+                    if (folderLevel.folders.isNotEmpty()) {
+                        items(
+                            folderLevel.folders,
+                            key = { "dl_tree_dir_${it.path}" },
+                        ) { folder ->
+                            RemoteFolderRowCard(
+                                folder = folder,
+                                onClick = { currentTreePath = folder.path },
+                            )
+                        }
+                    }
+                    if (folderLevel.books.isNotEmpty()) {
+                        items(
+                            folderLevel.books,
+                            key = { "dl_tree_book_${it.relativePath}" },
+                        ) { remote ->
+                            RemoteBookCard(
+                                remote = remote,
+                                job = copyByPath[RemoteServerBooksHelper.copyJobKey(remote)],
+                                onPlayRemoteBook = { onPlayRemoteBook(remote) },
+                                onCopyRemoteBook = { onCopyRemoteBook(remote) },
+                                onGoToPhone = onGoToPhoneLibrary,
+                            )
+                        }
+                    }
+                    if (folderLevel.folders.isEmpty() && folderLevel.books.isEmpty()) {
+                        item {
+                            Card(shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()) {
+                                Text(
+                                    text = "В этой папке книг нет.",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(16.dp),
+                                )
+                            }
+                        }
+                    }
+                } else if (unlinkedRemotes.isNotEmpty()) {
+                    items(unlinkedRemotes, key = { "remote_${it.relativePath}" }) { remote ->
+                        RemoteBookCard(
+                            remote = remote,
+                            job = copyByPath[RemoteServerBooksHelper.copyJobKey(remote)],
+                            onPlayRemoteBook = { onPlayRemoteBook(remote) },
+                            onCopyRemoteBook = { onCopyRemoteBook(remote) },
+                            onGoToPhone = onGoToPhoneLibrary,
+                        )
+                    }
+                } else if (remoteSearchQuery.isNotBlank()) {
+                    item {
+                        Card(shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()) {
+                            Text(
+                                text = "По запросу «$remoteSearchQuery» ничего не найдено.",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(16.dp),
+                            )
+                        }
+                    }
                 }
             }
         }
     }
-}
 
-@Composable
-private fun HomeServerSectionHeader(
-    completedSmbConfigured: Boolean,
-    hostLabel: String,
-    smbCompletedUnc: String,
-    foundCount: Int,
-    lastCheckedAtMs: Long,
-    isChecking: Boolean,
-    error: String?,
-    onRefresh: () -> Unit,
-) {
-    Card(
-        shape = RoundedCornerShape(14.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)),
-        modifier = Modifier.fillMaxWidth(),
-    ) {
-        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Icon(Icons.Rounded.Lan, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                Text(
-                    text = "Сервер: $hostLabel",
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.Bold,
-                )
-            }
-            if (!completedSmbConfigured) {
-                Text(
-                    text = "Укажите «Папку готовых книг (SMB)» в Настройках, чтобы отслеживать скачанные на сервере книги, слушать их по Wi-Fi или забирать на телефон.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            } else {
-                if (smbCompletedUnc.isNotBlank()) {
-                    Text(
-                        text = smbCompletedUnc,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                val statusSummary = when {
-                    isChecking -> "Сканирую папку на $hostLabel..."
-                    error != null -> error
-                    lastCheckedAtMs > 0L -> {
-                        val fmt = java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.getDefault())
-                        "Проверено в ${fmt.format(java.util.Date(lastCheckedAtMs))} • найдено книг: $foundCount"
-                    }
-                    else -> "Нажмите «Проверить», чтобы обновить список книг на $hostLabel"
-                }
-                Text(
-                    text = statusSummary,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = if (error != null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                OutlinedButton(
-                    onClick = onRefresh,
-                    enabled = !isChecking,
-                    modifier = Modifier.fillMaxWidth(),
+    pendingDeleteTorrent?.let { target ->
+        AlertDialog(
+            onDismissRequest = { pendingDeleteTorrent = null },
+            title = { Text("Убрать «${target.title}»?") },
+            text = { Text("Можно убрать задачу из списка загрузок (аудиофайлы останутся в «Моих книгах») или удалить книгу вместе с файлами.") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val hash = target.infoHash
+                        pendingDeleteTorrent = null
+                        onDelete(hash, false)
+                    },
                 ) {
-                    if (isChecking) {
-                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
-                        Spacer(Modifier.width(8.dp))
-                        Text("Проверка $hostLabel...")
-                    } else {
-                        Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("Проверить $hostLabel")
-                    }
+                    Text("Оставить книгу")
                 }
-            }
-        }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = {
+                        val hash = target.infoHash
+                        pendingDeleteTorrent = null
+                        onDelete(hash, true)
+                    },
+                ) {
+                    Text("Удалить с файлами", color = MaterialTheme.colorScheme.error)
+                }
+            },
+        )
     }
 }
 
@@ -309,14 +439,17 @@ private fun HomeServerSectionHeader(
 private fun HomeTrackedCard(
     tracked: HomeTrackedBook,
     remoteMatch: RemoteServerBook?,
+    copyJob: SmbCopyProgress?,
     onCopy: () -> Unit,
     onStream: () -> Unit,
-    onOpenLibraryTab: () -> Unit,
+    onGoToPhone: () -> Unit,
     onRemove: () -> Unit,
 ) {
     val isDark = isSystemInDarkTheme()
     val isReady = tracked.status == HomeBookStatus.READY_ON_SERVER || remoteMatch != null
-    val isHighlighted = isReady || tracked.status == HomeBookStatus.COPIED_TO_PHONE
+    val isCopied = tracked.status == HomeBookStatus.COPIED_TO_PHONE || copyJob?.isFinished == true
+    val isHighlighted = isReady || isCopied
+    val activeCopyJob = copyJob?.takeIf { !it.isFinished && it.errorMessage == null }
     val cardBg = if (isHighlighted) {
         if (isDark) Color(0xFF13261E).copy(alpha = 0.85f) else Color(0xFFEAF7ED)
     } else {
@@ -352,12 +485,12 @@ private fun HomeTrackedCard(
                         overflow = TextOverflow.Ellipsis,
                     )
                     val statusText = when {
-                        tracked.status == HomeBookStatus.COPIED_TO_PHONE -> "Скопировано в «Книги»"
-                        tracked.status == HomeBookStatus.COPYING -> "Копируется на телефон..."
+                        isCopied -> "Скопировано в «Книги»"
+                        tracked.status == HomeBookStatus.COPYING || activeCopyJob != null -> "Копируется на телефон..."
                         isReady -> {
                             val size = remoteMatch?.totalSizeBytes ?: tracked.remoteSizeBytes
                             val cnt = remoteMatch?.files?.size ?: tracked.remoteFilesCount
-                            "Готово на сервере • ${formatBytes(size)} • файлов: $cnt"
+                            "Готово на сервере • ${formatBytes(size)} • глав: $cnt"
                         }
                         else -> "Отправлено на сервер (ожидаем завершение)"
                     }
@@ -372,74 +505,53 @@ private fun HomeTrackedCard(
                 }
             }
 
-            Column(
-                modifier = Modifier.fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                when (tracked.status) {
-                    HomeBookStatus.COPIED_TO_PHONE -> {
-                        OutlinedButton(
-                            onClick = onOpenLibraryTab,
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("Открыть в Книгах")
-                        }
+            if (activeCopyJob != null) {
+                Text(
+                    text = formatSmbCopyStatus(activeCopyJob),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+                LinearProgressIndicator(progress = { activeCopyJob.progress }, modifier = Modifier.fillMaxWidth())
+            }
+            copyJob?.errorMessage?.let { errMsg ->
+                Text(
+                    text = errMsg,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.error,
+                )
+            }
+
+            when {
+                remoteMatch != null -> {
+                    RemoteBookActionRow(
+                        isCopying = activeCopyJob != null,
+                        isCopied = isCopied,
+                        onPlayRemoteBook = onStream,
+                        onCopyRemoteBook = onCopy,
+                        onGoToPhone = onGoToPhone,
+                    )
+                }
+                isCopied -> {
+                    OutlinedButton(
+                        onClick = onGoToPhone,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Icon(Icons.Rounded.CheckCircle, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Открыть в Книгах")
                     }
-                    HomeBookStatus.READY_ON_SERVER -> {
-                        if (remoteMatch != null) {
-                            Button(
-                                onClick = onStream,
-                                colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
-                                modifier = Modifier.fillMaxWidth(),
-                            ) {
-                                Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text("Слушать с сервера")
-                            }
-                        }
-                        OutlinedButton(
-                            onClick = onCopy,
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Icon(Icons.Rounded.CloudDownload, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("Скачать на телефон")
-                        }
-                    }
-                    else -> {
-                        if (remoteMatch != null) {
-                            Button(
-                                onClick = onStream,
-                                colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
-                                modifier = Modifier.fillMaxWidth(),
-                            ) {
-                                Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text("Слушать с сервера")
-                            }
-                            OutlinedButton(
-                                onClick = onCopy,
-                                modifier = Modifier.fillMaxWidth(),
-                            ) {
-                                Icon(Icons.Rounded.CloudDownload, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text("Скачать на телефон")
-                            }
-                        } else {
-                            Surface(
-                                color = if (isDark) Color(0xFF132E22) else Color(0xFFDFF5E3),
-                                shape = RoundedCornerShape(8.dp),
-                            ) {
-                                Text(
-                                    text = "Отправлено • ${tracked.magnetFileName}",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = greenAccent,
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                                )
-                            }
-                        }
+                }
+                else -> {
+                    Surface(
+                        color = if (isDark) Color(0xFF132E22) else Color(0xFFDFF5E3),
+                        shape = RoundedCornerShape(8.dp),
+                    ) {
+                        Text(
+                            text = "Отправлено • ${tracked.magnetFileName}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = greenAccent,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        )
                     }
                 }
             }
@@ -498,77 +610,6 @@ private fun SmbCopyCard(
 }
 
 @Composable
-private fun RemoteServerBookCard(
-    remote: RemoteServerBook,
-    copyJob: SmbCopyProgress?,
-    onCopy: () -> Unit,
-    onStream: () -> Unit,
-) {
-    val isCopying = copyJob != null && !copyJob.isFinished && copyJob.errorMessage == null
-    Card(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(14.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-    ) {
-        Column(
-            modifier = Modifier.padding(12.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Text(
-                text = remote.name,
-                style = MaterialTheme.typography.bodyMedium,
-                fontWeight = FontWeight.Medium,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-            )
-            val dtPart = if (remote.modifiedAtMs > 0L) {
-                "${SeederFreshnessHelper.formatDateTime(remote.modifiedAtMs)} • "
-            } else {
-                ""
-            }
-            Text(
-                text = "${dtPart}${formatBytes(remote.totalSizeBytes)} • файлов: ${remote.files.size}",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            if (isCopying && copyJob != null) {
-                Text(
-                    text = formatSmbCopyStatus(copyJob),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.primary,
-                )
-                LinearProgressIndicator(progress = { copyJob.progress }, modifier = Modifier.fillMaxWidth())
-            }
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Button(
-                    onClick = onStream,
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("Слушать (Wi-Fi)")
-                }
-                OutlinedButton(
-                    onClick = onCopy,
-                    enabled = !isCopying,
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    if (isCopying) {
-                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
-                        Spacer(Modifier.width(8.dp))
-                        Text("Копируется...")
-                    } else {
-                        Icon(Icons.Rounded.CloudDownload, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("Скачать на телефон")
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
 private fun DownloadCard(
     item: TorrentDownloadItem,
     onPause: () -> Unit,
@@ -605,8 +646,13 @@ private fun DownloadCard(
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                     )
+                    val speedStatus = when (item.state) {
+                        TorrentStateLabel.COMPLETED -> "${item.state.title} • $pct%"
+                        TorrentStateLabel.SEEDING -> "${item.state.title} • ↑ ${formatBytes(item.uploadSpeedBytesPerSec)}/с • пиры ${item.numPeers}"
+                        else -> "${item.state.title} • $pct% • ↓ ${formatBytes(item.downloadSpeedBytesPerSec)}/с • сиды ${item.numSeeds} / пиры ${item.numPeers}"
+                    }
                     Text(
-                        text = "${item.state.title} • $pct% • ↓ ${formatBytes(item.downloadSpeedBytesPerSec)}/с • сиды ${item.numSeeds} / пиры ${item.numPeers}",
+                        text = speedStatus,
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -650,7 +696,7 @@ private fun DownloadCard(
                         IconButton(onClick = onResume) {
                             Icon(Icons.Rounded.PlayArrow, contentDescription = "Возобновить")
                         }
-                    } else {
+                    } else if (item.state != TorrentStateLabel.COMPLETED) {
                         IconButton(onClick = onPause) {
                             Icon(Icons.Rounded.Pause, contentDescription = "Пауза")
                         }

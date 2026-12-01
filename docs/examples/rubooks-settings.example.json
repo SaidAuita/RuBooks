@@ -1,0 +1,169 @@
+{
+  "app": "RuBooks",
+  "formatVersion": 1,
+  "exportedAtMs": 1764576000000,
+  "appVersionName": "1.23",
+  "appVersionCode": 123,
+  "downloadFolderPath": "/storage/emulated/0/Download/RuBooks/Books",
+  "extraLibraryFolders": [
+    "/storage/emulated/0/Audiobooks"
+  ],
+  "watchTargetMode": "SMB",
+  "watchExportFormat": "MAGNET",
+  "homeWatchFolderUri": "",
+  "homeWatchFolderLabel": "",
+  "homeSyncAutoCheck": true,
+  "showCovers": true,
+  "seederFreshnessHours": 24,
+  "playbackSpeed": 1.0,
+  "rewindSec": 10,
+  "forwardSec": 30,
+  "wifiOnly": true,
+  "torrentSeedingMode": "STOP_AFTER_DOWNLOAD",
+  "serverSortOrder": "RECENT",
+  "serverOnlyFolders": false,
+  "autoSwitchServersByNetwork": true,
+  "activeServerId": "srv_work_example",
+  "servers": [
+    {
+      "id": "srv_work_example",
+      "name": "Работа (Watch Folder)",
+      "type": "SMB",
+      "host": "192.168.0.10",
+      "share": "torrents",
+      "inboxSubPath": "watch",
+      "username": "user",
+      "password": "",
+      "domain": "",
+      "anonymous": false,
+      "completedPath": "AudioBooks",
+      "autoCheckCompleted": true,
+      "exportFormat": "MAGNET"
+    },
+    {
+      "id": "srv_home_example",
+      "name": "Дом NAS (Watch Folder)",
+      "type": "SMB",
+      "host": "192.168.1.30",
+      "share": "downloads",
+      "inboxSubPath": "watch",
+      "username": "user",
+      "password": "",
+      "domain": "",
+      "anonymous": false,
+      "completedPath": "Audiobook",
+      "autoCheckCompleted": true,
+      "exportFormat": "MAGNET"
+    }
+  ],
+  "libraryServers": [
+    {
+      "id": "lib_work_example",
+      "name": "Полка (Работа)",
+      "uncPath": "\\\\192.168.0.10\\torrents\\AudioBooks",
+      "username": "user",
+      "password": "",
+      "domain": "",
+      "anonymous": false,
+      "enabled": true
+    },
+    {
+      "id": "lib_home_example",
+      "name": "Полка (Дом NAS)",
+      "uncPath": "\\\\192.168.1.30\\install\\Audiobook",
+      "username": "user",
+      "password": "",
+      "domain": "",
+      "anonymous": false,
+      "enabled": false
+    }
+  ],
+  "onboardingCompleted": true,
+  "integrationMode": "MANAGED_TORRENT_CLIENT",
+  "pathTemplates": [
+    {
+      "id": "tpl_author_title",
+      "name": "Автор / Произведение",
+      "pattern": "{author}/{title}",
+      "bookType": "AUDIOBOOK",
+      "isBuiltIn": false
+    }
+  ],
+  "defaultAudioTemplateId": "tpl_author_title",
+  "defaultEbookTemplateId": "preset_ebooks",
+  "missingValuePolicy": {
+    "emptyBehavior": "SKIP_SEGMENT",
+    "stripAuthorPrefixFromTitle": true,
+    "defaultAuthor": "Неизвестный автор",
+    "defaultTitle": "Без названия",
+    "defaultGenre": "Без жанра",
+    "defaultYearWritten": "Без года написания",
+    "defaultYearRelease": "Без года издания",
+    "defaultYearTorrent": "Без года раздачи",
+    "defaultReader": "Неизвестный чтец",
+    "defaultSeries": "Без серии",
+    "defaultSequence": "",
+    "defaultLanguage": "Русский",
+    "defaultPublisher": "Без издательства",
+    "defaultFormat": "MP3"
+  },
+  "managedServers": [
+    {
+      "id": "tsm_work_qbit",
+      "name": "Работа (qBittorrent Win)",
+      "clientType": "QBITTORRENT",
+      "host": "192.168.0.10",
+      "port": 8080,
+      "useHttps": false,
+      "trustSelfSignedCert": false,
+      "basePath": "",
+      "username": "admin",
+      "apiPassword": "",
+      "libraryRootPath": "D:\\AudioBooks",
+      "tempDownloadPath": "",
+      "category": "RuBooks",
+      "sendAsTorrentFile": false,
+      "audioTemplateId": null,
+      "ebookTemplateId": null,
+      "enabledBookTypes": [
+        "AUDIOBOOK",
+        "EBOOK"
+      ],
+      "smbShareUnc": "\\\\192.168.0.10\\AudioBooks",
+      "smbUsername": "user",
+      "smbPassword": "",
+      "smbDomain": "",
+      "smbAnonymous": false,
+      "fetchFilesEnabled": true
+    },
+    {
+      "id": "tsm_home_synology",
+      "name": "Дом (Synology DSM)",
+      "clientType": "SYNOLOGY_DOWNLOAD_STATION",
+      "host": "192.168.1.30",
+      "port": 5000,
+      "useHttps": false,
+      "trustSelfSignedCert": false,
+      "basePath": "",
+      "username": "user",
+      "apiPassword": "",
+      "libraryRootPath": "install/Audiobook",
+      "tempDownloadPath": "",
+      "category": "RuBooks",
+      "sendAsTorrentFile": true,
+      "audioTemplateId": null,
+      "ebookTemplateId": null,
+      "enabledBookTypes": [
+        "AUDIOBOOK",
+        "EBOOK"
+      ],
+      "smbShareUnc": "\\\\192.168.1.30\\install\\Audiobook",
+      "smbUsername": "user",
+      "smbPassword": "",
+      "smbDomain": "",
+      "smbAnonymous": false,
+      "fetchFilesEnabled": true
+    }
+  ],
+  "activeManagedServerId": "tsm_work_qbit"
+}

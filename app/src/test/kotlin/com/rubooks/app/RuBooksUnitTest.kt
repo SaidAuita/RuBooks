@@ -5,12 +5,14 @@ import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.stringPreferencesKey
+import com.rubooks.app.data.catalog.CatalogRawFields
 import com.rubooks.app.data.catalog.CatalogRepository
 import com.rubooks.app.data.catalog.DescriptionSpanStyle
 import com.rubooks.app.data.catalog.RichDescriptionParser
 import com.rubooks.app.data.library.AudioFileFormats
 import com.rubooks.app.data.library.RemoteServerCacheStore
 import com.rubooks.app.data.library.SavedSeederCheck
+import com.rubooks.app.data.model.CatalogBook
 import com.rubooks.app.data.model.HomeTrackedBook
 import com.rubooks.app.data.model.LocalChapter
 import com.rubooks.app.data.model.RemoteServerAudioFile
@@ -32,6 +34,13 @@ import com.rubooks.app.data.settings.WatchTargetMode
 import com.rubooks.app.data.torrent.BookFolderMatcher
 import com.rubooks.app.data.torrent.SmbStreamUri
 import com.rubooks.app.data.torrent.SmbWatchClient
+import com.rubooks.app.data.torrents.BookMediaType
+import com.rubooks.app.data.torrents.EmptyValueBehavior
+import com.rubooks.app.data.torrents.MetadataResolver
+import com.rubooks.app.data.torrents.MissingValuePolicyConfig
+import com.rubooks.app.data.torrents.PathSanitizer
+import com.rubooks.app.data.torrents.PathTemplateEngine
+import com.rubooks.app.data.torrents.PathVariable
 import com.rubooks.app.player.BookProgressHelper
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -851,5 +860,756 @@ class RuBooksUnitTest {
 
         val gEsc = CatalogRepository.buildCaseInsensitiveGlobPattern("a*b?[c]")
         assertEquals("*[aA][*][bB][?][[][cC]?*", gEsc)
+    }
+
+    @Test
+    fun `catalogCategoryHelper strips audio tag prefix cleanly`() {
+        assertEquals(
+            "Российская фантастика",
+            com.rubooks.app.data.model.CatalogCategoryHelper.formatDisplayName("[Аудио] Российская фантастика"),
+        )
+        assertEquals(
+            "Детектив",
+            com.rubooks.app.data.model.CatalogCategoryHelper.formatDisplayName("  [audio]  Детектив  "),
+        )
+        assertEquals(
+            "Классика",
+            com.rubooks.app.data.model.CatalogCategoryHelper.formatDisplayName("Классика"),
+        )
+    }
+
+    @Test
+    fun `remoteFolderBrowser builds nested hierarchy, strips root subPath and builds breadcrumbs`() {
+        val books = listOf(
+            RemoteServerBook(
+                name = "Крылья",
+                relativePath = "Audiobook\\Терри Пратчетт\\Номы\\Крылья",
+                isDirectory = true,
+                totalSizeBytes = 200L,
+                files = emptyList(),
+                modifiedAtMs = 500L,
+            ),
+            RemoteServerBook(
+                name = "Землекопы",
+                relativePath = "Audiobook\\Терри Пратчетт\\Номы\\Землекопы",
+                isDirectory = true,
+                totalSizeBytes = 300L,
+                files = emptyList(),
+                modifiedAtMs = 700L,
+            ),
+            RemoteServerBook(
+                name = "Проект «Аве Мария»",
+                relativePath = "Audiobook\\Проект «Аве Мария»",
+                isDirectory = true,
+                totalSizeBytes = 900L,
+                files = emptyList(),
+                modifiedAtMs = 1000L,
+            ),
+        )
+
+        val root = com.rubooks.app.data.model.RemoteFolderBrowser.buildLevel(
+            books = books,
+            rootSubPath = "Audiobook",
+            currentPath = "",
+            sortOrder = ServerBookSortOrder.RECENT,
+        )
+        assertTrue(root.breadcrumbs.isEmpty())
+        assertEquals(1, root.folders.size)
+        assertEquals("Терри Пратчетт", root.folders[0].name)
+        assertEquals(2, root.folders[0].bookCount)
+        assertEquals(500L, root.folders[0].totalSizeBytes)
+        assertEquals(700L, root.folders[0].modifiedAtMs)
+        assertEquals(1, root.books.size)
+        assertEquals("Проект «Аве Мария»", root.books[0].name)
+
+        val level1 = com.rubooks.app.data.model.RemoteFolderBrowser.buildLevel(
+            books = books,
+            rootSubPath = "Audiobook",
+            currentPath = "Терри Пратчетт",
+            sortOrder = ServerBookSortOrder.NAME,
+        )
+        assertEquals(listOf("Терри Пратчетт" to "Терри Пратчетт"), level1.breadcrumbs)
+        assertEquals(1, level1.folders.size)
+        assertEquals("Номы", level1.folders[0].name)
+        assertTrue(level1.books.isEmpty())
+
+        val level2 = com.rubooks.app.data.model.RemoteFolderBrowser.buildLevel(
+            books = books,
+            rootSubPath = "Audiobook",
+            currentPath = "Терри Пратчетт\\Номы",
+            sortOrder = ServerBookSortOrder.NAME,
+        )
+        assertEquals(
+            listOf("Терри Пратчетт" to "Терри Пратчетт", "Номы" to "Терри Пратчетт\\Номы"),
+            level2.breadcrumbs,
+        )
+        assertTrue(level2.folders.isEmpty())
+        assertEquals(listOf("Землекопы", "Крылья"), level2.books.map { it.name })
+    }
+
+    @Test
+    fun `autoSwitchSettings persists in JSON and applyNetworkAutoSwitch toggles server and shelves`() = runTest {
+        val repo1 = newTestSettingsRepository()
+        val srvHome = repo1.saveServerProfile(
+            ServerDraft(name = "Дом", inboxPath = "\\\\192.168.1.30\\inbox", setAsActive = true),
+        )
+        val srvWork = repo1.saveServerProfile(
+            ServerDraft(name = "Работа", inboxPath = "\\\\192.168.0.3\\inbox", setAsActive = false),
+        )
+        val libHome = repo1.saveLibraryProfile(
+            com.rubooks.app.data.settings.RemoteLibraryDraft(
+                name = "Полка",
+                uncPath = "\\\\192.168.1.30\\install\\Audiobook",
+                enabled = true,
+            ),
+        )
+        repo1.setAutoSwitchServersByNetwork(true)
+        repo1.applyNetworkAutoSwitch(newActiveServerId = srvWork.id, newEnabledLibraryIds = emptySet())
+
+        val snapAfterWork = repo1.getSnapshot()
+        assertTrue(snapAfterWork.autoSwitchServersByNetwork)
+        assertEquals(srvWork.id, snapAfterWork.activeServerId)
+        assertTrue(snapAfterWork.enabledLibraries.isEmpty())
+
+        val json = repo1.exportSettingsToJson(appVersionName = "1.20", appVersionCode = 120)
+        val repo2 = newTestSettingsRepository()
+        assertTrue(repo2.importSettingsFromJson(json).isSuccess)
+        val restored = repo2.getSnapshot()
+        assertTrue(restored.autoSwitchServersByNetwork)
+        assertEquals(srvWork.id, restored.activeServerId)
+        assertEquals(listOf(srvHome.id, srvWork.id).toSet(), restored.servers.map { it.id }.toSet())
+        assertEquals(listOf(libHome.id), restored.libraryServers.map { it.id })
+    }
+
+    @Test
+    fun `torrentPolicyHelper enforces STOP_AFTER_DOWNLOAD, CHARGING_AND_WIFI, CHARGING_ONLY and ALWAYS`() = runTest {
+        val stop = com.rubooks.app.data.model.TorrentSeedingMode.STOP_AFTER_DOWNLOAD
+        assertFalse(com.rubooks.app.data.model.TorrentPolicyHelper.isSeedingAllowed(stop, isCharging = false, isWifi = false))
+        assertFalse(com.rubooks.app.data.model.TorrentPolicyHelper.isSeedingAllowed(stop, isCharging = true, isWifi = true))
+
+        val chWifi = com.rubooks.app.data.model.TorrentSeedingMode.CHARGING_AND_WIFI
+        assertFalse(com.rubooks.app.data.model.TorrentPolicyHelper.isSeedingAllowed(chWifi, isCharging = true, isWifi = false))
+        assertFalse(com.rubooks.app.data.model.TorrentPolicyHelper.isSeedingAllowed(chWifi, isCharging = false, isWifi = true))
+        assertTrue(com.rubooks.app.data.model.TorrentPolicyHelper.isSeedingAllowed(chWifi, isCharging = true, isWifi = true))
+
+        val chOnly = com.rubooks.app.data.model.TorrentSeedingMode.CHARGING_ONLY
+        assertFalse(com.rubooks.app.data.model.TorrentPolicyHelper.isSeedingAllowed(chOnly, isCharging = false, isWifi = true))
+        assertTrue(com.rubooks.app.data.model.TorrentPolicyHelper.isSeedingAllowed(chOnly, isCharging = true, isWifi = false))
+
+        val always = com.rubooks.app.data.model.TorrentSeedingMode.ALWAYS
+        assertTrue(com.rubooks.app.data.model.TorrentPolicyHelper.isSeedingAllowed(always, isCharging = false, isWifi = false))
+
+        val repo1 = newTestSettingsRepository()
+        assertEquals(stop, repo1.getSnapshot().torrentSeedingMode)
+        repo1.setTorrentSeedingMode(chWifi)
+        val json = repo1.exportSettingsToJson(appVersionName = "1.21", appVersionCode = 121)
+        val repo2 = newTestSettingsRepository()
+        assertTrue(repo2.importSettingsFromJson(json).isSuccess)
+        assertEquals(chWifi, repo2.getSnapshot().torrentSeedingMode)
+    }
+
+    @Test
+    fun `metadataResolver separates years strictly and cleans author prefix without breaking normal dashes`() {
+        val stBook = CatalogBook(
+            topicId = "6046488",
+            title = "Стругацкий Аркадий, Стругацкий Борис - НИИЧАВО 01, Понедельник начинается в субботу",
+            author = "Стругацкие Аркадий и Борис",
+            category = "[Аудио] Радиоспектакли и литературные чтения",
+            size = "231 МБ",
+            seeders = 15,
+            leechers = 1,
+            magnetUrl = "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567",
+            torrentUrl = null,
+            coverUrl = null,
+            performer = "Актерский коллектив",
+            series = "НИИЧАВО",
+            genres = "Научная фантастика, юмор",
+            audioCodec = "MP3",
+            registered = "5 лет 7 месяцев",
+            releaseYear = "2021",
+        )
+        val raw = CatalogRawFields(
+            topicId = "6046488",
+            rawTitle = "Стругацкий Аркадий, Стругацкий Борис - НИИЧАВО 01, Понедельник начинается в субботу [Актерский коллектив, 2021, 192 kbps, MP3]",
+            rawDescription = "Понедельник начинается в субботу. Год написания: 1965 Год выпуска : 2021 Автор : Стругацкие Исполнитель : Актерский коллектив Цикл/серия : НИИЧАВО Номер книги : 01 Жанр : Научная фантастика Издательство : Ардис Язык : русский Аудиокодек : MP3",
+            registered = "21-Май-21",
+            genres = "Научная фантастика, юмор",
+            series = "НИИЧАВО",
+            performer = "Актерский коллектив",
+            audioCodec = "MP3",
+        )
+
+        val meta = MetadataResolver.resolve(stBook, rawFields = raw, stripAuthorPrefixFromTitle = true, currentYear = 2026)
+        assertEquals("НИИЧАВО 01, Понедельник начинается в субботу", meta.title)
+        assertEquals("Научная фантастика", meta.genre)
+        assertEquals("1965", meta.yearWritten)
+        assertEquals("2021", meta.yearRelease)
+        assertEquals("2021", meta.yearTorrent)
+        assertEquals("1", meta.sequence)
+        assertEquals("Ардис", meta.publisher)
+        assertEquals("Русский", meta.language)
+        assertEquals("MP3", meta.format)
+        assertEquals(BookMediaType.AUDIOBOOK, meta.bookType)
+
+        // Ensure year_written stays empty when only torrent registration & release year exist (never substitutes!)
+        val noWrittenDesc = "Год выпуска : 2018 Издательство : Аудиокнига"
+        val metaNoWritten = MetadataResolver.resolve(
+            stBook.copy(description = noWrittenDesc, registered = "10-Окт-20"),
+            rawFields = raw.copy(rawDescription = noWrittenDesc, registered = "10-Окт-20"),
+        )
+        assertEquals("", metaNoWritten.yearWritten)
+        assertEquals("2018", metaNoWritten.yearRelease)
+        assertEquals("2020", metaNoWritten.yearTorrent)
+
+        // Real book title with a dash unrelated to author must NOT be chopped
+        val dashTitle = MetadataResolver.stripLeadingAuthorPrefix("Москва - Петушки", "Венедикт Ерофеев")
+        assertEquals("Москва - Петушки", dashTitle)
+    }
+
+    @Test
+    fun `pathSanitizer blocks traversal, invalid chars, reserved Windows names and resolves collisions`() {
+        assertNotNull(PathSanitizer.validatePatternSecurity("../AudioBooks/{author}/{title}"))
+        assertNotNull(PathSanitizer.validatePatternSecurity("/AudioBooks/{title}"))
+        assertNotNull(PathSanitizer.validatePatternSecurity("C:\\AudioBooks\\{title}"))
+        assertNotNull(PathSanitizer.validatePatternSecurity("AudioBooks/{unknown_var}"))
+        assertNotNull(PathSanitizer.validatePatternSecurity("AudioBooks/{title"))
+        assertNull(PathSanitizer.validatePatternSecurity("AudioBooks/{author}/{title}"))
+
+        assertEquals("Книга Ч.1 Начало!", PathSanitizer.sanitizeSegment("  Книга: Ч.1 / Начало!?... "))
+        assertEquals("_CON", PathSanitizer.sanitizeSegment("CON"))
+        assertEquals("", PathSanitizer.sanitizeSegment(".."))
+
+        val collided = PathSanitizer.resolveCollisionIfNeeded(
+            segments = listOf("AudioBooks", "Пелевин", "Generation П"),
+            existingRelativePaths = setOf("audiobooks/пелевин/generation п"),
+            topicId = "12345",
+        )
+        assertEquals(listOf("AudioBooks", "Пелевин", "Generation П [12345]"), collided)
+    }
+
+    @Test
+    fun `pathTemplateEngine renders all 9 presets and handles missing fields by policy`() {
+        val book = CatalogBook(
+            topicId = "555",
+            title = "Братья Стругацкие - Пикник на обочине",
+            author = "Братья Стругацкие",
+            category = "[Аудио] Фантастика",
+            size = "300 МБ",
+            seeders = 10,
+            leechers = 0,
+            magnetUrl = "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567",
+            torrentUrl = null,
+            coverUrl = null,
+            performer = "Клюквин Александр",
+            series = "",
+            genres = "Фантастика",
+            audioCodec = "MP3",
+            registered = "12-Июн-19",
+        )
+        val meta = MetadataResolver.resolve(book, rawFields = null, stripAuthorPrefixFromTitle = true, currentYear = 2026)
+
+        val genreAuthor = PathTemplateEngine.render(
+            pattern = "AudioBooks/{genre}/{author}/{title}",
+            metadata = meta,
+            windowsLibraryRoot = "D:\\Media",
+            synologySharedFolderRoot = "library",
+        )
+        assertTrue(genreAuthor.isValid)
+        assertEquals("AudioBooks/Фантастика/Братья Стругацкие/Пикник на обочине", genreAuthor.relativePath)
+        assertEquals("D:\\Media\\AudioBooks\\Фантастика\\Братья Стругацкие\\Пикник на обочине", genreAuthor.windowsFullPath)
+        assertEquals("library/AudioBooks/Фантастика/Братья Стругацкие/Пикник на обочине", genreAuthor.synologyDestination)
+
+        // Missing series with SKIP_SEGMENT omits the empty folder instead of putting "Без серии"
+        val seriesSkip = PathTemplateEngine.render(
+            pattern = "AudioBooks/{author}/{series}/{title}",
+            metadata = meta,
+            missingPolicy = MissingValuePolicyConfig(emptyBehavior = EmptyValueBehavior.SKIP_SEGMENT),
+        )
+        assertEquals("AudioBooks/Братья Стругацкие/Пикник на обочине", seriesSkip.relativePath)
+        assertTrue(PathVariable.SERIES in seriesSkip.missingVariables)
+
+        // Missing series with USE_FALLBACK fills default value
+        val seriesFallback = PathTemplateEngine.render(
+            pattern = "AudioBooks/{author}/{series}/{title}",
+            metadata = meta,
+            missingPolicy = MissingValuePolicyConfig(emptyBehavior = EmptyValueBehavior.USE_FALLBACK),
+        )
+        assertEquals("AudioBooks/Братья Стругацкие/Без серии/Пикник на обочине", seriesFallback.relativePath)
+        assertTrue(PathVariable.SERIES in seriesFallback.usedFallbackVariables)
+
+        // All 9 presets validate cleanly
+        assertEquals(9, PathTemplateEngine.BUILTIN_PRESETS.size)
+        PathTemplateEngine.BUILTIN_PRESETS.forEach { preset ->
+            val res = PathTemplateEngine.render(preset.pattern, meta)
+            assertTrue("Preset ${preset.id} failed: ${res.validationError}", res.isValid)
+        }
+    }
+
+    @Test
+    fun `settingsRepository persists DownloadIntegrationMode, custom templates and missing policy safely`() = runTest {
+        val repo1 = newTestSettingsRepository()
+        // Default must remain legacy SMB Watch Folder
+        assertEquals(com.rubooks.app.data.torrents.DownloadIntegrationMode.LEGACY_WATCH_FOLDER, repo1.getSnapshot().integrationMode)
+
+        val custom = repo1.savePathTemplate(
+            com.rubooks.app.data.torrents.PathTemplate(
+                id = "",
+                name = "Жанр + Серия",
+                pattern = "AudioBooks/{genre}/{series}/{title}",
+            ),
+        )
+        repo1.setDefaultAudioTemplateId(custom.id)
+        repo1.setMissingValuePolicy(
+            MissingValuePolicyConfig(
+                emptyBehavior = EmptyValueBehavior.USE_FALLBACK,
+                stripAuthorPrefixFromTitle = true,
+                defaultGenre = "Прочее",
+            ),
+        )
+        repo1.setDownloadIntegrationMode(com.rubooks.app.data.torrents.DownloadIntegrationMode.MANAGED_TORRENT_CLIENT)
+
+        val json = repo1.exportSettingsToJson(appVersionName = "1.22", appVersionCode = 122)
+        val repo2 = newTestSettingsRepository()
+        assertTrue(repo2.importSettingsFromJson(json).isSuccess)
+        val restored = repo2.getSnapshot()
+        assertEquals(com.rubooks.app.data.torrents.DownloadIntegrationMode.MANAGED_TORRENT_CLIENT, restored.integrationMode)
+        assertEquals(custom.id, restored.defaultAudioTemplateId)
+        assertEquals(1, restored.pathTemplates.size)
+        assertEquals("AudioBooks/{genre}/{series}/{title}", restored.pathTemplates[0].pattern)
+        assertEquals(EmptyValueBehavior.USE_FALLBACK, restored.missingValuePolicy.emptyBehavior)
+        assertEquals("Прочее", restored.missingValuePolicy.defaultGenre)
+    }
+
+    @Test
+    fun `qBittorrentAdapter handles auth, autoTMM=false custom savepath, state polling, files and v5 fallback`() = runTest {
+        var addedSavePath = ""
+        var addedAutoTmm = ""
+        var addedUseDownloadPath = ""
+        var addedCategory = ""
+        var addedHasTorrentFile = false
+        var categoryCreated = ""
+        var forceExpiredOnce = false
+        var stopEndpointCalled = false
+        var startEndpointCalled = false
+        val expectedHash = "0123456789abcdef0123456789abcdef01234567"
+
+        val server = com.sun.net.httpserver.HttpServer.create(java.net.InetSocketAddress("127.0.0.1", 0), 0)
+        server.createContext("/") { ex ->
+            val path = ex.requestURI.path
+            val bodyBytes = ex.requestBody.readBytes()
+            val bodyStr = String(bodyBytes, Charsets.UTF_8)
+            val cookie = ex.requestHeaders.getFirst("Cookie").orEmpty()
+
+            fun reply(code: Int, text: String, headers: Map<String, String> = emptyMap()) {
+                val out = text.toByteArray(Charsets.UTF_8)
+                headers.forEach { (k, v) -> ex.responseHeaders.add(k, v) }
+                ex.sendResponseHeaders(code, out.size.toLong())
+                ex.responseBody.use { it.write(out) }
+            }
+
+            when (path) {
+                "/api/v2/auth/login" -> {
+                    if (bodyStr.contains("username=admin") && bodyStr.contains("password=secret")) {
+                        reply(200, "Ok.", mapOf("Set-Cookie" to "QBT_SID_8888=test_sid_999; HttpOnly; path=/"))
+                    } else {
+                        reply(200, "Fails.")
+                    }
+                }
+                "/api/v2/app/version" -> {
+                    if (!cookie.contains("QBT_SID_8888=test_sid_999")) {
+                        reply(403, "Forbidden")
+                    } else {
+                        reply(200, "v5.3.0")
+                    }
+                }
+                "/api/v2/app/webapiVersion" -> reply(200, "2.11.2")
+                "/api/v2/torrents/createCategory" -> {
+                    categoryCreated = java.net.URLDecoder.decode(
+                        Regex("category=([^&]+)").find(bodyStr)?.groupValues?.get(1).orEmpty(),
+                        "UTF-8",
+                    )
+                    reply(200, "")
+                }
+                "/api/v2/torrents/add" -> {
+                    if (!cookie.contains("QBT_SID_8888=test_sid_999")) {
+                        reply(403, "Forbidden")
+                        return@createContext
+                    }
+                    // Extract multipart fields cleanly
+                    addedSavePath = Regex("name=\"savepath\"\\r?\\n\\r?\\n([^\\r\\n]+)").find(bodyStr)?.groupValues?.get(1).orEmpty()
+                    addedAutoTmm = Regex("name=\"autoTMM\"\\r?\\n\\r?\\n([^\\r\\n]+)").find(bodyStr)?.groupValues?.get(1).orEmpty()
+                    addedUseDownloadPath = Regex("name=\"useDownloadPath\"\\r?\\n\\r?\\n([^\\r\\n]+)").find(bodyStr)?.groupValues?.get(1).orEmpty()
+                    addedCategory = Regex("name=\"category\"\\r?\\n\\r?\\n([^\\r\\n]+)").find(bodyStr)?.groupValues?.get(1).orEmpty()
+                    addedHasTorrentFile = bodyStr.contains("name=\"torrents\"")
+                    reply(200, "Ok.")
+                }
+                "/api/v2/torrents/info" -> {
+                    if (!forceExpiredOnce) {
+                        forceExpiredOnce = true
+                        reply(403, "Expired")
+                        return@createContext
+                    }
+                    if (!cookie.contains("QBT_SID_8888=test_sid_999")) {
+                        reply(403, "Forbidden")
+                        return@createContext
+                    }
+                    val respJson = if (addedHasTorrentFile) {
+                        """[{"hash":"$expectedHash","name":"Пикник на обочине","save_path":"${addedSavePath.replace("\\", "\\\\")}","content_path":"D:\\\\Books\\\\Пикник","state":"stalledUP","progress":1.0,"total_size":1048576,"downloaded":1048576,"dlspeed":0,"upspeed":15360,"num_seeds":5,"num_leechs":1,"added_on":1700000000,"completion_on":1700000500}]"""
+                    } else {
+                        "[]"
+                    }
+                    reply(200, respJson)
+                }
+                "/api/v2/torrents/files" -> {
+                    reply(200, """[{"index":0,"name":"01.mp3","size":524288,"progress":1.0},{"index":1,"name":"02.mp3","size":524288,"progress":1.0}]""")
+                }
+                "/api/v2/torrents/pause" -> reply(404, "Not Found")
+                "/api/v2/torrents/stop" -> {
+                    stopEndpointCalled = true
+                    reply(200, "")
+                }
+                "/api/v2/torrents/resume" -> reply(404, "Not Found")
+                "/api/v2/torrents/start" -> {
+                    startEndpointCalled = true
+                    reply(200, "")
+                }
+                else -> reply(404, "Unknown")
+            }
+        }
+        server.start()
+        try {
+            val port = server.address.port
+            val adapter = com.rubooks.app.data.torrents.QBittorrentAdapter()
+            val profile = com.rubooks.app.data.torrents.ManagedServerProfile(
+                id = "tsm_work",
+                name = "Работа",
+                clientType = com.rubooks.app.data.torrents.TorrentClientType.QBITTORRENT,
+                host = "127.0.0.1",
+                port = port,
+                username = "admin",
+                libraryRootPath = "D:\\AudioBooks",
+                category = "RuBooks",
+            )
+
+            val diag = adapter.testConnection(profile, "secret").getOrThrow()
+            assertTrue(diag.ok)
+            assertEquals("v5.3.0", diag.clientVersion)
+            assertEquals("2.11.2", diag.apiVersion)
+
+            val receipt = adapter.addTorrent(
+                com.rubooks.app.data.torrents.AddTorrentRequest(
+                    profile = profile,
+                    apiPassword = "secret",
+                    magnetUrl = null,
+                    torrentBytes = "d8:announce15:http://test/annoee".toByteArray(),
+                    torrentFileName = "book.torrent",
+                    infoHashHint = expectedHash,
+                    targetSavePath = "D:\\AudioBooks\\Фантастика\\Стругацкие\\Пикник",
+                    category = "RuBooks",
+                ),
+            ).getOrThrow()
+
+            assertEquals("RuBooks", categoryCreated)
+            assertEquals("D:\\AudioBooks\\Фантастика\\Стругацкие\\Пикник", addedSavePath)
+            assertEquals("false", addedAutoTmm)
+            assertEquals("false", addedUseDownloadPath)
+            assertEquals("RuBooks", addedCategory)
+            assertTrue(receipt.verifiedByClient)
+            assertEquals(expectedHash, receipt.infoHash)
+
+            val tasks = adapter.listTasks(profile, "secret", setOf(expectedHash)).getOrThrow()
+            assertEquals(1, tasks.size)
+            assertEquals(com.rubooks.app.data.torrents.ManagedTaskStatus.SEEDING, tasks[0].status)
+            assertEquals(15360L, tasks[0].uploadSpeedBps)
+
+            val files = adapter.getTaskFiles(profile, "secret", expectedHash).getOrThrow()
+            assertEquals(2, files.size)
+            assertEquals("01.mp3", files[0].name)
+
+            adapter.pauseTask(profile, "secret", expectedHash).getOrThrow()
+            adapter.resumeTask(profile, "secret", expectedHash).getOrThrow()
+            assertTrue(stopEndpointCalled)
+            assertTrue(startEndpointCalled)
+        } finally {
+            server.stop(0)
+        }
+    }
+
+    @Test
+    fun `managedServerProfiles persist isolated credentials and survive JSON export import`() = runTest {
+        val repo1 = newTestSettingsRepository()
+        val work = repo1.saveManagedServer(
+            profile = com.rubooks.app.data.torrents.ManagedServerProfile(
+                id = "",
+                name = "Работа",
+                clientType = com.rubooks.app.data.torrents.TorrentClientType.QBITTORRENT,
+                host = "192.168.0.10",
+                port = 8080,
+                username = "qbit",
+                libraryRootPath = "D:\\Media",
+                smbShareUnc = "\\\\192.168.0.10\\Media",
+                smbUsername = "smb_user",
+            ),
+            apiPassword = "api_secret_work",
+            smbPassword = "smb_secret_work",
+            setAsActive = true,
+        )
+
+        // Legacy Watch Folder profiles remain untouched
+        assertTrue(repo1.getSnapshot().servers.isEmpty())
+        assertEquals(com.rubooks.app.data.torrents.DownloadIntegrationMode.LEGACY_WATCH_FOLDER, repo1.getSnapshot().integrationMode)
+        assertEquals("api_secret_work", repo1.getManagedServerApiPassword(work.id))
+        assertEquals("smb_secret_work", repo1.getManagedServerSmbPassword(work.id))
+
+        val json = repo1.exportSettingsToJson("1.22", 122)
+        val repo2 = newTestSettingsRepository()
+        assertTrue(repo2.importSettingsFromJson(json).isSuccess)
+        val snap2 = repo2.getSnapshot()
+        assertEquals(1, snap2.managedServers.size)
+        assertEquals(work.id, snap2.activeManagedServer?.id)
+        assertEquals("api_secret_work", repo2.getManagedServerApiPassword(work.id))
+        assertEquals("smb_secret_work", repo2.getManagedServerSmbPassword(work.id))
+    }
+
+    @Test
+    fun `synologyDownloadStationAdapter discovers APIs, creates folders, uploads torrent with custom destination and tracks seeding`() = runTest {
+        var sawSynoToken = false
+        var createdFolderPath = ""
+        var createdFolderName = ""
+        var createdForceParent = ""
+        var ds2Dest = ""
+        var ds2Size = ""
+        var ds2Type = ""
+        var ds2HasTorrent = false
+        var pausedId = ""
+        var taskCreated = false
+        var simulatedExpiredOnce = false
+        val expectedHash = "abcdef0123456789abcdef0123456789abcdef01"
+
+        val server = com.sun.net.httpserver.HttpServer.create(java.net.InetSocketAddress("127.0.0.1", 0), 0)
+        server.createContext("/") { ex ->
+            val path = ex.requestURI.path
+            val query = ex.requestURI.rawQuery.orEmpty()
+            val bodyBytes = ex.requestBody.readBytes()
+            val bodyStr = String(bodyBytes, Charsets.UTF_8)
+            val tokenHdr = ex.requestHeaders.getFirst("X-SYNO-TOKEN").orEmpty()
+            if (tokenHdr == "syno_csrf_tok") sawSynoToken = true
+
+            fun replyJson(json: String) {
+                val out = json.toByteArray(Charsets.UTF_8)
+                ex.responseHeaders.add("Content-Type", "application/json; charset=utf-8")
+                ex.sendResponseHeaders(200, out.size.toLong())
+                ex.responseBody.use { it.write(out) }
+            }
+
+            when {
+                path == "/webapi/query.cgi" -> {
+                    replyJson(
+                        """{"success":true,"data":{"SYNO.API.Auth":{"minVersion":1,"maxVersion":7,"path":"entry.cgi"},"SYNO.DownloadStation.Task":{"minVersion":1,"maxVersion":3,"path":"DownloadStation/task.cgi"},"SYNO.DownloadStation2.Task":{"minVersion":1,"maxVersion":2,"path":"entry.cgi"},"SYNO.FileStation.CreateFolder":{"minVersion":1,"maxVersion":2,"path":"entry.cgi"},"SYNO.FileStation.List":{"minVersion":1,"maxVersion":2,"path":"entry.cgi"}}}""",
+                    )
+                }
+                path == "/webapi/entry.cgi" && bodyStr.contains("api=SYNO.API.Auth") -> {
+                    replyJson("""{"success":true,"data":{"sid":"syno_sid_777","synotoken":"syno_csrf_tok"}}""")
+                }
+                path == "/webapi/entry.cgi" && bodyStr.contains("api=SYNO.FileStation.CreateFolder") -> {
+                    createdFolderPath = java.net.URLDecoder.decode(Regex("folder_path=([^&]+)").find(bodyStr)?.groupValues?.get(1).orEmpty(), "UTF-8")
+                    createdFolderName = java.net.URLDecoder.decode(Regex("name=([^&]+)").find(bodyStr)?.groupValues?.get(1).orEmpty(), "UTF-8")
+                    createdForceParent = Regex("force_parent=([^&]+)").find(bodyStr)?.groupValues?.get(1).orEmpty()
+                    replyJson("""{"success":true,"data":{"folders":[{"name":"Пикник"}]}}""")
+                }
+                path == "/webapi/entry.cgi" && query.contains("api=SYNO.FileStation.List") -> {
+                    replyJson("""{"success":true,"data":{"files":[]}}""")
+                }
+                path == "/webapi/entry.cgi" && bodyStr.contains("SYNO.DownloadStation2.Task") -> {
+                    ds2Dest = Regex("name=\"destination\"\\r?\\n\\r?\\n([^\\r\\n]+)").find(bodyStr)?.groupValues?.get(1).orEmpty()
+                    ds2Size = Regex("name=\"size\"\\r?\\n\\r?\\n([^\\r\\n]+)").find(bodyStr)?.groupValues?.get(1).orEmpty()
+                    ds2Type = Regex("name=\"type\"\\r?\\n\\r?\\n([^\\r\\n]+)").find(bodyStr)?.groupValues?.get(1).orEmpty()
+                    ds2HasTorrent = bodyStr.contains("name=\"torrent\"")
+                    taskCreated = true
+                    replyJson("""{"success":true,"data":{}}""")
+                }
+                path == "/webapi/DownloadStation/task.cgi" && query.contains("method=list") -> {
+                    if (!simulatedExpiredOnce) {
+                        simulatedExpiredOnce = true
+                        replyJson("""{"success":false,"error":{"code":105}}""")
+                        return@createContext
+                    }
+                    if (!taskCreated) {
+                        replyJson("""{"success":true,"data":{"tasks":[]}}""")
+                    } else {
+                        replyJson(
+                            """{"success":true,"data":{"tasks":[{"id":"dbid_42","title":"Пикник на обочине","size":"204800","status":"seeding","additional":{"detail":{"uri":"magnet:?xt=urn:btih:$expectedHash","destination":"$ds2Dest","create_time":1700000100,"completed_time":1700000600,"connected_seeders":4,"total_peers":9},"transfer":{"size_downloaded":"204800","speed_download":0,"speed_upload":"8192"}}}]}}""",
+                        )
+                    }
+                }
+                path == "/webapi/DownloadStation/task.cgi" && query.contains("method=getinfo") -> {
+                    replyJson(
+                        """{"success":true,"data":{"tasks":[{"id":"dbid_42","title":"Пикник на обочине","size":"204800","status":"seeding","additional":{"file":[{"id":0,"filename":"01_Введение.mp3","size":204800,"size_downloaded":204800}]}}]}}""",
+                    )
+                }
+                path == "/webapi/DownloadStation/task.cgi" && query.contains("method=pause") -> {
+                    pausedId = java.net.URLDecoder.decode(Regex("id=([^&]+)").find(query)?.groupValues?.get(1).orEmpty(), "UTF-8")
+                    replyJson("""{"success":true}""")
+                }
+                else -> replyJson("""{"success":false,"error":{"code":101}}""")
+            }
+        }
+        server.start()
+        try {
+            val port = server.address.port
+            val adapter = com.rubooks.app.data.torrents.SynologyDownloadStationAdapter()
+            val profile = com.rubooks.app.data.torrents.ManagedServerProfile(
+                id = "tsm_home",
+                name = "Дом",
+                clientType = com.rubooks.app.data.torrents.TorrentClientType.SYNOLOGY_DOWNLOAD_STATION,
+                host = "127.0.0.1",
+                port = port,
+                username = "nas_user",
+                libraryRootPath = "books",
+                sendAsTorrentFile = true,
+            )
+
+            val diag = adapter.testConnection(profile, "nas_pass").getOrThrow()
+            assertTrue(diag.ok)
+            assertTrue(diag.apiVersion.contains("DS2"))
+            assertTrue(sawSynoToken)
+
+            val fakeTorrent = "d8:announce15:http://test/annoee".toByteArray()
+            val receipt = adapter.addTorrent(
+                com.rubooks.app.data.torrents.AddTorrentRequest(
+                    profile = profile,
+                    apiPassword = "nas_pass",
+                    magnetUrl = "magnet:?xt=urn:btih:$expectedHash",
+                    torrentBytes = fakeTorrent,
+                    torrentFileName = "book.torrent",
+                    infoHashHint = expectedHash,
+                    targetSavePath = "books/AudioBooks/Фантастика/Стругацкие/Пикник",
+                ),
+            ).getOrThrow()
+
+            assertEquals("[\"/books/AudioBooks/Фантастика/Стругацкие\"]", createdFolderPath)
+            assertEquals("[\"Пикник\"]", createdFolderName)
+            assertEquals("true", createdForceParent)
+            assertEquals("books/AudioBooks/Фантастика/Стругацкие/Пикник", ds2Dest)
+            assertEquals(fakeTorrent.size.toString(), ds2Size)
+            assertEquals("\"file\"", ds2Type)
+            assertTrue(ds2HasTorrent)
+
+            assertTrue(receipt.verifiedByClient)
+            assertEquals("dbid_42", receipt.remoteTaskId)
+            assertEquals(expectedHash, receipt.infoHash)
+
+            val tasks = adapter.listTasks(profile, "nas_pass", setOf(expectedHash)).getOrThrow()
+            assertEquals(1, tasks.size)
+            assertEquals(com.rubooks.app.data.torrents.ManagedTaskStatus.SEEDING, tasks[0].status)
+            assertEquals(8192L, tasks[0].uploadSpeedBps)
+
+            val files = adapter.getTaskFiles(profile, "nas_pass", "dbid_42").getOrThrow()
+            assertEquals(1, files.size)
+            assertEquals("01_Введение.mp3", files[0].name)
+
+            adapter.pauseTask(profile, "nas_pass", "dbid_42").getOrThrow()
+            assertEquals("dbid_42", pausedId)
+        } finally {
+            server.stop(0)
+        }
+    }
+
+    @Test
+    fun `computeSmbBookRelativePath strips libraryRootPath without doubling torrent root folder`() {
+        val winProfile = com.rubooks.app.data.torrents.ManagedServerProfile(
+            id = "srv_win",
+            name = "Работа",
+            clientType = com.rubooks.app.data.torrents.TorrentClientType.QBITTORRENT,
+            host = "192.168.0.3",
+            libraryRootPath = "D:\\AudioBooks",
+        )
+        assertEquals(
+            "Фантастика\\Стругацкие\\Пикник",
+            com.rubooks.app.data.torrents.TorrentStorageManager.computeSmbBookRelativePath(
+                profile = winProfile,
+                targetSavePath = "D:\\AudioBooks\\Фантастика\\Стругацкие\\Пикник",
+                contentPath = "D:\\AudioBooks\\Фантастика\\Стругацкие\\Пикник\\Пикник [MP3]",
+                renderedRelative = "AudioBooks/Фантастика/Стругацкие/Пикник",
+            ),
+        )
+
+        val synoProfile = com.rubooks.app.data.torrents.ManagedServerProfile(
+            id = "srv_syno",
+            name = "Дом",
+            clientType = com.rubooks.app.data.torrents.TorrentClientType.SYNOLOGY_DOWNLOAD_STATION,
+            host = "192.168.1.30",
+            libraryRootPath = "books",
+        )
+        assertEquals(
+            "AudioBooks\\Фантастика\\Пикник",
+            com.rubooks.app.data.torrents.TorrentStorageManager.computeSmbBookRelativePath(
+                profile = synoProfile,
+                targetSavePath = "books/AudioBooks/Фантастика/Пикник",
+                contentPath = "",
+                renderedRelative = "AudioBooks/Фантастика/Пикник",
+            ),
+        )
+    }
+
+    @Test
+    fun `integrationMode defaults to legacy Watch Folder and supports non-destructive rollback`() = runTest {
+        val repo = newTestSettingsRepository()
+        assertEquals(
+            com.rubooks.app.data.torrents.DownloadIntegrationMode.LEGACY_WATCH_FOLDER,
+            repo.getSnapshot().integrationMode,
+        )
+
+        repo.saveManagedServer(
+            profile = com.rubooks.app.data.torrents.ManagedServerProfile(
+                id = "srv_1",
+                name = "qBittorrent",
+                clientType = com.rubooks.app.data.torrents.TorrentClientType.QBITTORRENT,
+                host = "192.168.0.3",
+                port = 8888,
+            ),
+            apiPassword = "secret",
+            smbPassword = "",
+            setAsActive = true,
+        )
+        repo.setDownloadIntegrationMode(com.rubooks.app.data.torrents.DownloadIntegrationMode.MANAGED_TORRENT_CLIENT)
+        assertEquals(
+            com.rubooks.app.data.torrents.DownloadIntegrationMode.MANAGED_TORRENT_CLIENT,
+            repo.getSnapshot().integrationMode,
+        )
+
+        // One-tap rollback back to legacy Watch Folder preserves configured servers and credentials
+        repo.setDownloadIntegrationMode(com.rubooks.app.data.torrents.DownloadIntegrationMode.LEGACY_WATCH_FOLDER)
+        val rolledBack = repo.getSnapshot()
+        assertEquals(
+            com.rubooks.app.data.torrents.DownloadIntegrationMode.LEGACY_WATCH_FOLDER,
+            rolledBack.integrationMode,
+        )
+        assertEquals(1, rolledBack.managedServers.size)
+        assertEquals("secret", repo.getManagedServerApiPassword("srv_1"))
+    }
+
+    @Test
+    fun `shipped example settings JSON imports cleanly without errors`() = runTest {
+        val candidates = listOf(
+            java.io.File("docs/examples/rubooks-settings.example.json"),
+            java.io.File("../docs/examples/rubooks-settings.example.json"),
+        )
+        val exampleFile = candidates.firstOrNull { it.exists() }
+            ?: error("Example settings file not found from cwd=${java.io.File(".").absolutePath}")
+        val rawJson = exampleFile.readText(Charsets.UTF_8)
+
+        val repo = newTestSettingsRepository()
+        val summary = repo.importSettingsFromJson(rawJson).getOrThrow()
+        val snap = repo.getSnapshot()
+
+        assertEquals(2, summary.serverCount)
+        assertEquals(2, summary.libraryCount)
+        assertEquals(com.rubooks.app.data.torrents.DownloadIntegrationMode.MANAGED_TORRENT_CLIENT, snap.integrationMode)
+        assertEquals("tpl_author_title", snap.defaultAudioTemplateId)
+        assertEquals(1, snap.pathTemplates.size)
+        assertEquals("{author}/{title}", snap.pathTemplates[0].pattern)
+        assertEquals(2, snap.managedServers.size)
+        assertEquals("tsm_work_qbit", snap.activeManagedServerId)
     }
 }

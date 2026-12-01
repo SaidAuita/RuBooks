@@ -6,6 +6,10 @@ import android.database.sqlite.SQLiteOpenHelper
 import com.rubooks.app.data.model.HomeBookStatus
 import com.rubooks.app.data.model.HomeTrackedBook
 import com.rubooks.app.data.model.RemoteServerBook
+import com.rubooks.app.data.torrents.BookMediaType
+import com.rubooks.app.data.torrents.ManagedRemoteFile
+import com.rubooks.app.data.torrents.ManagedTaskStatus
+import com.rubooks.app.data.torrents.TorrentClientType
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.ExperimentalSerializationApi
@@ -38,6 +42,7 @@ data class SavedTorrentRecord(
     val coverUrl: String?,
     val magnetUrl: String,
     val savePath: String,
+    val isFinished: Boolean = false,
 )
 
 data class SavedSeederCheck(
@@ -53,6 +58,40 @@ data class CachedServerLibrary(
     val serverKey: String,
     val books: List<RemoteServerBook>,
     val cachedAtMs: Long,
+)
+
+data class ManagedTorrentTaskRecord(
+    val taskUid: String,
+    val topicId: String,
+    val serverId: String,
+    val clientType: TorrentClientType,
+    val remoteTaskId: String = "",
+    val infoHash: String = "",
+    val title: String,
+    val author: String = "",
+    val genre: String = "",
+    val bookType: BookMediaType = BookMediaType.AUDIOBOOK,
+    val coverUrl: String? = null,
+    val magnetUrl: String,
+    val templateId: String,
+    val relativePath: String,
+    val targetSavePath: String,
+    val contentPath: String = "",
+    val smbRelativePath: String = "",
+    val files: List<ManagedRemoteFile> = emptyList(),
+    val totalBytes: Long = 0L,
+    val downloadedBytes: Long = 0L,
+    val progress: Float = 0f,
+    val downloadSpeedBps: Long = 0L,
+    val uploadSpeedBps: Long = 0L,
+    val numSeeds: Int = 0,
+    val numPeers: Int = 0,
+    val status: ManagedTaskStatus = ManagedTaskStatus.QUEUED,
+    val isDispatched: Boolean = false,
+    val errorMessage: String? = null,
+    val createdAtMs: Long = 0L,
+    val completedAtMs: Long = 0L,
+    val updatedAtMs: Long = 0L,
 )
 
 @Serializable
@@ -129,7 +168,11 @@ class RemoteServerCacheStore(
     }
 }
 
-class UserDatabase(context: Context) : SQLiteOpenHelper(context, "rubooks_user.db", null, 6) {
+class UserDatabase(context: Context) : SQLiteOpenHelper(context, "rubooks_user.db", null, 8) {
+    private val dbJson = Json {
+        ignoreUnknownKeys = true
+        encodeDefaults = true
+    }
     private val serverCacheStore = RemoteServerCacheStore(
         File(context.applicationContext.filesDir, "remote_server_cache"),
     )
@@ -159,6 +202,7 @@ class UserDatabase(context: Context) : SQLiteOpenHelper(context, "rubooks_user.d
                 cover_url TEXT,
                 magnet_url TEXT NOT NULL,
                 save_path TEXT NOT NULL,
+                is_finished INTEGER NOT NULL DEFAULT 0,
                 created_at INTEGER NOT NULL DEFAULT 0
             )
             """.trimIndent(),
@@ -203,6 +247,43 @@ class UserDatabase(context: Context) : SQLiteOpenHelper(context, "rubooks_user.d
             )
             """.trimIndent(),
         )
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS managed_torrent_tasks (
+                task_uid TEXT PRIMARY KEY NOT NULL,
+                topic_id TEXT NOT NULL,
+                server_id TEXT NOT NULL,
+                client_type TEXT NOT NULL,
+                remote_task_id TEXT NOT NULL DEFAULT '',
+                info_hash TEXT NOT NULL DEFAULT '',
+                title TEXT NOT NULL,
+                author TEXT NOT NULL DEFAULT '',
+                genre TEXT NOT NULL DEFAULT '',
+                book_type TEXT NOT NULL DEFAULT 'AUDIOBOOK',
+                cover_url TEXT,
+                magnet_url TEXT NOT NULL,
+                template_id TEXT NOT NULL,
+                relative_path TEXT NOT NULL,
+                target_save_path TEXT NOT NULL,
+                content_path TEXT NOT NULL DEFAULT '',
+                smb_relative_path TEXT NOT NULL DEFAULT '',
+                files_json TEXT NOT NULL DEFAULT '[]',
+                total_bytes INTEGER NOT NULL DEFAULT 0,
+                downloaded_bytes INTEGER NOT NULL DEFAULT 0,
+                progress REAL NOT NULL DEFAULT 0,
+                download_speed INTEGER NOT NULL DEFAULT 0,
+                upload_speed INTEGER NOT NULL DEFAULT 0,
+                num_seeds INTEGER NOT NULL DEFAULT 0,
+                num_peers INTEGER NOT NULL DEFAULT 0,
+                status TEXT NOT NULL DEFAULT 'QUEUED',
+                is_dispatched INTEGER NOT NULL DEFAULT 0,
+                error_message TEXT,
+                created_at_ms INTEGER NOT NULL DEFAULT 0,
+                completed_at_ms INTEGER NOT NULL DEFAULT 0,
+                updated_at_ms INTEGER NOT NULL DEFAULT 0
+            )
+            """.trimIndent(),
+        )
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
@@ -210,6 +291,11 @@ class UserDatabase(context: Context) : SQLiteOpenHelper(context, "rubooks_user.d
             runCatching { db.execSQL("DROP TABLE IF EXISTS remote_server_cache") }
         }
         onCreate(db)
+        if (oldVersion < 7) {
+            runCatching {
+                db.execSQL("ALTER TABLE saved_torrents ADD COLUMN is_finished INTEGER NOT NULL DEFAULT 0")
+            }
+        }
     }
 
     suspend fun savePlaybackProgress(
@@ -280,15 +366,16 @@ class UserDatabase(context: Context) : SQLiteOpenHelper(context, "rubooks_user.d
     suspend fun saveTorrent(record: SavedTorrentRecord) = withContext(Dispatchers.IO) {
         writableDatabase.execSQL(
             """
-            INSERT INTO saved_torrents(info_hash, topic_id, title, author, cover_url, magnet_url, save_path, created_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            INSERT INTO saved_torrents(info_hash, topic_id, title, author, cover_url, magnet_url, save_path, is_finished, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(info_hash) DO UPDATE SET
                 topic_id = COALESCE(excluded.topic_id, saved_torrents.topic_id),
                 title = excluded.title,
                 author = excluded.author,
                 cover_url = COALESCE(excluded.cover_url, saved_torrents.cover_url),
                 magnet_url = excluded.magnet_url,
-                save_path = excluded.save_path
+                save_path = excluded.save_path,
+                is_finished = CASE WHEN excluded.is_finished = 1 THEN 1 ELSE saved_torrents.is_finished END
             """.trimIndent(),
             arrayOf<Any?>(
                 record.infoHash,
@@ -298,8 +385,16 @@ class UserDatabase(context: Context) : SQLiteOpenHelper(context, "rubooks_user.d
                 record.coverUrl,
                 record.magnetUrl,
                 record.savePath,
+                if (record.isFinished) 1 else 0,
                 System.currentTimeMillis(),
             ),
+        )
+    }
+
+    suspend fun markTorrentFinished(infoHash: String) = withContext(Dispatchers.IO) {
+        writableDatabase.execSQL(
+            "UPDATE saved_torrents SET is_finished = 1 WHERE info_hash = ?",
+            arrayOf<Any?>(infoHash.lowercase()),
         )
     }
 
@@ -310,7 +405,7 @@ class UserDatabase(context: Context) : SQLiteOpenHelper(context, "rubooks_user.d
     suspend fun getSavedTorrents(): List<SavedTorrentRecord> = withContext(Dispatchers.IO) {
         val list = mutableListOf<SavedTorrentRecord>()
         readableDatabase.rawQuery(
-            "SELECT info_hash, topic_id, title, author, cover_url, magnet_url, save_path FROM saved_torrents ORDER BY created_at DESC",
+            "SELECT info_hash, topic_id, title, author, cover_url, magnet_url, save_path, is_finished FROM saved_torrents ORDER BY created_at DESC",
             null,
         ).use { c ->
             while (c.moveToNext()) {
@@ -323,6 +418,7 @@ class UserDatabase(context: Context) : SQLiteOpenHelper(context, "rubooks_user.d
                         coverUrl = c.getString(4),
                         magnetUrl = c.getString(5),
                         savePath = c.getString(6),
+                        isFinished = c.getInt(7) == 1,
                     ),
                 )
             }
@@ -507,5 +603,141 @@ class UserDatabase(context: Context) : SQLiteOpenHelper(context, "rubooks_user.d
             "UPDATE home_books SET local_path = ?, updated_at = ? WHERE local_path = ?",
             arrayOf<Any?>(newFolderPath, System.currentTimeMillis(), oldFolderPath),
         )
+    }
+
+    suspend fun upsertManagedTask(record: ManagedTorrentTaskRecord) = withContext(Dispatchers.IO) {
+        val encodedFiles = dbJson.encodeToString(record.files)
+        writableDatabase.execSQL(
+            """
+            INSERT INTO managed_torrent_tasks(
+                task_uid, topic_id, server_id, client_type, remote_task_id, info_hash,
+                title, author, genre, book_type, cover_url, magnet_url,
+                template_id, relative_path, target_save_path, content_path, smb_relative_path,
+                files_json, total_bytes, downloaded_bytes, progress, download_speed, upload_speed,
+                num_seeds, num_peers, status, is_dispatched, error_message,
+                created_at_ms, completed_at_ms, updated_at_ms
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(task_uid) DO UPDATE SET
+                remote_task_id = CASE WHEN excluded.remote_task_id != '' THEN excluded.remote_task_id ELSE managed_torrent_tasks.remote_task_id END,
+                info_hash = CASE WHEN excluded.info_hash != '' THEN excluded.info_hash ELSE managed_torrent_tasks.info_hash END,
+                content_path = CASE WHEN excluded.content_path != '' THEN excluded.content_path ELSE managed_torrent_tasks.content_path END,
+                smb_relative_path = CASE WHEN excluded.smb_relative_path != '' THEN excluded.smb_relative_path ELSE managed_torrent_tasks.smb_relative_path END,
+                files_json = CASE WHEN excluded.files_json != '[]' THEN excluded.files_json ELSE managed_torrent_tasks.files_json END,
+                total_bytes = CASE WHEN excluded.total_bytes > 0 THEN excluded.total_bytes ELSE managed_torrent_tasks.total_bytes END,
+                downloaded_bytes = excluded.downloaded_bytes,
+                progress = excluded.progress,
+                download_speed = excluded.download_speed,
+                upload_speed = excluded.upload_speed,
+                num_seeds = excluded.num_seeds,
+                num_peers = excluded.num_peers,
+                status = excluded.status,
+                is_dispatched = excluded.is_dispatched,
+                error_message = excluded.error_message,
+                completed_at_ms = CASE WHEN excluded.completed_at_ms > 0 THEN excluded.completed_at_ms ELSE managed_torrent_tasks.completed_at_ms END,
+                updated_at_ms = excluded.updated_at_ms
+            """.trimIndent(),
+            arrayOf<Any?>(
+                record.taskUid,
+                record.topicId,
+                record.serverId,
+                record.clientType.name,
+                record.remoteTaskId,
+                record.infoHash.lowercase(),
+                record.title,
+                record.author,
+                record.genre,
+                record.bookType.name,
+                record.coverUrl,
+                record.magnetUrl,
+                record.templateId,
+                record.relativePath,
+                record.targetSavePath,
+                record.contentPath,
+                record.smbRelativePath,
+                encodedFiles,
+                record.totalBytes,
+                record.downloadedBytes,
+                record.progress.toDouble(),
+                record.downloadSpeedBps,
+                record.uploadSpeedBps,
+                record.numSeeds,
+                record.numPeers,
+                record.status.name,
+                if (record.isDispatched) 1 else 0,
+                record.errorMessage,
+                record.createdAtMs,
+                record.completedAtMs,
+                record.updatedAtMs,
+            ),
+        )
+    }
+
+    suspend fun getManagedTasks(): List<ManagedTorrentTaskRecord> = withContext(Dispatchers.IO) {
+        val out = mutableListOf<ManagedTorrentTaskRecord>()
+        readableDatabase.rawQuery(
+            """
+            SELECT task_uid, topic_id, server_id, client_type, remote_task_id, info_hash,
+                   title, author, genre, book_type, cover_url, magnet_url,
+                   template_id, relative_path, target_save_path, content_path, smb_relative_path,
+                   files_json, total_bytes, downloaded_bytes, progress, download_speed, upload_speed,
+                   num_seeds, num_peers, status, is_dispatched, error_message,
+                   created_at_ms, completed_at_ms, updated_at_ms
+            FROM managed_torrent_tasks
+            ORDER BY created_at_ms DESC
+            """.trimIndent(),
+            null,
+        ).use { c ->
+            while (c.moveToNext()) {
+                val clientType = runCatching { TorrentClientType.valueOf(c.getString(3)) }
+                    .getOrDefault(TorrentClientType.QBITTORRENT)
+                val bookType = runCatching { BookMediaType.valueOf(c.getString(9)) }
+                    .getOrDefault(BookMediaType.AUDIOBOOK)
+                val status = runCatching { ManagedTaskStatus.valueOf(c.getString(25)) }
+                    .getOrDefault(ManagedTaskStatus.QUEUED)
+                val files = runCatching {
+                    dbJson.decodeFromString<List<ManagedRemoteFile>>(c.getString(17))
+                }.getOrDefault(emptyList())
+
+                out += ManagedTorrentTaskRecord(
+                    taskUid = c.getString(0),
+                    topicId = c.getString(1),
+                    serverId = c.getString(2),
+                    clientType = clientType,
+                    remoteTaskId = c.getString(4),
+                    infoHash = c.getString(5),
+                    title = c.getString(6),
+                    author = c.getString(7),
+                    genre = c.getString(8),
+                    bookType = bookType,
+                    coverUrl = c.getString(10),
+                    magnetUrl = c.getString(11),
+                    templateId = c.getString(12),
+                    relativePath = c.getString(13),
+                    targetSavePath = c.getString(14),
+                    contentPath = c.getString(15),
+                    smbRelativePath = c.getString(16),
+                    files = files,
+                    totalBytes = c.getLong(18),
+                    downloadedBytes = c.getLong(19),
+                    progress = c.getDouble(20).toFloat(),
+                    downloadSpeedBps = c.getLong(21),
+                    uploadSpeedBps = c.getLong(22),
+                    numSeeds = c.getInt(23),
+                    numPeers = c.getInt(24),
+                    status = status,
+                    isDispatched = c.getInt(26) == 1,
+                    errorMessage = c.getString(27),
+                    createdAtMs = c.getLong(28),
+                    completedAtMs = c.getLong(29),
+                    updatedAtMs = c.getLong(30),
+                )
+            }
+        }
+        out
+    }
+
+    suspend fun deleteManagedTask(taskUid: String) = withContext(Dispatchers.IO) {
+        writableDatabase.delete("managed_torrent_tasks", "task_uid = ?", arrayOf(taskUid))
     }
 }

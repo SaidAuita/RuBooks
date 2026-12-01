@@ -60,9 +60,12 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.rubooks.app.data.model.LibraryBrowserMode
+import com.rubooks.app.data.model.RemoteServerBooksHelper
 import com.rubooks.app.data.model.SeederFreshnessHelper
 import com.rubooks.app.data.model.TorrentStateLabel
 import com.rubooks.app.ui.MainViewModel
+import com.rubooks.app.ui.components.BrowserModeTopBarActions
 import com.rubooks.app.ui.components.LocalShowCovers
 import com.rubooks.app.ui.screens.BookDetailSheet
 import com.rubooks.app.ui.screens.CatalogScreen
@@ -90,6 +93,7 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         viewModel.refreshAll()
+        viewModel.onAppResumed()
     }
 }
 
@@ -123,6 +127,8 @@ private fun RuBooksRoot(viewModel: MainViewModel) {
     val onboardingReopened by viewModel.onboardingReopened.collectAsStateWithLifecycle()
     val homeTrackedBooks by viewModel.homeTrackedBooks.collectAsStateWithLifecycle()
     val remoteServerBooks by viewModel.remoteServerBooks.collectAsStateWithLifecycle()
+    val managedTasks by viewModel.managedTasks.collectAsStateWithLifecycle()
+    val isSyncingManagedTasks by viewModel.isSyncingManagedTasks.collectAsStateWithLifecycle()
     val smbCopyJobs by viewModel.smbCopyJobs.collectAsStateWithLifecycle()
     val isCheckingHomeServer by viewModel.isCheckingHomeServer.collectAsStateWithLifecycle()
     val homeServerError by viewModel.homeServerError.collectAsStateWithLifecycle()
@@ -142,6 +148,12 @@ private fun RuBooksRoot(viewModel: MainViewModel) {
     val smbCompletedUnc = settings.toCompletedSmbConfig()?.formattedUncPath().orEmpty()
 
     var selectedTab by rememberSaveable { mutableIntStateOf(0) }
+    var librarySubTab by rememberSaveable { mutableIntStateOf(0) }
+    var selectedLibraryId by rememberSaveable { mutableStateOf<String?>(null) }
+    var libraryRemoteQuery by rememberSaveable { mutableStateOf("") }
+    var libraryBrowserMode by rememberSaveable { mutableStateOf(LibraryBrowserMode.LIST) }
+    var downloadsRemoteQuery by rememberSaveable { mutableStateOf("") }
+    var downloadsBrowserMode by rememberSaveable { mutableStateOf(LibraryBrowserMode.LIST) }
     var showFullPlayer by remember { mutableStateOf(false) }
     var pendingMoveBooks by remember { mutableStateOf<List<com.rubooks.app.data.model.LocalBook>>(emptyList()) }
 
@@ -367,6 +379,86 @@ private fun RuBooksRoot(viewModel: MainViewModel) {
                                     }
                                 }
                             }
+                        } else if (selectedTab == 1 && (settings.toCompletedSmbConfig() != null || remoteServerBooks.isNotEmpty())) {
+                            val numFmt = remember { java.text.NumberFormat.getIntegerInstance(java.util.Locale.forLanguageTag("ru-RU")) }
+                            val dlCountText = remember(
+                                remoteServerBooks,
+                                settings.serverOnlyFolders,
+                                settings.serverSortOrder,
+                                downloadsRemoteQuery,
+                            ) {
+                                val total = remoteServerBooks.size
+                                val filtered = RemoteServerBooksHelper.filterAndSort(
+                                    books = remoteServerBooks,
+                                    onlyFolders = settings.serverOnlyFolders,
+                                    sortOrder = settings.serverSortOrder,
+                                    query = downloadsRemoteQuery,
+                                ).size
+                                if (downloadsRemoteQuery.isNotBlank() || filtered != total) {
+                                    "${numFmt.format(total)} (${numFmt.format(filtered)})"
+                                } else {
+                                    numFmt.format(total)
+                                }
+                            }
+                            BrowserModeTopBarActions(
+                                showModeSwitch = true,
+                                browserMode = downloadsBrowserMode,
+                                countText = dlCountText,
+                                onBrowserModeChange = { downloadsBrowserMode = it },
+                            )
+                        } else if (selectedTab == 2) {
+                            val numFmt = remember { java.text.NumberFormat.getIntegerInstance(java.util.Locale.forLanguageTag("ru-RU")) }
+                            val libCountText = remember(
+                                librarySubTab,
+                                localBooks.size,
+                                remoteServerBooks,
+                                libraryStates,
+                                settings.enabledLibraries,
+                                selectedLibraryId,
+                                settings.serverOnlyFolders,
+                                settings.serverSortOrder,
+                                libraryRemoteQuery,
+                            ) {
+                                when (librarySubTab) {
+                                    0 -> numFmt.format(localBooks.size)
+                                    1 -> {
+                                        val total = remoteServerBooks.size
+                                        val filtered = RemoteServerBooksHelper.filterAndSort(
+                                            books = remoteServerBooks,
+                                            onlyFolders = settings.serverOnlyFolders,
+                                            sortOrder = settings.serverSortOrder,
+                                            query = libraryRemoteQuery,
+                                        ).size
+                                        if (libraryRemoteQuery.isNotBlank() || filtered != total) {
+                                            "${numFmt.format(total)} (${numFmt.format(filtered)})"
+                                        } else {
+                                            numFmt.format(total)
+                                        }
+                                    }
+                                    else -> {
+                                        val activeLib = settings.enabledLibraries.firstOrNull { it.id == selectedLibraryId }
+                                            ?: settings.enabledLibraries.firstOrNull()
+                                        val allBooks = activeLib?.let { libraryStates[it.id]?.books }.orEmpty()
+                                        val filtered = RemoteServerBooksHelper.filterAndSort(
+                                            books = allBooks,
+                                            onlyFolders = settings.serverOnlyFolders,
+                                            sortOrder = settings.serverSortOrder,
+                                            query = libraryRemoteQuery,
+                                        ).size
+                                        if (libraryRemoteQuery.isNotBlank() || filtered != allBooks.size) {
+                                            "${numFmt.format(allBooks.size)} (${numFmt.format(filtered)})"
+                                        } else {
+                                            numFmt.format(allBooks.size)
+                                        }
+                                    }
+                                }
+                            }
+                            BrowserModeTopBarActions(
+                                showModeSwitch = librarySubTab != 0,
+                                browserMode = libraryBrowserMode,
+                                countText = libCountText,
+                                onBrowserModeChange = { libraryBrowserMode = it },
+                            )
                         }
                     },
                 )
@@ -469,19 +561,37 @@ private fun RuBooksRoot(viewModel: MainViewModel) {
                     smbCopyJobs = smbCopyJobs,
                     isCheckingHomeServer = isCheckingHomeServer,
                     lastHomeCheckedAtMs = lastHomeCheckedAtMs,
+                    isServerBooksFromCache = isServerBooksFromCache,
                     homeServerError = homeServerError,
                     serverSortOrder = settings.serverSortOrder,
                     serverOnlyFolders = settings.serverOnlyFolders,
+                    remoteSearchQuery = downloadsRemoteQuery,
+                    browserMode = downloadsBrowserMode,
+                    managedTasks = managedTasks,
+                    managedServers = settings.managedServers,
+                    isSyncingManagedTasks = isSyncingManagedTasks,
+                    onSyncManagedTasks = { viewModel.syncManagedTasks() },
+                    onRetryManagedTask = viewModel::retryManagedTask,
+                    onPauseManagedTask = viewModel::pauseManagedTask,
+                    onResumeManagedTask = viewModel::resumeManagedTask,
+                    onPlayManagedTask = { uid ->
+                        viewModel.playManagedTaskFromSmb(uid) {
+                            showFullPlayer = true
+                        }
+                    },
+                    onCopyManagedTask = viewModel::copyManagedTaskToPhone,
+                    onRemoveManagedTask = viewModel::removeManagedTaskRecord,
+                    onRemoteSearchQueryChange = { downloadsRemoteQuery = it },
                     onServerSortOrderChange = viewModel::setServerSortOrder,
                     onServerOnlyFoldersChange = viewModel::setServerOnlyFolders,
                     onPause = viewModel::pauseTorrent,
                     onResume = viewModel::resumeTorrent,
-                    onDelete = viewModel::deleteTorrent,
+                    onDelete = { hash, deleteFiles -> viewModel.deleteTorrent(hash, deleteFiles) },
                     onPlayReady = { item ->
                         viewModel.playFromTorrent(item)
                         showFullPlayer = true
                     },
-                    onRefreshHomeServer = viewModel::refreshHomeServer,
+                    onRefreshHomeServer = { forceFull -> viewModel.refreshHomeServer(forceFullScan = forceFull) },
                     onCopyRemoteBook = viewModel::copyRemoteBookToPhone,
                     onPlayRemoteBook = { remote ->
                         viewModel.playRemoteServerBook(remote)
@@ -489,6 +599,11 @@ private fun RuBooksRoot(viewModel: MainViewModel) {
                     },
                     onRemoveHomeTracked = viewModel::removeTrackedHomeBook,
                     onOpenLibraryTab = {
+                        selectedTab = 2
+                        viewModel.refreshLibrary()
+                    },
+                    onGoToPhoneLibrary = {
+                        librarySubTab = 0
                         selectedTab = 2
                         viewModel.refreshLibrary()
                     },
@@ -509,12 +624,19 @@ private fun RuBooksRoot(viewModel: MainViewModel) {
                     serverOnlyFolders = settings.serverOnlyFolders,
                     enabledLibraries = settings.enabledLibraries,
                     libraryStates = libraryStates,
+                    selectedSubTab = librarySubTab,
+                    selectedLibraryId = selectedLibraryId,
+                    remoteSearchQuery = libraryRemoteQuery,
+                    browserMode = libraryBrowserMode,
                     knownMoveDestinations = remember(settings.downloadFolderPath, settings.extraLibraryFolders) {
                         buildList {
                             if (settings.downloadFolderPath.isNotBlank()) add(settings.downloadFolderPath)
                             addAll(settings.extraLibraryFolders)
                         }.distinct()
                     },
+                    onSubTabChange = { librarySubTab = it },
+                    onSelectedLibraryIdChange = { selectedLibraryId = it },
+                    onRemoteSearchQueryChange = { libraryRemoteQuery = it },
                     onServerSortOrderChange = viewModel::setServerSortOrder,
                     onServerOnlyFoldersChange = viewModel::setServerOnlyFolders,
                     onRefresh = viewModel::refreshLibrary,
@@ -567,6 +689,8 @@ private fun RuBooksRoot(viewModel: MainViewModel) {
                     onToggleLibraryEnabled = viewModel::setLibraryEnabled,
                     onDuplicateLibrary = viewModel::duplicateLibraryProfile,
                     onDeleteLibrary = viewModel::deleteLibraryProfile,
+                    onToggleAutoSwitch = viewModel::setAutoSwitchServersByNetwork,
+                    onRunAutoSwitchNow = viewModel::runAutoSwitchNow,
                     onPickWatchFolder = { watchFolderPicker.launch(null) },
                     onClearWatchFolder = viewModel::clearLocalWatchFolder,
                     onImportDatabase = { dbPicker.launch(arrayOf("*/*")) },
@@ -585,6 +709,41 @@ private fun RuBooksRoot(viewModel: MainViewModel) {
                     onRequestAllFilesAccess = openAllFilesPermission,
                     onSeederFreshnessChange = viewModel::setSeederFreshnessHours,
                     onToggleWifiOnly = viewModel::setWifiOnly,
+                    onTorrentSeedingModeChange = viewModel::setTorrentSeedingMode,
+                    onIntegrationModeChange = viewModel::setDownloadIntegrationMode,
+                    onSavePathTemplate = viewModel::savePathTemplate,
+                    onDeletePathTemplate = viewModel::deletePathTemplate,
+                    onDefaultAudioTemplateChange = viewModel::setDefaultAudioTemplateId,
+                    onDefaultEbookTemplateChange = viewModel::setDefaultEbookTemplateId,
+                    onMissingPolicyChange = viewModel::setMissingValuePolicy,
+                    onLoadSamplePreviewBooks = viewModel::loadSampleCatalogBooksForPreview,
+                    onSearchCatalogPreviewBooks = viewModel::searchCatalogBooksForPreview,
+                    onLoadRawFieldsForPreview = viewModel::loadRawFieldsForPreview,
+                    onGetManagedApiPassword = viewModel::getManagedServerApiPassword,
+                    onGetManagedSmbPassword = viewModel::getManagedServerSmbPassword,
+                    onSaveManagedServer = viewModel::saveManagedServer,
+                    onDeleteManagedServer = viewModel::deleteManagedServer,
+                    onSelectActiveManagedServer = viewModel::setActiveManagedServer,
+                    onTestManagedServer = viewModel::testManagedServerConnection,
+                    managedTasks = managedTasks,
+                    isSyncingManagedTasks = isSyncingManagedTasks,
+                    onSyncManagedTasks = { viewModel.syncManagedTasks() },
+                    onRetryManagedTask = viewModel::retryManagedTask,
+                    onPauseManagedTask = viewModel::pauseManagedTask,
+                    onResumeManagedTask = viewModel::resumeManagedTask,
+                    onPlayManagedTask = { uid ->
+                        viewModel.playManagedTaskFromSmb(uid) {
+                            showFullPlayer = true
+                        }
+                    },
+                    onCopyManagedTask = viewModel::copyManagedTaskToPhone,
+                    onGoToPhoneLibrary = {
+                        librarySubTab = 0
+                        selectedTab = 2
+                        viewModel.refreshLibrary()
+                    },
+                    onRemoveManagedTask = viewModel::removeManagedTaskRecord,
+                    onRunManagedServerDiagnostics = viewModel::runManagedServerDiagnostics,
                     onExportSettings = launchExportSettings,
                     onImportSettings = launchImportSettings,
                     onExportDebugLog = launchExportDebugLog,
@@ -605,6 +764,9 @@ private fun RuBooksRoot(viewModel: MainViewModel) {
                 trackedLocalPath = homeTracked?.localPath,
             )
         }
+        val managedTasksForBook = remember(managedTasks, book.topicId) {
+            managedTasks.filter { it.topicId == book.topicId }
+        }
         BookDetailSheet(
             book = book,
             liveSeeders = liveSeeders,
@@ -619,6 +781,10 @@ private fun RuBooksRoot(viewModel: MainViewModel) {
             sendingError = sendingErrorsByTopic[book.topicId],
             isFetchingFromServer = fetchingFromServerTopicIds.contains(book.topicId),
             smbCopyJob = activeCopyJob,
+            integrationMode = settings.integrationMode,
+            managedServers = settings.managedServers,
+            activeManagedServerId = settings.activeManagedServer?.id,
+            managedTasksForBook = managedTasksForBook,
             onDismiss = viewModel::closeBookDetails,
             onCheckSeeders = viewModel::checkLiveSeeders,
             onStartDownload = {
@@ -633,6 +799,27 @@ private fun RuBooksRoot(viewModel: MainViewModel) {
             },
             onSendToHomeSeedbox = viewModel::sendToHomeWatchFolder,
             onFetchFromHomeServer = viewModel::fetchReadyBookFromServer,
+            onDispatchManagedBook = { targetBook, serverId, allowDuplicate ->
+                viewModel.dispatchBookToManagedServer(
+                    book = targetBook,
+                    serverId = serverId,
+                    allowIfAlreadyInLegacy = allowDuplicate,
+                )
+            },
+            onRetryManagedTask = viewModel::retryManagedTask,
+            onCopyManagedTask = viewModel::copyManagedTaskToPhone,
+            onPlayManagedTask = { uid ->
+                viewModel.closeBookDetails()
+                viewModel.playManagedTaskFromSmb(uid) {
+                    showFullPlayer = true
+                }
+            },
+            onGoToPhoneLibrary = {
+                viewModel.closeBookDetails()
+                librarySubTab = 0
+                selectedTab = 2
+                viewModel.refreshLibrary()
+            },
             onSearchByPerformer = { performer ->
                 viewModel.searchByPerformer(performer)
                 selectedTab = 0

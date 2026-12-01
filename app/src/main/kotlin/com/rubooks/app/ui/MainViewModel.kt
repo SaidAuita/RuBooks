@@ -7,7 +7,16 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.rubooks.app.BuildConfig
 import com.rubooks.app.RuBooksApp
+import com.rubooks.app.data.catalog.CatalogRawFields
+import com.rubooks.app.data.library.ManagedTorrentTaskRecord
 import com.rubooks.app.data.library.SavedSeederCheck
+import com.rubooks.app.data.torrents.ClientDiagnostics
+import com.rubooks.app.data.torrents.DownloadIntegrationMode
+import com.rubooks.app.data.torrents.DuplicateInLegacyException
+import com.rubooks.app.data.torrents.ManagedServerProfile
+import com.rubooks.app.data.torrents.MissingValuePolicyConfig
+import com.rubooks.app.data.torrents.PathTemplate
+import com.rubooks.app.data.torrents.ServerDiagnosticsReport
 import com.rubooks.app.data.model.BatchAvailabilityState
 import com.rubooks.app.data.model.CatalogBook
 import com.rubooks.app.data.model.CatalogDownloadState
@@ -24,6 +33,7 @@ import com.rubooks.app.data.model.SmbCopyProgress
 import com.rubooks.app.data.model.SmbTestState
 import com.rubooks.app.data.model.SortOrder
 import com.rubooks.app.data.model.TorrentDownloadItem
+import com.rubooks.app.data.model.TorrentSeedingMode
 import com.rubooks.app.data.settings.AppSettings
 import com.rubooks.app.data.settings.OnboardingStep
 import com.rubooks.app.data.settings.RemoteLibraryDraft
@@ -159,6 +169,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val lastHomeCheckedAtMs: StateFlow<Long> = container.homeServerManager.lastCheckedAtMs
     val isServerBooksFromCache: StateFlow<Boolean> = container.homeServerManager.isFromCache
     val libraryStates: StateFlow<Map<String, RemoteLibraryState>> = container.homeServerManager.libraryStates
+    val managedTasks: StateFlow<List<ManagedTorrentTaskRecord>> = container.torrentStorageManager.tasks
+    val isSyncingManagedTasks: StateFlow<Boolean> = container.torrentStorageManager.isSyncing
 
     private val _messages = MutableSharedFlow<String>(extraBufferCapacity = 16)
     val messages: SharedFlow<String> = _messages.asSharedFlow()
@@ -170,12 +182,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     init {
         container.homeServerManager.setOnLibraryUpdatedListener { refreshLibrary() }
         container.homeServerManager.start()
+        container.torrentStorageManager.start()
         refreshAll()
         viewModelScope.launch {
             _liveSeederChecks.value = container.userDatabase.getAllSeederChecks()
         }
         container.torrentEngine.ensureStarted()
         observeActiveTorrentForStreaming()
+        onAppResumed()
     }
 
     private fun observeActiveTorrentForStreaming() {
@@ -510,6 +524,34 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch { container.settingsRepository.setServerOnlyFolders(onlyFolders) }
     }
 
+    fun setAutoSwitchServersByNetwork(enabled: Boolean) {
+        viewModelScope.launch {
+            container.settingsRepository.setAutoSwitchServersByNetwork(enabled)
+            if (enabled) {
+                val switched = container.homeServerManager.autoSwitchServersIfNeeded(force = true)
+                _messages.tryEmit(switched ?: "Автопереключение включено")
+            } else {
+                _messages.tryEmit("Автопереключение по сети отключено")
+            }
+        }
+    }
+
+    fun runAutoSwitchNow() {
+        viewModelScope.launch {
+            val switched = container.homeServerManager.autoSwitchServersIfNeeded(force = true)
+            _messages.tryEmit(switched ?: "Текущий набор серверов соответствует сети")
+        }
+    }
+
+    fun onAppResumed() {
+        viewModelScope.launch {
+            val switched = container.homeServerManager.autoSwitchServersIfNeeded(force = false)
+            if (!switched.isNullOrBlank()) {
+                _messages.tryEmit(switched)
+            }
+        }
+    }
+
     fun playRemoteServerBook(remote: RemoteServerBook) {
         if (remote.files.isEmpty()) {
             _messages.tryEmit("В этой папке нет аудиофайлов")
@@ -562,8 +604,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun pauseTorrent(hash: String) = container.torrentEngine.pause(hash)
     fun resumeTorrent(hash: String) = container.torrentEngine.resume(hash)
-    fun deleteTorrent(hash: String) {
-        container.torrentEngine.remove(hash, deleteFiles = true)
+    fun deleteTorrent(hash: String, deleteFiles: Boolean = true) {
+        container.torrentEngine.remove(hash, deleteFiles = deleteFiles)
         viewModelScope.launch {
             delay(400L)
             refreshLibrary()
@@ -1137,8 +1179,224 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun setWifiOnly(enabled: Boolean) {
-        viewModelScope.launch { container.settingsRepository.setWifiOnly(enabled) }
+        viewModelScope.launch {
+            container.settingsRepository.setWifiOnly(enabled)
+            container.torrentEngine.onPolicyChanged()
+        }
     }
+
+    fun setTorrentSeedingMode(mode: TorrentSeedingMode) {
+        viewModelScope.launch {
+            container.settingsRepository.setTorrentSeedingMode(mode)
+            container.torrentEngine.onPolicyChanged()
+        }
+    }
+
+    fun setDownloadIntegrationMode(mode: DownloadIntegrationMode) {
+        viewModelScope.launch {
+            container.settingsRepository.setDownloadIntegrationMode(mode)
+            _messages.tryEmit(mode.titleRu)
+        }
+    }
+
+    fun savePathTemplate(template: PathTemplate) {
+        viewModelScope.launch {
+            val saved = container.settingsRepository.savePathTemplate(template)
+            _messages.tryEmit("Шаблон «${saved.name}» сохранён")
+        }
+    }
+
+    fun deletePathTemplate(templateId: String) {
+        viewModelScope.launch {
+            container.settingsRepository.deletePathTemplate(templateId)
+            _messages.tryEmit("Шаблон удалён")
+        }
+    }
+
+    fun setDefaultAudioTemplateId(templateId: String) {
+        viewModelScope.launch { container.settingsRepository.setDefaultAudioTemplateId(templateId) }
+    }
+
+    fun setDefaultEbookTemplateId(templateId: String) {
+        viewModelScope.launch { container.settingsRepository.setDefaultEbookTemplateId(templateId) }
+    }
+
+    fun setMissingValuePolicy(policy: MissingValuePolicyConfig) {
+        viewModelScope.launch { container.settingsRepository.setMissingValuePolicy(policy) }
+    }
+
+    suspend fun loadSampleCatalogBooksForPreview(): List<CatalogBook> =
+        container.catalogRepository.getSamplePreviewBooks(limit = 15)
+
+    suspend fun searchCatalogBooksForPreview(query: String): List<CatalogBook> =
+        container.catalogRepository.searchBooks(
+            query = query,
+            sortOrder = SortOrder.SEEDERS,
+            limit = 25,
+        ).books
+
+    suspend fun loadRawFieldsForPreview(topicId: String): CatalogRawFields? =
+        container.catalogRepository.getRawFieldsById(topicId)
+
+    fun getManagedServerApiPassword(serverId: String): String =
+        container.settingsRepository.getManagedServerApiPassword(serverId)
+
+    fun getManagedServerSmbPassword(serverId: String): String =
+        container.settingsRepository.getManagedServerSmbPassword(serverId)
+
+    fun saveManagedServer(
+        profile: ManagedServerProfile,
+        apiPassword: String,
+        smbPassword: String,
+        setAsActive: Boolean,
+    ) {
+        viewModelScope.launch {
+            val saved = container.settingsRepository.saveManagedServer(profile, apiPassword, smbPassword, setAsActive)
+            _messages.tryEmit("Сервер «${saved.name}» сохранён")
+        }
+    }
+
+    fun deleteManagedServer(serverId: String) {
+        viewModelScope.launch {
+            container.settingsRepository.deleteManagedServer(serverId)
+            _messages.tryEmit("Сервер удалён")
+        }
+    }
+
+    fun setActiveManagedServer(serverId: String?) {
+        viewModelScope.launch {
+            container.settingsRepository.setActiveManagedServer(serverId)
+        }
+    }
+
+    suspend fun testManagedServerConnection(
+        profile: ManagedServerProfile,
+        apiPassword: String,
+    ): Result<ClientDiagnostics> {
+        val adapter = container.torrentClientAdapter(profile.clientType)
+            ?: return Result.failure(
+                IllegalStateException("Адаптер для ${profile.clientType.titleRu} будет подключён на следующем этапе"),
+            )
+        val res = adapter.testConnection(profile, apiPassword)
+        if (profile.id.isNotBlank()) {
+            val msg = res.fold(
+                onSuccess = { it.message },
+                onFailure = { it.message ?: "Ошибка подключения" },
+            )
+            container.settingsRepository.updateManagedServerCheckResult(profile.id, res.isSuccess, msg)
+        }
+        return res
+    }
+
+    fun dispatchBookToManagedServer(
+        book: CatalogBook,
+        serverId: String? = null,
+        templateId: String? = null,
+        allowIfAlreadyInLegacy: Boolean = false,
+        onDuplicateLegacyNeedConfirm: () -> Unit = {},
+    ) {
+        viewModelScope.launch {
+            _sendingErrorsByTopic.value = _sendingErrorsByTopic.value - book.topicId
+            _sendingToHomeTopicIds.value = _sendingToHomeTopicIds.value + book.topicId
+            try {
+                val res = container.torrentStorageManager.dispatchBook(
+                    book = book,
+                    serverId = serverId,
+                    templateIdOverride = templateId,
+                    allowIfAlreadyInLegacy = allowIfAlreadyInLegacy,
+                )
+                if (res.isSuccess) {
+                    val rec = res.getOrThrow()
+                    _messages.tryEmit("Отправлено в «${rec.relativePath}»")
+                } else {
+                    val err = res.exceptionOrNull()
+                    if (err is DuplicateInLegacyException) {
+                        onDuplicateLegacyNeedConfirm()
+                    } else {
+                        val msg = err?.message ?: "Ошибка отправки на сервер"
+                        _sendingErrorsByTopic.value = _sendingErrorsByTopic.value + (book.topicId to msg)
+                        _messages.tryEmit(msg)
+                    }
+                }
+            } finally {
+                _sendingToHomeTopicIds.value = _sendingToHomeTopicIds.value - book.topicId
+            }
+        }
+    }
+
+    fun retryManagedTask(taskUid: String) {
+        viewModelScope.launch {
+            val res = container.torrentStorageManager.retryTask(taskUid)
+            _messages.tryEmit(
+                res.fold(
+                    onSuccess = { "Повторно отправлено: ${it.title}" },
+                    onFailure = { it.message ?: "Сервер всё ещё недоступен" },
+                ),
+            )
+        }
+    }
+
+    fun syncManagedTasks(serverId: String? = null) {
+        viewModelScope.launch {
+            val res = container.torrentStorageManager.syncTasks(serverId)
+            res.onFailure { _messages.tryEmit(it.message ?: "Не удалось синхронизировать задачи") }
+        }
+    }
+
+    fun pauseManagedTask(taskUid: String) {
+        viewModelScope.launch {
+            container.torrentStorageManager.pauseRemoteTask(taskUid)
+                .onFailure { _messages.tryEmit(it.message ?: "Не удалось поставить на паузу") }
+        }
+    }
+
+    fun resumeManagedTask(taskUid: String) {
+        viewModelScope.launch {
+            container.torrentStorageManager.resumeRemoteTask(taskUid)
+                .onFailure { _messages.tryEmit(it.message ?: "Не удалось возобновить раздачу") }
+        }
+    }
+
+    fun removeManagedTaskRecord(taskUid: String) {
+        viewModelScope.launch {
+            container.torrentStorageManager.removeTaskRecord(taskUid)
+            _messages.tryEmit("Запись убрана из списка RuBooks (файлы и раздача на сервере сохранены)")
+        }
+    }
+
+    fun copyManagedTaskToPhone(taskUid: String) {
+        viewModelScope.launch {
+            _messages.tryEmit("Подготовка загрузки файлов по SMB...")
+            val res = container.torrentStorageManager.buildRemoteBookForTask(taskUid)
+            if (res.isSuccess) {
+                copyRemoteBookToPhone(res.getOrThrow())
+            } else {
+                _messages.tryEmit(res.exceptionOrNull()?.message ?: "Не удалось найти файлы книги на SMB")
+            }
+        }
+    }
+
+    fun playManagedTaskFromSmb(taskUid: String, onReadyToOpenPlayer: () -> Unit = {}) {
+        viewModelScope.launch {
+            val res = container.torrentStorageManager.buildRemoteBookForTask(taskUid)
+            if (res.isSuccess) {
+                playRemoteServerBook(res.getOrThrow())
+                onReadyToOpenPlayer()
+            } else {
+                _messages.tryEmit(res.exceptionOrNull()?.message ?: "Не удалось открыть аудиофайлы по SMB")
+            }
+        }
+    }
+
+    suspend fun runManagedServerDiagnostics(
+        profile: ManagedServerProfile,
+        previewBook: CatalogBook,
+    ): ServerDiagnosticsReport = container.torrentStorageManager.runDiagnostics(
+        profile = profile,
+        apiPassword = container.settingsRepository.getManagedServerApiPassword(profile.id),
+        smbPassword = container.settingsRepository.getManagedServerSmbPassword(profile.id),
+        previewBook = previewBook,
+    )
 
     fun clearLocalWatchFolder() {
         viewModelScope.launch {

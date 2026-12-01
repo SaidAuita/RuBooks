@@ -20,6 +20,17 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
 
+data class CatalogRawFields(
+    val topicId: String,
+    val rawTitle: String,
+    val rawDescription: String,
+    val registered: String,
+    val genres: String,
+    val series: String,
+    val performer: String,
+    val audioCodec: String,
+)
+
 class CatalogRepository(private val context: Context) {
     private val dbMutex = Mutex()
     private val coversMutex = Any()
@@ -562,6 +573,57 @@ class CatalogRepository(private val context: Context) {
                 )
             }
         }
+    }
+
+    /**
+     * Возвращает необработанные поля карточки для [MetadataResolver] (без потери тех-строк описания).
+     */
+    suspend fun getRawFieldsById(topicId: String): CatalogRawFields? = withContext(Dispatchers.IO) {
+        dbMutex.withLock {
+            val database = ensureOpenLocked() ?: return@withContext null
+            if (!hasDetailsTable) return@withContext null
+            val sql = """
+                SELECT c.topic_id,
+                       COALESCE(NULLIF(d.raw_title, ''), c.title),
+                       COALESCE(d.description, ''),
+                       COALESCE(d.registered, ''),
+                       COALESCE(d.genres, ''),
+                       COALESCE(d.series, ''),
+                       COALESCE(d.performer, ''),
+                       COALESCE(d.audio_codec, '')
+                FROM cached_topics c
+                LEFT JOIN topic_details d ON d.topic_id = c.topic_id
+                WHERE c.topic_id = ?
+                LIMIT 1
+            """.trimIndent()
+            database.rawQuery(sql, arrayOf(topicId)).use { cursor ->
+                if (!cursor.moveToFirst()) return@withContext null
+                CatalogRawFields(
+                    topicId = cursor.getString(0),
+                    rawTitle = cursor.getString(1),
+                    rawDescription = cursor.getString(2),
+                    registered = cursor.getString(3),
+                    genres = cursor.getString(4),
+                    series = cursor.getString(5),
+                    performer = cursor.getString(6),
+                    audioCodec = cursor.getString(7),
+                )
+            }
+        }
+    }
+
+    /**
+     * Подбирает несколько разнообразных реальных книг с заполненными полями для тестирования конструктора путей.
+     */
+    suspend fun getSamplePreviewBooks(limit: Int = 12): List<CatalogBook> = withContext(Dispatchers.IO) {
+        searchBooks(
+            query = "",
+            category = null,
+            onlyWithMagnet = true,
+            sortOrder = SortOrder.SEEDERS,
+            sortAscending = false,
+            limit = limit.coerceIn(1, 30),
+        ).books
     }
 
     companion object {

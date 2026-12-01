@@ -7,7 +7,7 @@
 Android-приложение (Android 11+) для поиска, скачивания и прослушивания аудиокниг с оффлайн-базой каталога, встроенным потоковым торрент-движком, полноэкранным аудиоплеером, поддержкой нескольких торрент-серверов и сетевых аудиобиблиотек («Полок») по SMB.
 
 > [!NOTE]
-> Оффлайн-база каталога (`rubooks_catalog.db`, 104 073 записей / 70 134 подробных карточек) и компактный архив обложек (`covers.db`, 50 396 WebP-обложек) прикладываются к [GitHub Releases](https://github.com/SaidAuita/RuBooks/releases) и автоматически скачиваются прямо из приложения. Приложение полностью работает и без удалённого сервера.
+> Оффлайн-база каталога (`rubooks_catalog.db`, 104 073 записей / 85 515 подробных карточек) и компактный архив обложек (`covers.db`, 61 194 WebP-обложек) прикладываются к [GitHub Releases](https://github.com/SaidAuita/RuBooks/releases) и автоматически скачиваются прямо из приложения. Приложение полностью работает и без удалённого сервера.
 
 ---
 
@@ -16,19 +16,42 @@ Android-приложение (Android 11+) для поиска, скачиван
 <table>
   <tr>
     <td align="center"><img src="docs/screenshots/01_catalog.png" width="210" alt="Каталог"/><br/><sub><b>Каталог и поиск</b></sub></td>
-    <td align="center"><img src="docs/screenshots/02_book_detail.png" width="210" alt="Карточка книги"/><br/><sub><b>Карточка книги</b></sub></td>
-    <td align="center"><img src="docs/screenshots/03_library.png" width="210" alt="Мои книги"/><br/><sub><b>Библиотека (Телефон / Сервер)</b></sub></td>
+    <td align="center"><img src="docs/screenshots/11_book_managed_dispatch.png" width="210" alt="Выбор сервера и шаблона"/><br/><sub><b>Отправка на сервер в папки</b></sub></td>
+    <td align="center"><img src="docs/screenshots/08_downloads_managed.png" width="210" alt="Загрузки и раздача по SMB"/><br/><sub><b>Загрузки и SMB-стриминг</b></sub></td>
     <td align="center"><img src="docs/screenshots/04_player.png" width="210" alt="Плеер"/><br/><sub><b>Аудиоплеер</b></sub></td>
   </tr>
   <tr>
-    <td align="center"><img src="docs/screenshots/05_settings_home.png" width="210" alt="Настройки"/><br/><sub><b>Настройки</b></sub></td>
-    <td align="center"><img src="docs/screenshots/06_servers.png" width="210" alt="Профили серверов"/><br/><sub><b>Несколько серверов</b></sub></td>
-    <td align="center"><img src="docs/screenshots/07_server_editor.png" width="210" alt="Настройка сервера"/><br/><sub><b>Редактор сервера (SMB)</b></sub></td>
-    <td align="center"><sub>База <b>104 073</b> книг (<b>70 134</b> описаний)<br/><b>50 396</b> обложек • <code>libtorrent4j</code><br/>Media3 • Multi-SMB • Полки • Keystore</sub></td>
+    <td align="center"><img src="docs/screenshots/05_settings_home.png" width="210" alt="Настройки"/><br/><sub><b>Настройки (v1.23)</b></sub></td>
+    <td align="center"><img src="docs/screenshots/09_torrent_storage_servers.png" width="210" alt="Серверы qBittorrent и Synology"/><br/><sub><b>qBittorrent и Synology NAS</b></sub></td>
+    <td align="center"><img src="docs/screenshots/10_torrent_storage_folders.png" width="210" alt="Конструктор шаблона папок"/><br/><sub><b>Конструктор папок</b></sub></td>
+    <td align="center"><img src="docs/screenshots/03_library.png" width="210" alt="Мои книги"/><br/><sub><b>Библиотека (Телефон / Полка)</b></sub></td>
   </tr>
 </table>
 
 ---
+
+## Быстрая настройка с Windows (без ввода длинных путей на телефоне)
+
+Чтобы не набирать IP-адреса, пути папок и шаблоны с экранной клавиатуры:
+1. Откройте на компьютере оффлайн-конфигуратор [**`tools/RuBooks-Configurator.html`**](tools/RuBooks-Configurator.html) в любом браузере (или загрузите в него уже экспортированный с телефона `rubooks-settings-*.json`, либо готовый пример [**`docs/examples/rubooks-settings.example.json`**](docs/examples/rubooks-settings.example.json) без персональных данных).
+2. Настройте серверы **qBittorrent / Synology NAS**, **шаблон папок**, классические **SMB Watch Folder** и **«Полки»**.
+3. Нажмите **«Скачать rubooks-settings.json»** и скопируйте файл в `Download` на телефоне (либо перетащите на [`tools/push_settings_adb.bat`](tools/push_settings_adb.bat) при подключённом USB).
+4. На телефоне откройте **Настройки → Общие настройки → Импорт JSON**.
+
+---
+
+## Что нового (v1.20 → v1.23)
+
+* **Torrent Server & Storage Manager (`v1.23`)** — дополнительная изолированная система загрузки книг напрямую в пользовательскую иерархию каталогов (старая система Watch Folder полностью сохранена и остаётся включённой по умолчанию после обновления; откат выполняется в 1 касание):
+  * поддержка **Windows qBittorrent (Web API v2, v4/v5+ с `QBT_SID_*`)** с отключённым AutoTMM (`autoTMM=false`, `useDownloadPath=false`) и сохранением прямо в рассчитанный путь без перемещения файлов и разрыва раздачи;
+  * поддержка **Synology NAS Download Station (DSM 7.1+)** (`SYNO.API.Auth` + `X-SYNO-TOKEN`, `SYNO.FileStation.CreateFolder`, `SYNO.DownloadStation2.Task` + v1 fallback);
+  * универсальный конструктор шаблонов пути на основе **13 переменных** (`{author}`, `{title}`, `{genre}`, `{year_written}`, `{year_release}`, `{year_torrent}`, `{reader}`, `{series}`, `{sequence}`, `{type}`, `{language}`, `{publisher}`, `{format}`), 9 готовых пресетов, очистка префикса «Автор - » в `{title}`, предпросмотр на реальных книгах каталога;
+  * отдельный раздел **Настройки → Торрент-сервер + папки** с вкладками **Общие / Папки / Серверы / Задачи**, проверкой API + SMB + шаблона, очередью/повтором при недоступности сервера и компактным стримингом **«Слушать Wi-Fi | На телефон»** после скачивания;
+  * оффлайн-конфигуратор [**`tools/RuBooks-Configurator.html`**](tools/RuBooks-Configurator.html) и шаблон без персональных данных [**`docs/examples/rubooks-settings.example.json`**](docs/examples/rubooks-settings.example.json).
+* **Файловое дерево и унификация полок (`v1.20–v1.22`)**:
+  * переключение вида **Список / Папки** с навигацией по вложенным каталогам и строкой пути (хлебными крошками) в библиотеках и загрузках SMB;
+  * автопереключение активного сервера и «Полок» по доступности в локальной сети (дом / работа);
+  * настройки **поведения торрент-клиента на телефоне** (`TorrentSeedingMode`: по умолчанию остановка после скачивания для экономии батареи и трафика, либо раздача на зарядке / по Wi-Fi / всегда).
 
 ## Что нового (v1.12 → v1.19)
 
@@ -60,8 +83,8 @@ Android-приложение (Android 11+) для поиска, скачиван
 ## Установка и первый запуск
 
 ### Шаг 1. Установка APK на телефон
-1. Откройте раздел [Releases](https://github.com/SaidAuita/RuBooks/releases) и скачайте **`RuBooks-v1.19.apk`**.
-2. Установите `.apk` (разрешив установку из браузера / «Файлов», если потребуется). *(Если стояла debug-сборка `<= v1.18`, сначала экспортируйте настройки в JSON, удалите старую версию и установите `v1.19`.)*
+1. Откройте раздел [Releases](https://github.com/SaidAuita/RuBooks/releases) и скачайте **`RuBooks-v1.23.apk`**.
+2. Установите `.apk` (разрешив установку из браузера / «Файлов», если потребуется). *(Если стояла старая debug-сборка `<= v1.18`, сначала экспортируйте настройки в JSON, удалите старую версию и установите `v1.23`.)*
 3. При первом запуске откроется **Мастер первоначальной настройки**:
    * выберите папку загрузок и при желании добавьте дополнительные папки с аудиокнигами;
    * выберите режим: **«Без сервера — только телефон»** (по умолчанию) или подключите домашний/рабочий NAS/ПК по SMB (можно пропустить и настроить позже);

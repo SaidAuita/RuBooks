@@ -2,6 +2,10 @@ package com.rubooks.app.torrent
 
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
+import android.os.BatteryManager
 import android.util.Log
 import com.rubooks.app.data.catalog.CatalogRepository
 import com.rubooks.app.data.library.AudioFileFormats
@@ -10,9 +14,12 @@ import com.rubooks.app.data.library.UserDatabase
 import com.rubooks.app.data.model.CatalogBook
 import com.rubooks.app.data.model.TorrentDownloadItem
 import com.rubooks.app.data.model.TorrentFileItem
+import com.rubooks.app.data.model.TorrentPolicyHelper
+import com.rubooks.app.data.model.TorrentSeedingMode
 import com.rubooks.app.data.model.TorrentStateLabel
 import com.rubooks.app.data.settings.SettingsRepository
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.channels.Channel
@@ -20,6 +27,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -55,9 +63,18 @@ class TorrentEngine(
 
     private val metadataMap = ConcurrentHashMap<String, SavedTorrentRecord>()
     private val pausedHashes = ConcurrentHashMap.newKeySet<String>()
+    private val policyPausedHashes = ConcurrentHashMap.newKeySet<String>()
+    private val markedFinishedHashes = ConcurrentHashMap.newKeySet<String>()
+    private val localAudioCache = ConcurrentHashMap<String, List<TorrentFileItem>>()
     private val prioritizedHashes = ConcurrentHashMap.newKeySet<String>()
     private val exportedCoverHashes = ConcurrentHashMap.newKeySet<String>()
     private val refreshSignal = Channel<Unit>(Channel.CONFLATED)
+
+    @Volatile
+    private var currentSeedingMode: TorrentSeedingMode = TorrentSeedingMode.STOP_AFTER_DOWNLOAD
+
+    @Volatile
+    private var currentWifiOnly: Boolean = false
 
     private val _downloads = MutableStateFlow<List<TorrentDownloadItem>>(emptyList())
     val downloads: StateFlow<List<TorrentDownloadItem>> = _downloads.asStateFlow()
@@ -86,8 +103,21 @@ class TorrentEngine(
         if (initialized && session != null) return
         initialized = true
         scope.launch {
+            val snap = settingsRepository.getSnapshot()
+            currentSeedingMode = snap.torrentSeedingMode
+            currentWifiOnly = snap.wifiOnly
             startSessionInternal()
             restoreSavedTorrents()
+            launch(Dispatchers.IO) {
+                settingsRepository.settingsFlow.collectLatest { updated ->
+                    val changed = updated.torrentSeedingMode != currentSeedingMode || updated.wifiOnly != currentWifiOnly
+                    currentSeedingMode = updated.torrentSeedingMode
+                    currentWifiOnly = updated.wifiOnly
+                    if (changed) {
+                        onPolicyChanged()
+                    }
+                }
+            }
             launch {
                 for (ignored in refreshSignal) {
                     refreshSnapshotsOnTorrentThread()
@@ -96,6 +126,7 @@ class TorrentEngine(
             }
             while (isActive) {
                 if (metadataMap.isNotEmpty()) {
+                    applyPolicyChecksOnTorrentThread()
                     refreshSnapshotsOnTorrentThread()
                 }
                 delay(1200L)
@@ -124,9 +155,17 @@ class TorrentEngine(
 
     private suspend fun restoreSavedTorrents() {
         val saved = userDatabase.getSavedTorrents()
+        val allowSeeding = isSeedingAllowedNow()
         for (rec in saved) {
             val key = rec.infoHash.lowercase()
             metadataMap[key] = rec
+            if (rec.isFinished) {
+                markedFinishedHashes.add(key)
+                if (!allowSeeding) {
+                    policyPausedHashes.add(key)
+                    continue
+                }
+            }
             val dir = File(rec.savePath).apply { mkdirs() }
             runCatching {
                 val existing = findHandle(key)
@@ -138,6 +177,121 @@ class TorrentEngine(
             }
         }
         refreshSnapshotsOnTorrentThread()
+    }
+
+    fun onPolicyChanged() {
+        scope.launch {
+            applyPolicyChecksOnTorrentThread()
+            refreshSnapshotsOnTorrentThread()
+        }
+    }
+
+    private fun isDeviceCharging(): Boolean {
+        val intent = runCatching {
+            context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+        }.getOrNull() ?: return false
+        val plugged = intent.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0)
+        if (plugged != 0) return true
+        val status = intent.getIntExtra(BatteryManager.EXTRA_STATUS, -1)
+        return status == BatteryManager.BATTERY_STATUS_CHARGING || status == BatteryManager.BATTERY_STATUS_FULL
+    }
+
+    private fun isWifiConnected(): Boolean {
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return false
+        val active = cm.activeNetwork ?: return false
+        val caps = cm.getNetworkCapabilities(active) ?: return false
+        return caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
+    }
+
+    private fun isSeedingAllowedNow(): Boolean = TorrentPolicyHelper.isSeedingAllowed(
+        mode = currentSeedingMode,
+        isCharging = isDeviceCharging(),
+        isWifi = isWifiConnected(),
+    )
+
+    private fun applyPolicyChecksOnTorrentThread() {
+        val allowSeeding = isSeedingAllowedNow()
+        val allowDownloadByWifi = !currentWifiOnly || isWifiConnected()
+
+        for ((hash, rec) in metadataMap) {
+            if (pausedHashes.contains(hash)) continue
+
+            val handle = findHandle(hash)
+            if (handle == null) {
+                if (rec.isFinished && allowSeeding) {
+                    val dir = File(rec.savePath)
+                    if (dir.exists()) {
+                        policyPausedHashes.remove(hash)
+                        startSessionInternal()
+                        runCatching {
+                            session?.download(rec.magnetUrl, dir, TorrentFlags.SEQUENTIAL_DOWNLOAD)
+                        }
+                    }
+                }
+                continue
+            }
+
+            val status = runCatching { handle.status() }.getOrNull() ?: continue
+            val isFinished = rec.isFinished ||
+                status.isFinished ||
+                status.state() == TorrentStatus.State.SEEDING ||
+                status.state() == TorrentStatus.State.FINISHED
+
+            if (isFinished) {
+                if (!rec.isFinished) {
+                    metadataMap[hash] = rec.copy(isFinished = true)
+                }
+                if (markedFinishedHashes.add(hash)) {
+                    scope.launch(Dispatchers.IO) {
+                        userDatabase.markTorrentFinished(hash)
+                    }
+                }
+                if (allowSeeding) {
+                    if (policyPausedHashes.remove(hash)) {
+                        runCatching { handle.resume() }
+                    }
+                } else {
+                    if (policyPausedHashes.add(hash) || status.state() == TorrentStatus.State.SEEDING) {
+                        runCatching { handle.pause() }
+                    }
+                }
+            } else {
+                if (!allowDownloadByWifi) {
+                    if (policyPausedHashes.add(hash)) {
+                        runCatching { handle.pause() }
+                    }
+                } else if (policyPausedHashes.remove(hash)) {
+                    runCatching { handle.resume() }
+                }
+            }
+        }
+    }
+
+    private fun localAudioFilesFor(hash: String, savePath: String): List<TorrentFileItem> {
+        localAudioCache[hash]?.let { return it }
+        val dir = File(savePath)
+        if (!dir.exists() || !dir.isDirectory) return emptyList()
+        val scanned = dir.walkTopDown()
+            .filter { it.isFile && AudioFileFormats.isAudioFile(it.name) }
+            .sortedWith { a, b -> AudioFileFormats.naturalCompare(a.absolutePath, b.absolutePath) }
+            .mapIndexed { idx, f ->
+                val rel = runCatching { f.relativeTo(dir).path }.getOrDefault(f.name)
+                TorrentFileItem(
+                    index = idx,
+                    name = f.name,
+                    relativePath = rel,
+                    absolutePath = f.absolutePath,
+                    sizeBytes = f.length().coerceAtLeast(0L),
+                    downloadedBytes = f.length().coerceAtLeast(0L),
+                    isAudio = true,
+                )
+            }
+            .toList()
+        if (scanned.isNotEmpty()) {
+            localAudioCache[hash] = scanned
+        }
+        return scanned
     }
 
     suspend fun startBookDownload(book: CatalogBook): Result<String> {
@@ -237,6 +391,9 @@ class TorrentEngine(
     fun remove(hash: String, deleteFiles: Boolean = true) {
         val key = hash.lowercase()
         pausedHashes.remove(key)
+        policyPausedHashes.remove(key)
+        markedFinishedHashes.remove(key)
+        localAudioCache.remove(key)
         prioritizedHashes.remove(key)
         val rec = metadataMap.remove(key)
         scope.launch {
@@ -313,22 +470,44 @@ class TorrentEngine(
             if (handle == null) {
                 val topicId = rec.topicId
                 val coverModel: Any? = topicId?.let { catalogRepository.resolveLocalCoverModel(it) } ?: rec.coverUrl
-                TorrentDownloadItem(
-                    infoHash = hash,
-                    topicId = topicId,
-                    title = rec.title,
-                    author = rec.author,
-                    coverModel = coverModel,
-                    savePath = rec.savePath,
-                    state = if (pausedHashes.contains(hash)) TorrentStateLabel.PAUSED else TorrentStateLabel.METADATA,
-                    progress = 0f,
-                    downloadSpeedBytesPerSec = 0L,
-                    uploadSpeedBytesPerSec = 0L,
-                    numPeers = 0,
-                    numSeeds = 0,
-                    totalBytes = 0L,
-                    downloadedBytes = 0L,
-                )
+                if (rec.isFinished) {
+                    val files = localAudioFilesFor(hash, rec.savePath)
+                    val totalAudio = files.sumOf { it.sizeBytes }
+                    TorrentDownloadItem(
+                        infoHash = hash,
+                        topicId = topicId,
+                        title = rec.title,
+                        author = rec.author,
+                        coverModel = coverModel,
+                        savePath = rec.savePath,
+                        state = TorrentStateLabel.COMPLETED,
+                        progress = 1f,
+                        downloadSpeedBytesPerSec = 0L,
+                        uploadSpeedBytesPerSec = 0L,
+                        numPeers = 0,
+                        numSeeds = 0,
+                        totalBytes = totalAudio,
+                        downloadedBytes = totalAudio,
+                        files = files,
+                    )
+                } else {
+                    TorrentDownloadItem(
+                        infoHash = hash,
+                        topicId = topicId,
+                        title = rec.title,
+                        author = rec.author,
+                        coverModel = coverModel,
+                        savePath = rec.savePath,
+                        state = if (pausedHashes.contains(hash)) TorrentStateLabel.PAUSED else TorrentStateLabel.METADATA,
+                        progress = 0f,
+                        downloadSpeedBytesPerSec = 0L,
+                        uploadSpeedBytesPerSec = 0L,
+                        numPeers = 0,
+                        numSeeds = 0,
+                        totalBytes = 0L,
+                        downloadedBytes = 0L,
+                    )
+                }
             } else {
                 runCatching {
                     applySequentialAndPrioritiesIfNeeded(hash, handle)
@@ -371,21 +550,41 @@ class TorrentEngine(
             emptyList()
         }
 
+        val isTorrentFinished = rec?.isFinished == true ||
+            status.state() == TorrentStatus.State.SEEDING ||
+            status.state() == TorrentStatus.State.FINISHED ||
+            status.isFinished
+
+        if (isTorrentFinished && rec != null && !rec.isFinished) {
+            metadataMap[hash] = rec.copy(isFinished = true)
+            if (markedFinishedHashes.add(hash)) {
+                scope.launch(Dispatchers.IO) {
+                    userDatabase.markTorrentFinished(hash)
+                }
+            }
+        }
+
+        val allowSeeding = isSeedingAllowedNow()
+        if (isTorrentFinished && !allowSeeding && !pausedHashes.contains(hash)) {
+            if (policyPausedHashes.add(hash) || status.state() == TorrentStatus.State.SEEDING) {
+                runCatching { handle.pause() }
+            }
+        }
+
         val stateLabel = when {
+            isTorrentFinished && !allowSeeding -> TorrentStateLabel.COMPLETED
             pausedHashes.contains(hash) -> TorrentStateLabel.PAUSED
             !status.hasMetadata() -> TorrentStateLabel.METADATA
             status.state() == TorrentStatus.State.CHECKING_FILES -> TorrentStateLabel.CHECKING
-            status.state() == TorrentStatus.State.SEEDING ||
-                status.state() == TorrentStatus.State.FINISHED ||
-                status.isFinished -> TorrentStateLabel.SEEDING
+            isTorrentFinished -> TorrentStateLabel.SEEDING
             else -> TorrentStateLabel.DOWNLOADING
         }
 
         val topicId = rec?.topicId
-        if (stateLabel == TorrentStateLabel.SEEDING && !topicId.isNullOrBlank() && exportedCoverHashes.add(hash)) {
+        if (isTorrentFinished && !topicId.isNullOrBlank() && exportedCoverHashes.add(hash)) {
             val audioDirs = files.filter { it.isAudio }.mapNotNull { File(it.absolutePath).parentFile }.distinct()
             val coverDest = if (audioDirs.size == 1) audioDirs.first() else File(savePath)
-            scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            scope.launch(Dispatchers.IO) {
                 catalogRepository.saveCoverJpgToBookFolder(topicId, coverDest)
             }
         }
@@ -419,27 +618,31 @@ class TorrentEngine(
         }.getOrDefault(0)
     }
 
-    private fun extractInfoHash(magnet: String): String? {
-        val hex = Regex("urn:btih:([A-Fa-f0-9]{40})", RegexOption.IGNORE_CASE).find(magnet)
-        if (hex != null) return hex.groupValues[1].lowercase()
-        val b32 = Regex("urn:btih:([A-Z2-7]{32})", RegexOption.IGNORE_CASE).find(magnet)
-        if (b32 != null) {
-            val alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567"
-            var buffer = 0
-            var bits = 0
-            val out = mutableListOf<Byte>()
-            for (ch in b32.groupValues[1].uppercase()) {
-                val v = alphabet.indexOf(ch)
-                if (v < 0) continue
-                buffer = (buffer shl 5) or v
-                bits += 5
-                if (bits >= 8) {
-                    out.add(((buffer shr (bits - 8)) and 0xFF).toByte())
-                    bits -= 8
+    private fun extractInfoHash(magnet: String): String? = extractInfoHashHex(magnet)
+
+    companion object {
+        fun extractInfoHashHex(magnet: String): String? {
+            val hex = Regex("urn:btih:([A-Fa-f0-9]{40})", RegexOption.IGNORE_CASE).find(magnet)
+            if (hex != null) return hex.groupValues[1].lowercase()
+            val b32 = Regex("urn:btih:([A-Z2-7]{32})", RegexOption.IGNORE_CASE).find(magnet)
+            if (b32 != null) {
+                val alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567"
+                var buffer = 0
+                var bits = 0
+                val out = mutableListOf<Byte>()
+                for (ch in b32.groupValues[1].uppercase()) {
+                    val v = alphabet.indexOf(ch)
+                    if (v < 0) continue
+                    buffer = (buffer shl 5) or v
+                    bits += 5
+                    if (bits >= 8) {
+                        out.add(((buffer shr (bits - 8)) and 0xFF).toByte())
+                        bits -= 8
+                    }
                 }
+                return out.joinToString("") { "%02x".format(it) }
             }
-            return out.joinToString("") { "%02x".format(it) }
+            return null
         }
-        return null
     }
 }

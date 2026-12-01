@@ -1,0 +1,964 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>RuBooks Configurator — Быстрая настройка серверов и папок</title>
+  <style>
+    :root {
+      --bg: #0f1318;
+      --surface: #171d25;
+      --surface2: #1f2732;
+      --border: #2c3747;
+      --text: #eef2f7;
+      --muted: #9aa7b8;
+      --accent: #3ecf8e;
+      --accent-dark: #1d7a52;
+      --warn: #f59e0b;
+      --danger: #ef4444;
+      --mono: Consolas, "Cascadia Mono", "Courier New", monospace;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.45;
+    }
+    header {
+      position: sticky;
+      top: 0;
+      z-index: 20;
+      background: rgba(15, 19, 24, 0.94);
+      backdrop-filter: blur(8px);
+      border-bottom: 1px solid var(--border);
+      padding: 14px 24px;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 12px;
+      align-items: center;
+      justify-content: space-between;
+    }
+    .brand { display: flex; flex-direction: column; gap: 2px; }
+    .brand h1 { margin: 0; font-size: 19px; font-weight: 700; }
+    .brand span { font-size: 12px; color: var(--muted); }
+    .actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+    button, .file-btn {
+      appearance: none;
+      border: 1px solid var(--border);
+      background: var(--surface2);
+      color: var(--text);
+      padding: 8px 14px;
+      border-radius: 9px;
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      transition: border-color .15s, background .15s;
+    }
+    button:hover, .file-btn:hover { border-color: var(--accent); }
+    button.primary {
+      background: var(--accent);
+      color: #0b1410;
+      border-color: var(--accent);
+    }
+    button.primary:hover { background: #52dca0; }
+    button.danger { color: #fca5a5; border-color: rgba(239, 68, 68, 0.45); }
+    button.small { padding: 5px 10px; font-size: 12px; border-radius: 7px; }
+    input[type="file"] { display: none; }
+    main {
+      max-width: 1220px;
+      margin: 0 auto;
+      padding: 20px 24px 60px;
+      display: grid;
+      grid-template-columns: 1fr;
+      gap: 18px;
+    }
+    .banner {
+      background: linear-gradient(135deg, rgba(62, 207, 142, 0.12), rgba(59, 130, 246, 0.08));
+      border: 1px solid rgba(62, 207, 142, 0.35);
+      border-radius: 12px;
+      padding: 12px 16px;
+      font-size: 13px;
+      color: var(--text);
+    }
+    .tabs {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      border-bottom: 1px solid var(--border);
+      padding-bottom: 10px;
+    }
+    .tab-btn.active {
+      background: rgba(62, 207, 142, 0.16);
+      border-color: var(--accent);
+      color: var(--accent);
+    }
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 16px 18px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+    .card-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+    .card-header h2 { margin: 0; font-size: 16px; }
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
+      gap: 12px;
+    }
+    label {
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+      font-size: 12px;
+      color: var(--muted);
+    }
+    input[type="text"], input[type="number"], input[type="password"], select, textarea {
+      width: 100%;
+      background: var(--bg);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 8px 10px;
+      font-size: 13px;
+      font-family: inherit;
+    }
+    input.mono, textarea.mono { font-family: var(--mono); }
+    input:focus, select:focus, textarea:focus {
+      outline: none;
+      border-color: var(--accent);
+    }
+    .check-row {
+      flex-direction: row;
+      align-items: center;
+      gap: 8px;
+      color: var(--text);
+      font-size: 13px;
+      cursor: pointer;
+      padding-top: 6px;
+    }
+    .subcard {
+      background: var(--surface2);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+    .subcard.is-active {
+      border-color: var(--accent);
+      box-shadow: 0 0 0 1px rgba(62, 207, 142, 0.25);
+    }
+    .chips { display: flex; flex-wrap: wrap; gap: 6px; }
+    .chip {
+      background: var(--bg);
+      border: 1px solid var(--border);
+      color: var(--text);
+      padding: 4px 9px;
+      border-radius: 999px;
+      font-size: 12px;
+      cursor: pointer;
+    }
+    .chip:hover { border-color: var(--accent); color: var(--accent); }
+    .preview-box {
+      background: #0b0e12;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 12px;
+      font-family: var(--mono);
+      font-size: 12.5px;
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+      word-break: break-word;
+    }
+    .status-toast {
+      position: fixed;
+      right: 20px;
+      bottom: 20px;
+      background: #132a20;
+      border: 1px solid var(--accent);
+      color: var(--text);
+      padding: 10px 14px;
+      border-radius: 10px;
+      font-size: 13px;
+      display: none;
+      z-index: 50;
+    }
+    .hidden { display: none !important; }
+    code { font-family: var(--mono); color: #a7f3d0; }
+  </style>
+</head>
+<body>
+<header>
+  <div class="brand">
+    <h1>RuBooks Configurator <small style="color:var(--accent);font-weight:600;">v1.23</small></h1>
+    <span>Оффлайн-редактор файла настроек <code>rubooks-settings.json</code> для быстрого импорта на Android</span>
+  </div>
+  <div class="actions">
+    <label class="file-btn">
+      Импорт JSON с телефона
+      <input id="fileInput" type="file" accept=".json,application/json" />
+    </label>
+    <button type="button" onclick="loadTemplatePreset()">Шаблон «Дом + Работа»</button>
+    <button type="button" onclick="downloadJson(true)" title="Очищает все пароли перед экспортом">Скачать без паролей</button>
+    <button type="button" class="primary" onclick="downloadJson(false)">Скачать rubooks-settings.json</button>
+  </div>
+</header>
+
+<main>
+  <div class="banner">
+    <strong>Как перенести в телефон:</strong> сохраните файл <code>rubooks-settings.json</code>, перекиньте в папку <code>Download</code> смартфона (по USB, SMB или Telegram) и откройте в приложении:
+    <strong>Настройки → Общие настройки → Импорт JSON</strong>. Пароли можно вписать здесь сразу или оставить пустыми и дозаполнить в приложении.
+  </div>
+
+  <div class="tabs">
+    <button type="button" class="tab-btn active" data-tab="managed" onclick="switchTab('managed')">Торрент-серверы (qBittorrent / Synology)</button>
+    <button type="button" class="tab-btn" data-tab="templates" onclick="switchTab('templates')">Шаблоны папок</button>
+    <button type="button" class="tab-btn" data-tab="legacy" onclick="switchTab('legacy')">Watch Folder и Полки (SMB)</button>
+    <button type="button" class="tab-btn" data-tab="general" onclick="switchTab('general')">Общие и JSON</button>
+  </div>
+
+  <!-- TAB 1: MANAGED SERVERS -->
+  <section id="tab-managed" class="card">
+    <div class="card-header">
+      <div>
+        <h2>Режим и управляемые торрент-клиенты</h2>
+        <span style="font-size:12px;color:var(--muted)">Изолированная система прямой отправки по API с сохранением в нужные папки без перемещения раздач</span>
+      </div>
+      <div class="actions">
+        <button type="button" onclick="addManagedServer('QBITTORRENT')">+ qBittorrent (Win)</button>
+        <button type="button" onclick="addManagedServer('SYNOLOGY_DOWNLOAD_STATION')">+ Synology (DSM)</button>
+      </div>
+    </div>
+    <div class="grid">
+      <label>
+        Режим удалённых загрузок
+        <select id="integrationMode" onchange="state.integrationMode = this.value; refreshJsonPreview()">
+          <option value="LEGACY_WATCH_FOLDER">Старая система — SMB Watch Folder</option>
+          <option value="MANAGED_TORRENT_CLIENT">Новая система — Торрент-сервер + папки</option>
+          <option value="DISABLED_REMOTE">Удалённая отправка отключена</option>
+        </select>
+      </label>
+      <label>
+        Основной сервер нового модуля
+        <select id="activeManagedServerId" onchange="state.activeManagedServerId = this.value || null; renderManagedServers()"></select>
+      </label>
+    </div>
+    <div id="managedServersList" style="display:flex;flex-direction:column;gap:12px;"></div>
+  </section>
+
+  <!-- TAB 2: PATH TEMPLATES -->
+  <section id="tab-templates" class="card hidden">
+    <div class="card-header">
+      <div>
+        <h2>Конструктор структуры папок</h2>
+        <span style="font-size:12px;color:var(--muted)">Выберите готовый пресет или соберите свой шаблон (например <code>{author}/{title}</code>)</span>
+      </div>
+      <button type="button" onclick="addCustomTemplate()">+ Новый шаблон</button>
+    </div>
+    <div class="grid">
+      <label>
+        Шаблон по умолчанию для аудиокниг
+        <select id="defaultAudioTemplateId" onchange="state.defaultAudioTemplateId = this.value; updateTemplatePreview()"></select>
+      </label>
+      <label>
+        Шаблон по умолчанию для электронных книг (EBooks)
+        <select id="defaultEbookTemplateId" onchange="state.defaultEbookTemplateId = this.value; updateTemplatePreview()"></select>
+      </label>
+      <label>
+        Если поле в каталоге пустое
+        <select id="emptyBehavior" onchange="state.missingValuePolicy.emptyBehavior = this.value; updateTemplatePreview()">
+          <option value="SKIP_SEGMENT">Пропускать пустую папку</option>
+          <option value="USE_FALLBACK">Подставлять значение по умолчанию</option>
+        </select>
+      </label>
+      <label class="check-row">
+        <input type="checkbox" id="stripAuthorPrefix" onchange="state.missingValuePolicy.stripAuthorPrefixFromTitle = this.checked; updateTemplatePreview()" />
+        Убирать префикс «Автор - » из {title}
+      </label>
+    </div>
+
+    <div class="subcard">
+      <strong style="font-size:13px;">Переменные (нажмите, чтобы добавить в первый пользовательский шаблон)</strong>
+      <div class="chips" id="varChips"></div>
+      <div class="preview-box" id="templatePreview"></div>
+    </div>
+
+    <div id="templatesList" style="display:flex;flex-direction:column;gap:10px;"></div>
+  </section>
+
+  <!-- TAB 3: LEGACY WATCH FOLDER & SHELVES -->
+  <section id="tab-legacy" class="card hidden">
+    <div class="card-header">
+      <h2>Старая система SMB Watch Folder и сетевые «Полки»</h2>
+      <div class="actions">
+        <button type="button" onclick="addLegacyServer()">+ SMB Watch Folder</button>
+        <button type="button" onclick="addLibraryShelf()">+ Сетевая полка (SMB)</button>
+      </div>
+    </div>
+    <div class="grid">
+      <label>
+        Способ отправки старой системы
+        <select id="watchTargetMode" onchange="state.watchTargetMode = this.value; refreshJsonPreview()">
+          <option value="LOCAL">Локальная папка телефона</option>
+          <option value="SMB">Сетевой сервер (SMB)</option>
+        </select>
+      </label>
+      <label>
+        Формат файла задания
+        <select id="watchExportFormat" onchange="state.watchExportFormat = this.value; refreshJsonPreview()">
+          <option value="MAGNET">.magnet</option>
+          <option value="TORRENT">.torrent</option>
+          <option value="BOTH">Оба файла</option>
+        </select>
+      </label>
+      <label>
+        Активный SMB Watch-сервер
+        <select id="activeServerId" onchange="state.activeServerId = this.value || null; renderLegacy()"></select>
+      </label>
+      <label class="check-row">
+        <input type="checkbox" id="autoSwitchServersByNetwork" onchange="state.autoSwitchServersByNetwork = this.checked; refreshJsonPreview()" />
+        Автопереключение сервера/полок по доступности в сети
+      </label>
+    </div>
+
+    <h3 style="margin:6px 0 0;font-size:14px;">Серверы Watch Folder</h3>
+    <div id="legacyServersList" style="display:flex;flex-direction:column;gap:10px;"></div>
+
+    <h3 style="margin:6px 0 0;font-size:14px;">Сетевые библиотеки («Полки», только чтение)</h3>
+    <div id="shelvesList" style="display:flex;flex-direction:column;gap:10px;"></div>
+  </section>
+
+  <!-- TAB 4: GENERAL & RAW JSON -->
+  <section id="tab-general" class="card hidden">
+    <div class="card-header">
+      <h2>Общие настройки устройства и итоговый JSON</h2>
+      <button type="button" class="small" onclick="copyJson()">Копировать JSON в буфер</button>
+    </div>
+    <div class="grid">
+      <label>
+        Папка загрузок на телефоне
+        <input type="text" class="mono" id="downloadFolderPath" oninput="state.downloadFolderPath = this.value; refreshJsonPreview()" />
+      </label>
+      <label>
+        Доп. папки книг (по одной в строке)
+        <textarea rows="2" class="mono" id="extraLibraryFolders" oninput="state.extraLibraryFolders = this.value.split('\n').map(s=>s.trim()).filter(Boolean); refreshJsonPreview()"></textarea>
+      </label>
+      <label>
+        Раздача торрентов с телефона после скачивания
+        <select id="torrentSeedingMode" onchange="state.torrentSeedingMode = this.value; refreshJsonPreview()">
+          <option value="STOP_AFTER_DOWNLOAD">Всегда останавливать (экономия батареи)</option>
+          <option value="CHARGING_ONLY">Только на зарядке</option>
+          <option value="CHARGING_AND_WIFI">На зарядке и по Wi-Fi</option>
+          <option value="ALWAYS">Всегда раздавать</option>
+        </select>
+      </label>
+      <label>
+        Свежесть проверки сидов (часы)
+        <input type="number" id="seederFreshnessHours" min="1" max="720" oninput="state.seederFreshnessHours = Number(this.value)||24; refreshJsonPreview()" />
+      </label>
+      <label class="check-row">
+        <input type="checkbox" id="wifiOnly" onchange="state.wifiOnly = this.checked; refreshJsonPreview()" />
+        Скачивать торренты только по Wi-Fi
+      </label>
+      <label class="check-row">
+        <input type="checkbox" id="showCovers" onchange="state.showCovers = this.checked; refreshJsonPreview()" />
+        Показывать обложки книг
+      </label>
+    </div>
+    <label>
+      Предпросмотр JSON (формат RuBooks <code>SettingsBackup v1</code>)
+      <textarea id="rawJsonOutput" rows="16" class="mono" readonly></textarea>
+    </label>
+  </section>
+</main>
+
+<div id="toast" class="status-toast"></div>
+
+<script>
+const BUILTIN_PRESETS = [
+  { id: "preset_author", name: "1. По автору", pattern: "AudioBooks/{author}/{title}", bookType: "AUDIOBOOK" },
+  { id: "preset_genre_author", name: "2. По жанру и автору", pattern: "AudioBooks/{genre}/{author}/{title}", bookType: "AUDIOBOOK" },
+  { id: "preset_year_written", name: "3. По году написания", pattern: "AudioBooks/{year_written}/{title}", bookType: "AUDIOBOOK" },
+  { id: "preset_year_author", name: "4. По году и автору", pattern: "AudioBooks/{year_written}/{author}/{title}", bookType: "AUDIOBOOK" },
+  { id: "preset_series", name: "5. По сериям", pattern: "AudioBooks/{series}/{sequence} - {title}", bookType: "AUDIOBOOK" },
+  { id: "preset_type_genre", name: "6. Тип → Жанр → Автор", pattern: "{type}/{genre}/{author}/{title}", bookType: "AUDIOBOOK" },
+  { id: "preset_author_reader", name: "7. Автор → Книга [Чтец]", pattern: "AudioBooks/{author}/{title} [{reader}]", bookType: "AUDIOBOOK" },
+  { id: "preset_flat", name: "8. Плоская структура", pattern: "AudioBooks/{author} - {title}", bookType: "AUDIOBOOK" },
+  { id: "preset_ebooks", name: "9. Электронные книги", pattern: "EBooks/{genre}/{author}/{title}", bookType: "EBOOK" },
+];
+
+const VARIABLES = [
+  ["{author}", "Автор"],
+  ["{title}", "Название"],
+  ["{genre}", "Жанр"],
+  ["{year_written}", "Год написания"],
+  ["{year_release}", "Год издания"],
+  ["{year_torrent}", "Год раздачи"],
+  ["{reader}", "Чтец"],
+  ["{series}", "Серия"],
+  ["{sequence}", "№ в серии"],
+  ["{type}", "Тип (AudioBooks/EBooks)"],
+  ["{language}", "Язык"],
+  ["{publisher}", "Издательство"],
+  ["{format}", "Формат"],
+];
+
+let state = createDefaultState();
+
+function uid(prefix) {
+  return prefix + "_" + Math.random().toString(36).slice(2, 9);
+}
+
+function createDefaultState() {
+  return {
+    app: "RuBooks",
+    formatVersion: 1,
+    exportedAtMs: Date.now(),
+    appVersionName: "1.23",
+    appVersionCode: 123,
+    downloadFolderPath: "/storage/emulated/0/Download/RuBooks/Books",
+    extraLibraryFolders: ["/storage/emulated/0/Audiobooks"],
+    watchTargetMode: "SMB",
+    watchExportFormat: "MAGNET",
+    homeWatchFolderUri: "",
+    homeWatchFolderLabel: "",
+    homeSyncAutoCheck: true,
+    showCovers: true,
+    seederFreshnessHours: 24,
+    playbackSpeed: 1.0,
+    rewindSec: 10,
+    forwardSec: 30,
+    wifiOnly: true,
+    torrentSeedingMode: "STOP_AFTER_DOWNLOAD",
+    serverSortOrder: "RECENT",
+    serverOnlyFolders: false,
+    autoSwitchServersByNetwork: false,
+    activeServerId: null,
+    servers: [],
+    libraryServers: [],
+    onboardingCompleted: true,
+    integrationMode: "MANAGED_TORRENT_CLIENT",
+    pathTemplates: [
+      { id: "tpl_author_title", name: "Автор / Произведение", pattern: "{author}/{title}", bookType: "AUDIOBOOK", isBuiltIn: false }
+    ],
+    defaultAudioTemplateId: "tpl_author_title",
+    defaultEbookTemplateId: "preset_ebooks",
+    missingValuePolicy: {
+      emptyBehavior: "SKIP_SEGMENT",
+      stripAuthorPrefixFromTitle: true,
+      defaultAuthor: "Неизвестный автор",
+      defaultTitle: "Без названия",
+      defaultGenre: "Без жанра",
+      defaultYearWritten: "Без года написания",
+      defaultYearRelease: "Без года издания",
+      defaultYearTorrent: "Без года раздачи",
+      defaultReader: "Неизвестный чтец",
+      defaultSeries: "Без серии",
+      defaultSequence: "",
+      defaultLanguage: "Русский",
+      defaultPublisher: "Без издательства",
+      defaultFormat: "MP3",
+    },
+    managedServers: [
+      {
+        id: "tsm_work_qbit",
+        name: "Работа (qBittorrent)",
+        clientType: "QBITTORRENT",
+        host: "192.168.0.10",
+        port: 8080,
+        useHttps: false,
+        trustSelfSignedCert: false,
+        basePath: "",
+        username: "admin",
+        apiPassword: "",
+        libraryRootPath: "D:\\AudioBooks",
+        tempDownloadPath: "",
+        category: "RuBooks",
+        sendAsTorrentFile: false,
+        audioTemplateId: null,
+        ebookTemplateId: null,
+        enabledBookTypes: ["AUDIOBOOK", "EBOOK"],
+        smbShareUnc: "\\\\192.168.0.10\\AudioBooks",
+        smbUsername: "user",
+        smbPassword: "",
+        smbDomain: "",
+        smbAnonymous: false,
+        fetchFilesEnabled: true,
+      }
+    ],
+    activeManagedServerId: "tsm_work_qbit",
+  };
+}
+
+function loadTemplatePreset() {
+  state = createDefaultState();
+  state.autoSwitchServersByNetwork = true;
+  state.managedServers.push({
+    id: "tsm_home_synology",
+    name: "Дом (Synology NAS)",
+    clientType: "SYNOLOGY_DOWNLOAD_STATION",
+    host: "192.168.1.30",
+    port: 5000,
+    useHttps: false,
+    trustSelfSignedCert: false,
+    basePath: "",
+    username: "user",
+    apiPassword: "",
+    libraryRootPath: "install/Audiobook",
+    tempDownloadPath: "",
+    category: "RuBooks",
+    sendAsTorrentFile: true,
+    audioTemplateId: null,
+    ebookTemplateId: null,
+    enabledBookTypes: ["AUDIOBOOK", "EBOOK"],
+    smbShareUnc: "\\\\192.168.1.30\\install\\Audiobook",
+    smbUsername: "user",
+    smbPassword: "",
+    smbDomain: "",
+    smbAnonymous: false,
+    fetchFilesEnabled: true,
+  });
+  state.servers = [
+    { id: "srv_work", name: "Работа (Watch)", type: "SMB", host: "192.168.0.10", share: "torrents", inboxSubPath: "watch", username: "user", password: "", domain: "", anonymous: false, completedPath: "AudioBooks", autoCheckCompleted: true, exportFormat: "MAGNET" },
+  ];
+  state.activeServerId = "srv_work";
+  state.libraryServers = [
+    { id: "lib_home", name: "Полка (Дом NAS)", uncPath: "\\\\192.168.1.30\\install\\Audiobook", username: "user", password: "", domain: "", anonymous: false, enabled: true },
+  ];
+  renderAll();
+  showToast("Загружен пример «Дом + Работа» (без паролей)");
+}
+
+function switchTab(name) {
+  document.querySelectorAll(".tab-btn").forEach(b => b.classList.toggle("active", b.dataset.tab === name));
+  ["managed", "templates", "legacy", "general"].forEach(t => {
+    document.getElementById("tab-" + t).classList.toggle("hidden", t !== name);
+  });
+}
+
+function showToast(msg) {
+  const el = document.getElementById("toast");
+  el.textContent = msg;
+  el.style.display = "block";
+  clearTimeout(window.__toastTimer);
+  window.__toastTimer = setTimeout(() => { el.style.display = "none"; }, 3200);
+}
+
+function addManagedServer(type) {
+  const isSyno = type === "SYNOLOGY_DOWNLOAD_STATION";
+  const id = uid("tsm");
+  state.managedServers.push({
+    id,
+    name: isSyno ? "Дом (Synology)" : "Работа (qBittorrent)",
+    clientType: type,
+    host: isSyno ? "192.168.1.30" : "192.168.0.10",
+    port: isSyno ? 5000 : 8080,
+    useHttps: false,
+    trustSelfSignedCert: false,
+    basePath: "",
+    username: isSyno ? "user" : "admin",
+    apiPassword: "",
+    libraryRootPath: isSyno ? "install/Audiobook" : "D:\\AudioBooks",
+    tempDownloadPath: "",
+    category: "RuBooks",
+    sendAsTorrentFile: isSyno,
+    audioTemplateId: null,
+    ebookTemplateId: null,
+    enabledBookTypes: ["AUDIOBOOK", "EBOOK"],
+    smbShareUnc: isSyno ? "\\\\192.168.1.30\\install\\Audiobook" : "\\\\192.168.0.10\\AudioBooks",
+    smbUsername: "user",
+    smbPassword: "",
+    smbDomain: "",
+    smbAnonymous: false,
+    fetchFilesEnabled: true,
+  });
+  if (!state.activeManagedServerId) state.activeManagedServerId = id;
+  renderManagedServers();
+}
+
+function removeManagedServer(idx) {
+  const removed = state.managedServers.splice(idx, 1)[0];
+  if (state.activeManagedServerId === removed?.id) {
+    state.activeManagedServerId = state.managedServers[0]?.id || null;
+  }
+  renderManagedServers();
+}
+
+function renderManagedServers() {
+  document.getElementById("integrationMode").value = state.integrationMode;
+  const activeSel = document.getElementById("activeManagedServerId");
+  activeSel.innerHTML = state.managedServers.length === 0
+    ? '<option value="">(нет серверов)</option>'
+    : state.managedServers.map(s => `<option value="${esc(s.id)}">${esc(s.name)}</option>`).join("");
+  activeSel.value = state.activeManagedServerId || "";
+
+  const list = document.getElementById("managedServersList");
+  list.innerHTML = "";
+  if (state.managedServers.length === 0) {
+    list.innerHTML = '<div style="color:var(--muted);font-size:13px;">Серверы не добавлены. Нажмите «+ qBittorrent (Win)» или «+ Synology (DSM)».</div>';
+  }
+  state.managedServers.forEach((s, idx) => {
+    const isActive = s.id === state.activeManagedServerId;
+    const isSyno = s.clientType === "SYNOLOGY_DOWNLOAD_STATION";
+    const card = document.createElement("div");
+    card.className = "subcard" + (isActive ? " is-active" : "");
+    card.innerHTML = `
+      <div class="card-header">
+        <strong>${esc(s.name)} ${isActive ? '<span style="color:var(--accent)">• Основной</span>' : ''}</strong>
+        <div class="actions">
+          ${!isActive ? `<button type="button" class="small" onclick="state.activeManagedServerId='${esc(s.id)}';renderManagedServers()">Сделать основным</button>` : ''}
+          <button type="button" class="small danger" onclick="removeManagedServer(${idx})">Удалить</button>
+        </div>
+      </div>
+      <div class="grid">
+        <label>Название<input type="text" value="${esc(s.name)}" oninput="state.managedServers[${idx}].name=this.value;refreshActiveSelects()" /></label>
+        <label>Клиент
+          <select onchange="state.managedServers[${idx}].clientType=this.value;state.managedServers[${idx}].port=(this.value==='SYNOLOGY_DOWNLOAD_STATION'?5000:8080);renderManagedServers()">
+            <option value="QBITTORRENT" ${!isSyno?'selected':''}>qBittorrent (Windows / Web API v2)</option>
+            <option value="SYNOLOGY_DOWNLOAD_STATION" ${isSyno?'selected':''}>Synology Download Station (DSM 7.1+)</option>
+          </select>
+        </label>
+        <label>IP или домен<input type="text" class="mono" value="${esc(s.host)}" oninput="state.managedServers[${idx}].host=this.value;refreshJsonPreview()" /></label>
+        <label>Порт<input type="number" value="${s.port}" oninput="state.managedServers[${idx}].port=Number(this.value)||8080;refreshJsonPreview()" /></label>
+        <label>Логин API<input type="text" value="${esc(s.username)}" oninput="state.managedServers[${idx}].username=this.value;refreshJsonPreview()" /></label>
+        <label>Пароль API (опц.)<input type="password" value="${esc(s.apiPassword)}" placeholder="оставьте пустым для ввода позже" oninput="state.managedServers[${idx}].apiPassword=this.value;refreshJsonPreview()" /></label>
+        <label>${isSyno ? 'Папка на NAS (без ведущих /)' : 'Корень библиотеки в qBittorrent'}
+          <input type="text" class="mono" value="${esc(s.libraryRootPath)}" placeholder="${isSyno ? 'install/Audiobook' : 'T:\\toorent_ready\\_AudioBook'}" oninput="state.managedServers[${idx}].libraryRootPath=this.value;updateTemplatePreview();refreshJsonPreview()" />
+        </label>
+        <label>${isSyno ? 'Префикс обратного прокси (опц.)' : 'Категория qBittorrent'}
+          <input type="text" class="mono" value="${esc(isSyno ? s.basePath : s.category)}" oninput="state.managedServers[${idx}].${isSyno ? 'basePath' : 'category'}=this.value;refreshJsonPreview()" />
+        </label>
+        <label>SMB путь к готовым книгам (UNC)
+          <input type="text" class="mono" value="${esc(s.smbShareUnc)}" placeholder="\\\\server\\toorent_ready\\_AudioBook" oninput="state.managedServers[${idx}].smbShareUnc=this.value;refreshJsonPreview()" />
+        </label>
+        <label>SMB логин<input type="text" value="${esc(s.smbUsername)}" oninput="state.managedServers[${idx}].smbUsername=this.value;refreshJsonPreview()" /></label>
+        <label>SMB пароль<input type="password" value="${esc(s.smbPassword)}" oninput="state.managedServers[${idx}].smbPassword=this.value;refreshJsonPreview()" /></label>
+        <label>Шаблон аудио для сервера (опц.)
+          <select onchange="state.managedServers[${idx}].audioTemplateId=this.value||null;refreshJsonPreview()">
+            <option value="">По умолчанию приложения</option>
+            ${allTemplates().map(t => `<option value="${esc(t.id)}" ${s.audioTemplateId===t.id?'selected':''}>${esc(t.name)}</option>`).join("")}
+          </select>
+        </label>
+      </div>
+      <div class="actions">
+        <label class="check-row"><input type="checkbox" ${s.useHttps?'checked':''} onchange="state.managedServers[${idx}].useHttps=this.checked;refreshJsonPreview()" />HTTPS</label>
+        <label class="check-row"><input type="checkbox" ${s.trustSelfSignedCert?'checked':''} onchange="state.managedServers[${idx}].trustSelfSignedCert=this.checked;refreshJsonPreview()" />Доверять самоподписанному SSL</label>
+        <label class="check-row"><input type="checkbox" ${s.sendAsTorrentFile?'checked':''} onchange="state.managedServers[${idx}].sendAsTorrentFile=this.checked;refreshJsonPreview()" />Отправлять .torrent файл вместо magnet</label>
+        <label class="check-row"><input type="checkbox" ${s.smbAnonymous?'checked':''} onchange="state.managedServers[${idx}].smbAnonymous=this.checked;refreshJsonPreview()" />Гостевой SMB</label>
+      </div>
+    `;
+    list.appendChild(card);
+  });
+  refreshJsonPreview();
+}
+
+function allTemplates() {
+  return [...BUILTIN_PRESETS, ...state.pathTemplates];
+}
+
+function addCustomTemplate() {
+  const id = uid("tpl");
+  state.pathTemplates.push({ id, name: "Свой шаблон", pattern: "{author}/{title}", bookType: "AUDIOBOOK", isBuiltIn: false });
+  state.defaultAudioTemplateId = id;
+  renderTemplates();
+}
+
+function removeCustomTemplate(idx) {
+  const removed = state.pathTemplates.splice(idx, 1)[0];
+  if (state.defaultAudioTemplateId === removed?.id) state.defaultAudioTemplateId = BUILTIN_PRESETS[0].id;
+  if (state.defaultEbookTemplateId === removed?.id) state.defaultEbookTemplateId = "preset_ebooks";
+  renderTemplates();
+}
+
+function appendVarToCustom(token) {
+  if (state.pathTemplates.length === 0) addCustomTemplate();
+  const t = state.pathTemplates[0];
+  const cur = (t.pattern || "").trim();
+  t.pattern = !cur ? token : (cur.endsWith("/") ? cur + token : cur + "/" + token);
+  renderTemplates();
+}
+
+function renderTemplatePattern(pattern) {
+  const demo = {
+    "{author}": "Михаил Булгаков",
+    "{title}": state.missingValuePolicy.stripAuthorPrefixFromTitle ? "Мастер и Маргарита" : "Булгаков Михаил - Мастер и Маргарита",
+    "{genre}": "Русская литература",
+    "{year_written}": "1940",
+    "{year_release}": "2006",
+    "{year_torrent}": "2006",
+    "{reader}": "Александр Клюквин",
+    "{series}": "Классика",
+    "{sequence}": "01",
+    "{type}": "AudioBooks",
+    "{language}": "Русский",
+    "{publisher}": "Союз",
+    "{format}": "MP3",
+  };
+  let segs = (pattern || "").replace(/\\/g, "/").split("/");
+  return segs.map(seg => seg.replace(/\{[a-zA-Z0-9_]+\}/g, m => demo[m] ?? "")).filter(s => s.trim().length > 0).join("/");
+}
+
+function updateTemplatePreview() {
+  const all = allTemplates();
+  const tpl = all.find(t => t.id === state.defaultAudioTemplateId) || all[0];
+  const rel = renderTemplatePattern(tpl.pattern);
+  const winSrv = state.managedServers.find(s => s.clientType === "QBITTORRENT");
+  const synoSrv = state.managedServers.find(s => s.clientType === "SYNOLOGY_DOWNLOAD_STATION");
+  const winRoot = (winSrv?.libraryRootPath || "D:\\AudioBooks").replace(/[\\/]+$/, "");
+  const synoRoot = (synoSrv?.libraryRootPath || "install/Audiobook").replace(/^[\\/]+|[\\/]+$/g, "");
+  document.getElementById("templatePreview").innerHTML = `
+    <div><span style="color:var(--muted)">Схема аудио:</span> ${esc(tpl.name)} (<code>${esc(tpl.pattern)}</code>)</div>
+    <div><span style="color:var(--muted)">Относительно корня:</span> <span style="color:var(--accent)">${esc(rel)}</span></div>
+    <div><span style="color:var(--muted)">Windows qBittorrent:</span> ${esc(winRoot + "\\" + rel.replace(/\//g, "\\"))}</div>
+    <div><span style="color:var(--muted)">Synology NAS:</span> ${esc(synoRoot + "/" + rel)}</div>
+  `;
+  refreshJsonPreview();
+}
+
+function renderTemplates() {
+  const all = allTemplates();
+  const audioSel = document.getElementById("defaultAudioTemplateId");
+  const ebookSel = document.getElementById("defaultEbookTemplateId");
+  const opts = all.map(t => `<option value="${esc(t.id)}">${esc(t.name)} — ${esc(t.pattern)}</option>`).join("");
+  audioSel.innerHTML = opts;
+  ebookSel.innerHTML = opts;
+  audioSel.value = state.defaultAudioTemplateId;
+  ebookSel.value = state.defaultEbookTemplateId;
+  document.getElementById("emptyBehavior").value = state.missingValuePolicy.emptyBehavior;
+  document.getElementById("stripAuthorPrefix").checked = !!state.missingValuePolicy.stripAuthorPrefixFromTitle;
+
+  document.getElementById("varChips").innerHTML = VARIABLES.map(([tok, lbl]) =>
+    `<button type="button" class="chip" onclick="appendVarToCustom('${tok}')">${tok} · ${lbl}</button>`
+  ).join("");
+
+  const list = document.getElementById("templatesList");
+  list.innerHTML = "";
+  state.pathTemplates.forEach((t, idx) => {
+    const row = document.createElement("div");
+    row.className = "subcard";
+    row.innerHTML = `
+      <div class="card-header">
+        <strong>Пользовательская схема #${idx + 1}</strong>
+        <button type="button" class="small danger" onclick="removeCustomTemplate(${idx})">Удалить</button>
+      </div>
+      <div class="grid">
+        <label>Название<input type="text" value="${esc(t.name)}" oninput="state.pathTemplates[${idx}].name=this.value;refreshTemplateSelects()" /></label>
+        <label>Паттерн пути<input type="text" class="mono" value="${esc(t.pattern)}" oninput="state.pathTemplates[${idx}].pattern=this.value;updateTemplatePreview()" /></label>
+      </div>
+    `;
+    list.appendChild(row);
+  });
+  updateTemplatePreview();
+}
+
+function refreshTemplateSelects() {
+  const all = allTemplates();
+  const opts = all.map(t => `<option value="${esc(t.id)}">${esc(t.name)} — ${esc(t.pattern)}</option>`).join("");
+  document.getElementById("defaultAudioTemplateId").innerHTML = opts;
+  document.getElementById("defaultAudioTemplateId").value = state.defaultAudioTemplateId;
+  document.getElementById("defaultEbookTemplateId").innerHTML = opts;
+  document.getElementById("defaultEbookTemplateId").value = state.defaultEbookTemplateId;
+  refreshJsonPreview();
+}
+
+function addLegacyServer() {
+  const id = uid("srv");
+  state.servers.push({
+    id,
+    name: "SMB Watch Server",
+    type: "SMB",
+    host: "192.168.0.10",
+    share: "torrents",
+    inboxSubPath: "watch",
+    username: "user",
+    password: "",
+    domain: "",
+    anonymous: false,
+    completedPath: "AudioBooks",
+    autoCheckCompleted: true,
+    exportFormat: "MAGNET",
+  });
+  if (!state.activeServerId) state.activeServerId = id;
+  renderLegacy();
+}
+
+function addLibraryShelf() {
+  state.libraryServers.push({
+    id: uid("lib"),
+    name: "Новая полка",
+    uncPath: "\\\\192.168.0.10\\AudioBooks",
+    username: "user",
+    password: "",
+    domain: "",
+    anonymous: false,
+    enabled: true,
+  });
+  renderLegacy();
+}
+
+function renderLegacy() {
+  document.getElementById("watchTargetMode").value = state.watchTargetMode;
+  document.getElementById("watchExportFormat").value = state.watchExportFormat;
+  document.getElementById("autoSwitchServersByNetwork").checked = !!state.autoSwitchServersByNetwork;
+
+  const sel = document.getElementById("activeServerId");
+  sel.innerHTML = '<option value="">(не выбран)</option>' + state.servers.map(s => `<option value="${esc(s.id)}">${esc(s.name)}</option>`).join("");
+  sel.value = state.activeServerId || "";
+
+  const srvList = document.getElementById("legacyServersList");
+  srvList.innerHTML = "";
+  state.servers.forEach((s, idx) => {
+    const el = document.createElement("div");
+    el.className = "subcard";
+    el.innerHTML = `
+      <div class="card-header">
+        <strong>${esc(s.name)}</strong>
+        <button type="button" class="small danger" onclick="state.servers.splice(${idx},1);renderLegacy()">Удалить</button>
+      </div>
+      <div class="grid">
+        <label>Название<input type="text" value="${esc(s.name)}" oninput="state.servers[${idx}].name=this.value;refreshJsonPreview()" /></label>
+        <label>IP / хост<input type="text" class="mono" value="${esc(s.host)}" oninput="state.servers[${idx}].host=this.value;refreshJsonPreview()" /></label>
+        <label>SMB Шара<input type="text" class="mono" value="${esc(s.share)}" oninput="state.servers[${idx}].share=this.value;refreshJsonPreview()" /></label>
+        <label>Подпапка .magnet (inbox)<input type="text" class="mono" value="${esc(s.inboxSubPath)}" oninput="state.servers[${idx}].inboxSubPath=this.value;refreshJsonPreview()" /></label>
+        <label>Подпапка/UNC готовых книг<input type="text" class="mono" value="${esc(s.completedPath)}" oninput="state.servers[${idx}].completedPath=this.value;refreshJsonPreview()" /></label>
+        <label>Логин<input type="text" value="${esc(s.username)}" oninput="state.servers[${idx}].username=this.value;refreshJsonPreview()" /></label>
+        <label>Пароль<input type="password" value="${esc(s.password)}" oninput="state.servers[${idx}].password=this.value;refreshJsonPreview()" /></label>
+      </div>
+    `;
+    srvList.appendChild(el);
+  });
+
+  const libList = document.getElementById("shelvesList");
+  libList.innerHTML = "";
+  state.libraryServers.forEach((l, idx) => {
+    const el = document.createElement("div");
+    el.className = "subcard";
+    el.innerHTML = `
+      <div class="card-header">
+        <strong>${esc(l.name)}</strong>
+        <div class="actions">
+          <label class="check-row"><input type="checkbox" ${l.enabled?'checked':''} onchange="state.libraryServers[${idx}].enabled=this.checked;refreshJsonPreview()" />Включена</label>
+          <button type="button" class="small danger" onclick="state.libraryServers.splice(${idx},1);renderLegacy()">Удалить</button>
+        </div>
+      </div>
+      <div class="grid">
+        <label>Название полки<input type="text" value="${esc(l.name)}" oninput="state.libraryServers[${idx}].name=this.value;refreshJsonPreview()" /></label>
+        <label>UNC-путь (\\\\сервер\\папка)<input type="text" class="mono" value="${esc(l.uncPath)}" oninput="state.libraryServers[${idx}].uncPath=this.value;refreshJsonPreview()" /></label>
+        <label>Логин<input type="text" value="${esc(l.username)}" oninput="state.libraryServers[${idx}].username=this.value;refreshJsonPreview()" /></label>
+        <label>Пароль<input type="password" value="${esc(l.password)}" oninput="state.libraryServers[${idx}].password=this.value;refreshJsonPreview()" /></label>
+      </div>
+    `;
+    libList.appendChild(el);
+  });
+  refreshJsonPreview();
+}
+
+function renderGeneral() {
+  document.getElementById("downloadFolderPath").value = state.downloadFolderPath || "";
+  document.getElementById("extraLibraryFolders").value = (state.extraLibraryFolders || []).join("\n");
+  document.getElementById("torrentSeedingMode").value = state.torrentSeedingMode || "STOP_AFTER_DOWNLOAD";
+  document.getElementById("seederFreshnessHours").value = state.seederFreshnessHours || 24;
+  document.getElementById("wifiOnly").checked = !!state.wifiOnly;
+  document.getElementById("showCovers").checked = state.showCovers !== false;
+  refreshJsonPreview();
+}
+
+function refreshActiveSelects() {
+  const activeSel = document.getElementById("activeManagedServerId");
+  activeSel.innerHTML = state.managedServers.map(s => `<option value="${esc(s.id)}">${esc(s.name)}</option>`).join("");
+  activeSel.value = state.activeManagedServerId || "";
+  refreshJsonPreview();
+}
+
+function buildExportObject(stripPasswords) {
+  const copy = JSON.parse(JSON.stringify(state));
+  copy.app = "RuBooks";
+  copy.formatVersion = 1;
+  copy.exportedAtMs = Date.now();
+  if (stripPasswords) {
+    (copy.servers || []).forEach(s => { s.password = ""; });
+    (copy.libraryServers || []).forEach(l => { l.password = ""; });
+    (copy.managedServers || []).forEach(m => { m.apiPassword = ""; m.smbPassword = ""; });
+  }
+  return copy;
+}
+
+function refreshJsonPreview() {
+  document.getElementById("rawJsonOutput").value = JSON.stringify(buildExportObject(false), null, 2);
+}
+
+function downloadJson(stripPasswords) {
+  const payload = JSON.stringify(buildExportObject(stripPasswords), null, 2);
+  const blob = new Blob([payload], { type: "application/json;charset=utf-8" });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  const dateStr = new Date().toISOString().slice(0, 10);
+  a.download = stripPasswords ? `rubooks-settings-sanitized-${dateStr}.json` : `rubooks-settings-${dateStr}.json`;
+  a.click();
+  URL.revokeObjectURL(a.href);
+  showToast(stripPasswords ? "Экспортировано без паролей" : "Файл rubooks-settings.json сохранён");
+}
+
+function copyJson() {
+  const text = JSON.stringify(buildExportObject(false), null, 2);
+  navigator.clipboard.writeText(text).then(() => showToast("JSON скопирован в буфер обмена"));
+}
+
+document.getElementById("fileInput").addEventListener("change", (ev) => {
+  const file = ev.target.files?.[0];
+  if (!file) return;
+  const reader = new FileReader();
+  reader.onload = () => {
+    try {
+      const parsed = JSON.parse(String(reader.result || "{}"));
+      const base = createDefaultState();
+      state = {
+        ...base,
+        ...parsed,
+        missingValuePolicy: { ...base.missingValuePolicy, ...(parsed.missingValuePolicy || {}) },
+        servers: parsed.servers || [],
+        libraryServers: parsed.libraryServers || [],
+        pathTemplates: (parsed.pathTemplates || []).filter(t => !t.isBuiltIn),
+        managedServers: parsed.managedServers || [],
+      };
+      renderAll();
+      showToast("Настройки успешно загружены из файла");
+    } catch (e) {
+      alert("Не удалось прочитать JSON: " + e.message);
+    }
+  };
+  reader.readAsText(file, "utf-8");
+  ev.target.value = "";
+});
+
+function esc(v) {
+  return String(v ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+}
+
+function renderAll() {
+  renderManagedServers();
+  renderTemplates();
+  renderLegacy();
+  renderGeneral();
+}
+
+renderAll();
+</script>
+</body>
+</html>

@@ -1,5 +1,6 @@
 package com.rubooks.app.ui.screens
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -24,38 +25,28 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.DriveFileMove
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.Check
-import androidx.compose.material.icons.rounded.CheckCircle
-import androidx.compose.material.icons.rounded.Clear
 import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.CloudDownload
 import androidx.compose.material.icons.rounded.CreateNewFolder
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Folder
-import androidx.compose.material.icons.rounded.Lan
-import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -68,21 +59,24 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.rubooks.app.data.model.HomeBookStatus
 import com.rubooks.app.data.model.HomeTrackedBook
+import com.rubooks.app.data.model.LibraryBrowserMode
 import com.rubooks.app.data.model.LocalBook
+import com.rubooks.app.data.model.RemoteFolderBrowser
 import com.rubooks.app.data.model.RemoteServerBook
 import com.rubooks.app.data.model.RemoteServerBooksHelper
-import com.rubooks.app.data.model.SeederFreshnessHelper
 import com.rubooks.app.data.model.ServerBookSortOrder
 import com.rubooks.app.data.model.SmbCopyProgress
 import com.rubooks.app.data.settings.RemoteLibraryProfile
+import com.rubooks.app.data.settings.SmbWatchConfig
 import com.rubooks.app.data.torrent.RemoteLibraryState
 import com.rubooks.app.ui.components.BookCoverImage
-import com.rubooks.app.ui.components.ServerBooksFilterBar
-import com.rubooks.app.ui.components.formatBytes
+import com.rubooks.app.ui.components.FolderBreadcrumbsBar
+import com.rubooks.app.ui.components.RemoteBookCard
+import com.rubooks.app.ui.components.RemoteFolderRowCard
+import com.rubooks.app.ui.components.RemoteSourceHeaderCard
+import com.rubooks.app.ui.components.buildRemoteStatusLine
 import com.rubooks.app.ui.components.formatDurationMs
-import com.rubooks.app.ui.components.formatSmbCopyStatus
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -102,7 +96,14 @@ fun LibraryScreen(
     serverOnlyFolders: Boolean,
     enabledLibraries: List<RemoteLibraryProfile> = emptyList(),
     libraryStates: Map<String, RemoteLibraryState> = emptyMap(),
+    selectedSubTab: Int = 0,
+    selectedLibraryId: String? = null,
+    remoteSearchQuery: String = "",
+    browserMode: LibraryBrowserMode = LibraryBrowserMode.LIST,
     knownMoveDestinations: List<String> = emptyList(),
+    onSubTabChange: (Int) -> Unit = {},
+    onSelectedLibraryIdChange: (String?) -> Unit = {},
+    onRemoteSearchQueryChange: (String) -> Unit = {},
     onServerSortOrderChange: (ServerBookSortOrder) -> Unit,
     onServerOnlyFoldersChange: (Boolean) -> Unit,
     onRefresh: () -> Unit,
@@ -117,9 +118,7 @@ fun LibraryScreen(
     onCopyRemoteBook: (RemoteServerBook) -> Unit,
     onRemoveHomeTracked: (String) -> Unit,
 ) {
-    var selectedSubTab by rememberSaveable { mutableIntStateOf(0) }
-    var selectedLibraryId by rememberSaveable { mutableStateOf<String?>(null) }
-    var librarySearchQuery by rememberSaveable { mutableStateOf("") }
+    var currentTreePath by rememberSaveable(selectedSubTab, selectedLibraryId) { mutableStateOf("") }
     var isEditMode by rememberSaveable { mutableStateOf(false) }
     var selectedBookIds by rememberSaveable { mutableStateOf<List<String>>(emptyList()) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
@@ -128,7 +127,7 @@ fun LibraryScreen(
     val hasLibraries = enabledLibraries.isNotEmpty()
     LaunchedEffect(hasLibraries) {
         if (!hasLibraries && selectedSubTab == 2) {
-            selectedSubTab = 0
+            onSubTabChange(0)
         }
     }
     val activeLibraryProfile = remember(enabledLibraries, selectedLibraryId) {
@@ -137,7 +136,7 @@ fun LibraryScreen(
     LaunchedEffect(activeLibraryProfile?.id) {
         val resolved = activeLibraryProfile?.id
         if (resolved != null && selectedLibraryId != resolved) {
-            selectedLibraryId = resolved
+            onSelectedLibraryIdChange(resolved)
         }
     }
     val activeLibraryState = remember(activeLibraryProfile, libraryStates) {
@@ -160,47 +159,40 @@ fun LibraryScreen(
     val selectedBooks = remember(books, selectedSet) { books.filter { it.id in selectedSet } }
 
     val copyByKey = remember(smbCopyJobs) { smbCopyJobs.associateBy { it.key } }
-    val displayedRemoteBooks = remember(remoteServerBooks, serverOnlyFolders, serverSortOrder) {
+    val displayedRemoteBooks = remember(remoteServerBooks, serverOnlyFolders, serverSortOrder, remoteSearchQuery) {
         RemoteServerBooksHelper.filterAndSort(
             books = remoteServerBooks,
             onlyFolders = serverOnlyFolders,
             sortOrder = serverSortOrder,
+            query = remoteSearchQuery,
         )
     }
     val displayedLibraryBooks = remember(
         activeLibraryState?.books,
         serverOnlyFolders,
         serverSortOrder,
-        librarySearchQuery,
+        remoteSearchQuery,
     ) {
         RemoteServerBooksHelper.filterAndSort(
             books = activeLibraryState?.books.orEmpty(),
             onlyFolders = serverOnlyFolders,
             sortOrder = serverSortOrder,
-            query = librarySearchQuery,
+            query = remoteSearchQuery,
         )
     }
-    val totalLibraryBooksCount = remember(enabledLibraries, libraryStates) {
-        enabledLibraries.sumOf { libraryStates[it.id]?.books?.size ?: 0 }
+
+    BackHandler(enabled = selectedSubTab != 0 && browserMode == LibraryBrowserMode.TREE && remoteSearchQuery.isBlank() && currentTreePath.isNotEmpty()) {
+        currentTreePath = currentTreePath.substringBeforeLast('\\', "")
     }
 
-    val topTabs = remember(
-        books.size,
-        serverTabLabel,
-        displayedRemoteBooks.size,
-        enabledLibraries,
-        totalLibraryBooksCount,
-        libraryStates,
-    ) {
+    val topTabs = remember(serverTabLabel, enabledLibraries) {
         buildList {
-            add(0 to "Телефон (${books.size})")
-            add(1 to "$serverTabLabel (${displayedRemoteBooks.size})")
+            add(0 to "Телефон")
+            add(1 to serverTabLabel)
             if (enabledLibraries.size == 1) {
-                val lib = enabledLibraries[0]
-                val count = libraryStates[lib.id]?.books?.size ?: 0
-                add(2 to "${lib.name} ($count)")
+                add(2 to enabledLibraries[0].name)
             } else if (enabledLibraries.size >= 2) {
-                add(2 to "Полки ($totalLibraryBooksCount)")
+                add(2 to "Полки")
             }
         }
     }
@@ -212,7 +204,7 @@ fun LibraryScreen(
             shape = RoundedCornerShape(12.dp),
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 8.dp),
+                .padding(horizontal = 16.dp, vertical = 6.dp),
         ) {
             Row(
                 modifier = Modifier
@@ -228,7 +220,7 @@ fun LibraryScreen(
                         shadowElevation = if (selected) 1.dp else 0.dp,
                         modifier = Modifier
                             .weight(1f)
-                            .clickable { selectedSubTab = tabIdx },
+                            .clickable { onSubTabChange(tabIdx) },
                     ) {
                         Text(
                             text = title,
@@ -238,7 +230,7 @@ fun LibraryScreen(
                             textAlign = TextAlign.Center,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 9.dp),
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 8.dp),
                         )
                     }
                 }
@@ -259,7 +251,7 @@ fun LibraryScreen(
                     val isSelected = activeLibraryProfile?.id == lib.id
                     FilterChip(
                         selected = isSelected,
-                        onClick = { selectedLibraryId = lib.id },
+                        onClick = { onSelectedLibraryIdChange(lib.id) },
                         label = {
                             Text(
                                 text = "${lib.name} ($count)",
@@ -497,101 +489,93 @@ fun LibraryScreen(
                     }
                 }
             }
-        } else if (selectedSubTab == 1) {
+        } else {
+            val isServerTab = (selectedSubTab == 1)
+            val libProfile = activeLibraryState?.profile
+            val sourceKey = if (isServerTab) "srv" else (libProfile?.id ?: "lib")
+            val sourceTitle = if (isServerTab) serverTabLabel else (libProfile?.name ?: "Полка")
+            val sourceUnc = if (isServerTab) smbCompletedUnc else libProfile?.formattedUnc().orEmpty()
+            val sourceConfigured = if (isServerTab) completedSmbConfigured else (libProfile != null)
+            val sourceScanning = if (isServerTab) isCheckingHomeServer else (activeLibraryState?.isScanning == true)
+            val sourceLastCheckedMs = if (isServerTab) lastHomeCheckedAtMs else (activeLibraryState?.lastCheckedAtMs ?: 0L)
+            val sourceFromCache = if (isServerTab) isServerBooksFromCache else (activeLibraryState?.isFromCache == true)
+            val sourceError = if (isServerTab) homeServerError else activeLibraryState?.errorMessage
+            val allSourceBooks = if (isServerTab) remoteServerBooks else activeLibraryState?.books.orEmpty()
+            val displayedBooks = if (isServerTab) displayedRemoteBooks else displayedLibraryBooks
+            val rootSubPath = remember(sourceUnc) { SmbWatchConfig.parsePath(sourceUnc)?.third.orEmpty() }
+            val folderLevel = remember(allSourceBooks, rootSubPath, currentTreePath, serverSortOrder, browserMode, remoteSearchQuery) {
+                if (browserMode == LibraryBrowserMode.TREE && remoteSearchQuery.isBlank()) {
+                    RemoteFolderBrowser.buildLevel(
+                        books = allSourceBooks,
+                        rootSubPath = rootSubPath,
+                        currentPath = currentTreePath,
+                        sortOrder = serverSortOrder,
+                    )
+                } else {
+                    null
+                }
+            }
+            val pendingTracked = remember(isServerTab, homeTrackedBooks, remoteServerBooks) {
+                if (isServerTab) {
+                    homeTrackedBooks.filter { t -> remoteServerBooks.none { it.matchedTopicId == t.topicId } }
+                } else {
+                    emptyList()
+                }
+            }
+
             LazyColumn(
                 modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 item {
-                    Card(
-                        shape = RoundedCornerShape(14.dp),
-                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)),
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                Icon(Icons.Rounded.Lan, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                                Text(
-                                    text = serverTabLabel,
-                                    style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.Bold,
-                                )
-                            }
-                            if (!completedSmbConfigured) {
-                                Text(
-                                    text = "Укажите «Папку готовых книг» в профиле сервера (Настройки -> Серверы), чтобы видеть скачанные книги на $serverTabLabel, слушать их по Wi-Fi или забирать на телефон.",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            } else {
-                                if (smbCompletedUnc.isNotBlank()) {
-                                    Text(
-                                        text = smbCompletedUnc,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
-                                }
-                                val statusLine = when {
-                                    isCheckingHomeServer -> "Проверяю папку готовых книг..."
-                                    homeServerError != null -> homeServerError
-                                    lastHomeCheckedAtMs > 0L -> {
-                                        val timeStr = SeederFreshnessHelper.formatDateTime(lastHomeCheckedAtMs)
-                                        val prefix = if (isServerBooksFromCache) "Кэш от $timeStr" else "Обновлено $timeStr"
-                                        "$prefix • книг: ${displayedRemoteBooks.size}/${remoteServerBooks.size}"
-                                    }
-                                    else -> "Нажмите «Обновить список», чтобы загрузить книги с $serverTabLabel"
-                                }
-                                Text(
-                                    text = statusLine,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = if (homeServerError != null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                ) {
-                                    OutlinedButton(
-                                        onClick = { onRefreshServer(false) },
-                                        enabled = !isCheckingHomeServer,
-                                        modifier = Modifier.weight(1f),
-                                    ) {
-                                        if (isCheckingHomeServer) {
-                                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
-                                            Spacer(Modifier.width(8.dp))
-                                            Text("Обновление...")
-                                        } else {
-                                            Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
-                                            Spacer(Modifier.width(6.dp))
-                                            Text("Обновить", maxLines = 1)
-                                        }
-                                    }
-                                    if (remoteServerBooks.isNotEmpty()) {
-                                        OutlinedButton(
-                                            onClick = { onRefreshServer(true) },
-                                            enabled = !isCheckingHomeServer,
-                                        ) {
-                                            Text("Перескан.", maxLines = 1)
-                                        }
-                                    }
-                                }
-                                ServerBooksFilterBar(
-                                    onlyFolders = serverOnlyFolders,
-                                    sortOrder = serverSortOrder,
-                                    onOnlyFoldersChange = onServerOnlyFoldersChange,
-                                    onSortOrderChange = onServerSortOrderChange,
-                                )
-                            }
-                        }
+                    val scanningText = if (isServerTab) {
+                        "Проверяю папку готовых книг..."
+                    } else {
+                        val folders = activeLibraryState?.scanFoldersCount ?: 0
+                        val found = activeLibraryState?.scanBooksCount ?: 0
+                        if (folders > 0 || found > 0) "Сканирование: папок $folders, книг $found..." else "Сканирую библиотеку..."
                     }
+                    val statusLine = buildRemoteStatusLine(
+                        configured = sourceConfigured,
+                        unconfiguredHint = "Укажите «Папку готовых книг» в профиле сервера (Настройки -> Серверы), чтобы видеть скачанные книги на $serverTabLabel, слушать их по Wi-Fi или забирать на телефон.",
+                        isScanning = sourceScanning,
+                        scanningText = scanningText,
+                        error = sourceError,
+                        lastCheckedAtMs = sourceLastCheckedMs,
+                        isFromCache = sourceFromCache,
+                        sourceUnc = sourceUnc,
+                    )
+                    RemoteSourceHeaderCard(
+                        title = sourceTitle,
+                        configured = sourceConfigured,
+                        isScanning = sourceScanning,
+                        hasBooks = allSourceBooks.isNotEmpty(),
+                        statusLine = statusLine,
+                        isError = sourceError != null && sourceConfigured,
+                        searchQuery = remoteSearchQuery,
+                        onSearchQueryChange = onRemoteSearchQueryChange,
+                        onlyFolders = serverOnlyFolders,
+                        sortOrder = serverSortOrder,
+                        onOnlyFoldersChange = onServerOnlyFoldersChange,
+                        onSortOrderChange = onServerSortOrderChange,
+                        onRefresh = {
+                            if (isServerTab) {
+                                onRefreshServer(false)
+                            } else if (libProfile != null) {
+                                onRefreshLibraryServer(libProfile.id, false)
+                            }
+                        },
+                        onRescan = {
+                            if (isServerTab) {
+                                onRefreshServer(true)
+                            } else if (libProfile != null) {
+                                onRefreshLibraryServer(libProfile.id, true)
+                            }
+                        },
+                    )
                 }
 
-                val pendingTracked = homeTrackedBooks.filter { t ->
-                    remoteServerBooks.none { it.matchedTopicId == t.topicId }
-                }
                 if (pendingTracked.isNotEmpty()) {
                     item {
                         Text(
@@ -638,176 +622,79 @@ fun LibraryScreen(
                     }
                 }
 
-                if (displayedRemoteBooks.isNotEmpty()) {
-                    item {
-                        Text(
-                            text = "Доступно на $serverTabLabel (${displayedRemoteBooks.size})",
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.SemiBold,
+                if (folderLevel != null && allSourceBooks.isNotEmpty()) {
+                    item(key = "tree_breadcrumbs_$sourceKey") {
+                        FolderBreadcrumbsBar(
+                            rootLabel = sourceTitle,
+                            breadcrumbs = folderLevel.breadcrumbs,
+                            onNavigateToPath = { currentTreePath = it },
                         )
                     }
-                    items(displayedRemoteBooks, key = { "srv_ready_${it.sourceId.orEmpty()}_${it.relativePath}" }) { remote ->
-                        val job = copyByKey[RemoteServerBooksHelper.copyJobKey(remote)]
-                        RemoteBookCard(
-                            remote = remote,
-                            sourceLabel = serverTabLabel,
-                            job = job,
-                            onPlayRemoteBook = { onPlayRemoteBook(remote) },
-                            onCopyRemoteBook = { onCopyRemoteBook(remote) },
-                            onGoToPhone = { selectedSubTab = 0 },
-                        )
-                    }
-                } else if (completedSmbConfigured && !isCheckingHomeServer && homeServerError == null) {
-                    item {
-                        Card(shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()) {
-                            Text(
-                                text = "В папке готовых книг на $serverTabLabel пока нет завершённых аудиокниг.",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(16.dp),
+                    if (folderLevel.folders.isNotEmpty()) {
+                        items(
+                            folderLevel.folders,
+                            key = { "tree_dir_${sourceKey}_${it.path}" },
+                        ) { folder ->
+                            RemoteFolderRowCard(
+                                folder = folder,
+                                onClick = { currentTreePath = folder.path },
                             )
                         }
                     }
-                }
-            }
-        } else if (activeLibraryState != null) {
-            val libProfile = activeLibraryState.profile
-            val libBooks = activeLibraryState.books
-            LazyColumn(
-                modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                item {
-                    Card(
-                        shape = RoundedCornerShape(14.dp),
-                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)),
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                Icon(Icons.Rounded.Lan, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                    if (folderLevel.books.isNotEmpty()) {
+                        items(
+                            folderLevel.books,
+                            key = { "tree_book_${sourceKey}_${it.relativePath}" },
+                        ) { remote ->
+                            val job = copyByKey[RemoteServerBooksHelper.copyJobKey(remote)]
+                            RemoteBookCard(
+                                remote = remote,
+                                job = job,
+                                onPlayRemoteBook = { onPlayRemoteBook(remote) },
+                                onCopyRemoteBook = { onCopyRemoteBook(remote) },
+                                onGoToPhone = { onSubTabChange(0) },
+                            )
+                        }
+                    }
+                    if (folderLevel.folders.isEmpty() && folderLevel.books.isEmpty()) {
+                        item {
+                            Card(shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()) {
                                 Text(
-                                    text = libProfile.name,
-                                    style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.Bold,
+                                    text = "В этой папке книг нет.",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(16.dp),
                                 )
                             }
-                            Text(
-                                text = libProfile.formattedUnc(),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                            val statusLine = when {
-                                activeLibraryState.isScanning -> {
-                                    val folders = activeLibraryState.scanFoldersCount
-                                    val found = activeLibraryState.scanBooksCount
-                                    if (folders > 0 || found > 0) {
-                                        "Сканирование: папок $folders, книг $found..."
-                                    } else {
-                                        "Сканирую сетевую библиотеку..."
-                                    }
-                                }
-                                activeLibraryState.errorMessage != null -> activeLibraryState.errorMessage
-                                activeLibraryState.lastCheckedAtMs > 0L -> {
-                                    val timeStr = SeederFreshnessHelper.formatDateTime(activeLibraryState.lastCheckedAtMs)
-                                    val prefix = if (activeLibraryState.isFromCache) "Кэш от $timeStr" else "Обновлено $timeStr"
-                                    "$prefix • книг: ${displayedLibraryBooks.size}/${libBooks.size}"
-                                }
-                                else -> "Нажмите «Обновить», чтобы просканировать книги на «${libProfile.name}»"
-                            }
-                            Text(
-                                text = statusLine,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = if (activeLibraryState.errorMessage != null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                OutlinedButton(
-                                    onClick = { onRefreshLibraryServer(libProfile.id, false) },
-                                    enabled = !activeLibraryState.isScanning,
-                                    modifier = Modifier.weight(1f),
-                                ) {
-                                    if (activeLibraryState.isScanning) {
-                                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
-                                        Spacer(Modifier.width(8.dp))
-                                        Text("Сканирую...", maxLines = 1)
-                                    } else {
-                                        Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
-                                        Spacer(Modifier.width(6.dp))
-                                        Text("Обновить", maxLines = 1)
-                                    }
-                                }
-                                if (libBooks.isNotEmpty()) {
-                                    OutlinedButton(
-                                        onClick = { onRefreshLibraryServer(libProfile.id, true) },
-                                        enabled = !activeLibraryState.isScanning,
-                                    ) {
-                                        Text("Перескан.", maxLines = 1)
-                                    }
-                                }
-                            }
-                            if (libBooks.isNotEmpty() || librarySearchQuery.isNotBlank()) {
-                                OutlinedTextField(
-                                    value = librarySearchQuery,
-                                    onValueChange = { librarySearchQuery = it },
-                                    singleLine = true,
-                                    placeholder = { Text("Поиск по названию, автору или папке...") },
-                                    leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
-                                    trailingIcon = if (librarySearchQuery.isNotEmpty()) {
-                                        {
-                                            IconButton(onClick = { librarySearchQuery = "" }) {
-                                                Icon(Icons.Rounded.Clear, contentDescription = "Очистить")
-                                            }
-                                        }
-                                    } else {
-                                        null
-                                    },
-                                    modifier = Modifier.fillMaxWidth(),
-                                    shape = RoundedCornerShape(12.dp),
-                                )
-                            }
-                            ServerBooksFilterBar(
-                                onlyFolders = serverOnlyFolders,
-                                sortOrder = serverSortOrder,
-                                onOnlyFoldersChange = onServerOnlyFoldersChange,
-                                onSortOrderChange = onServerSortOrderChange,
-                            )
                         }
                     }
-                }
-
-                if (displayedLibraryBooks.isNotEmpty()) {
+                } else if (displayedBooks.isNotEmpty()) {
                     items(
-                        displayedLibraryBooks,
-                        key = { "lib_${libProfile.id}_${it.relativePath}" },
+                        displayedBooks,
+                        key = { "list_${sourceKey}_${it.sourceId.orEmpty()}_${it.relativePath}" },
                     ) { remote ->
                         val job = copyByKey[RemoteServerBooksHelper.copyJobKey(remote)]
                         RemoteBookCard(
                             remote = remote,
-                            sourceLabel = libProfile.name,
                             job = job,
                             onPlayRemoteBook = { onPlayRemoteBook(remote) },
                             onCopyRemoteBook = { onCopyRemoteBook(remote) },
-                            onGoToPhone = { selectedSubTab = 0 },
+                            onGoToPhone = { onSubTabChange(0) },
                         )
                     }
-                } else if (!activeLibraryState.isScanning && activeLibraryState.errorMessage == null) {
+                } else if (sourceConfigured && !sourceScanning && sourceError == null) {
                     item {
                         Card(shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()) {
                             Text(
                                 text = when {
-                                    librarySearchQuery.isNotBlank() && libBooks.isNotEmpty() ->
-                                        "По запросу «$librarySearchQuery» ничего не найдено."
-                                    activeLibraryState.lastCheckedAtMs == 0L ->
-                                        "Список кэша для «${libProfile.name}» пока пуст. Нажмите «Обновить», чтобы просканировать папку."
+                                    remoteSearchQuery.isNotBlank() && allSourceBooks.isNotEmpty() ->
+                                        "По запросу «$remoteSearchQuery» ничего не найдено."
+                                    sourceLastCheckedMs == 0L ->
+                                        "Кэш для «$sourceTitle» пока пуст. Нажмите «Обновить»."
+                                    isServerTab ->
+                                        "В папке готовых книг на $sourceTitle пока нет завершённых аудиокниг."
                                     else ->
-                                        "В выбранной библиотеке «${libProfile.name}» аудиокниги не найдены."
+                                        "В библиотеке «$sourceTitle» аудиокниги не найдены."
                                 },
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -903,122 +790,3 @@ fun LibraryScreen(
     }
 }
 
-@Composable
-private fun RemoteBookCard(
-    remote: RemoteServerBook,
-    sourceLabel: String,
-    job: SmbCopyProgress?,
-    onPlayRemoteBook: () -> Unit,
-    onCopyRemoteBook: () -> Unit,
-    onGoToPhone: () -> Unit,
-) {
-    val isCopying = job != null && !job.isFinished && job.errorMessage == null
-    val isCopied = remote.trackedStatus == HomeBookStatus.COPIED_TO_PHONE || job?.isFinished == true
-    Card(
-        shape = RoundedCornerShape(14.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
-        modifier = Modifier.fillMaxWidth(),
-    ) {
-        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                BookCoverImage(
-                    model = remote.coverModel,
-                    contentDescription = remote.matchedTitle ?: remote.name,
-                    modifier = Modifier.size(width = 52.dp, height = 74.dp),
-                )
-                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                    Text(
-                        text = remote.matchedTitle ?: remote.name,
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    if (!remote.matchedAuthor.isNullOrBlank()) {
-                        Text(
-                            text = remote.matchedAuthor,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.primary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                    if (remote.folderLabel.isNotBlank()) {
-                        Text(
-                            text = remote.folderLabel,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.secondary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                    val dtPart = if (remote.modifiedAtMs > 0L) {
-                        "${SeederFreshnessHelper.formatDateTime(remote.modifiedAtMs)} • "
-                    } else {
-                        ""
-                    }
-                    Text(
-                        text = "${dtPart}${formatBytes(remote.totalSizeBytes)} • глав: ${remote.files.size}",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-            }
-            if (isCopying && job != null) {
-                Text(
-                    text = formatSmbCopyStatus(job),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.primary,
-                )
-                LinearProgressIndicator(progress = { job.progress }, modifier = Modifier.fillMaxWidth())
-            }
-            job?.errorMessage?.let { errMsg ->
-                Text(
-                    text = errMsg,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.error,
-                )
-            }
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Button(
-                    onClick = onPlayRemoteBook,
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("Слушать с $sourceLabel (Wi-Fi)", maxLines = 1, overflow = TextOverflow.Ellipsis)
-                }
-                if (isCopied) {
-                    OutlinedButton(
-                        onClick = onGoToPhone,
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Icon(Icons.Rounded.CheckCircle, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("На телефоне (перейти)")
-                    }
-                } else {
-                    OutlinedButton(
-                        onClick = onCopyRemoteBook,
-                        enabled = !isCopying,
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        if (isCopying) {
-                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
-                            Spacer(Modifier.width(8.dp))
-                            Text("Копируется на телефон...")
-                        } else {
-                            Icon(Icons.Rounded.CloudDownload, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("Скачать на телефон")
-                        }
-                    }
-                }
-            }
-        }
-    }
-}

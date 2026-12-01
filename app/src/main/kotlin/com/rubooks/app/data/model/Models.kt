@@ -118,11 +118,47 @@ data class LiveSeedersResult(
     val isCappedAtAnnounceLimit: Boolean = false,
 )
 
+enum class TorrentSeedingMode(
+    val title: String,
+    val subtitle: String,
+) {
+    STOP_AFTER_DOWNLOAD(
+        title = "Всегда останавливать",
+        subtitle = "После скачивания книга остаётся в библиотеке, а раздача отключается для экономии трафика и батареи",
+    ),
+    CHARGING_AND_WIFI(
+        title = "На зарядке и Wi-Fi",
+        subtitle = "Раздавать готовые книги только при подключённой зарядке и по Wi-Fi",
+    ),
+    CHARGING_ONLY(
+        title = "Только на зарядке",
+        subtitle = "Раздавать готовые книги, пока устройство подключено к зарядному устройству",
+    ),
+    ALWAYS(
+        title = "Всегда раздавать",
+        subtitle = "Раздавать готовые книги без ограничений, пока приложение активно",
+    ),
+}
+
+object TorrentPolicyHelper {
+    fun isSeedingAllowed(
+        mode: TorrentSeedingMode,
+        isCharging: Boolean,
+        isWifi: Boolean,
+    ): Boolean = when (mode) {
+        TorrentSeedingMode.STOP_AFTER_DOWNLOAD -> false
+        TorrentSeedingMode.CHARGING_AND_WIFI -> isCharging && isWifi
+        TorrentSeedingMode.CHARGING_ONLY -> isCharging
+        TorrentSeedingMode.ALWAYS -> true
+    }
+}
+
 enum class TorrentStateLabel(val title: String) {
     CHECKING("Проверка"),
     METADATA("Метаданные / поиск пиров"),
     DOWNLOADING("Скачивание"),
     SEEDING("Раздача (готово)"),
+    COMPLETED("Скачано (без раздачи)"),
     PAUSED("Пауза"),
     ERROR("Ошибка"),
 }
@@ -168,7 +204,7 @@ data class TorrentDownloadItem(
         get() = audioFiles.filter { it.isComplete }
 
     val firstAudioReady: Boolean
-        get() = audioFiles.firstOrNull()?.isComplete == true || readyAudioFiles.isNotEmpty()
+        get() = state == TorrentStateLabel.COMPLETED || audioFiles.firstOrNull()?.isComplete == true || readyAudioFiles.isNotEmpty()
 }
 
 data class LocalChapter(
@@ -245,6 +281,122 @@ enum class ServerBookSortOrder(val label: String) {
     RECENT("Сначала новые"),
     NAME("По названию"),
     SIZE("По размеру"),
+}
+
+enum class LibraryBrowserMode {
+    LIST,
+    TREE,
+}
+
+object CatalogCategoryHelper {
+    private val audioPrefixRegex = Regex("^\\[(?:аудио|audio)\\]\\s*", RegexOption.IGNORE_CASE)
+
+    fun formatDisplayName(raw: String): String {
+        val cleaned = audioPrefixRegex.replace(raw.trim(), "").trim()
+        return cleaned.ifEmpty { raw.trim() }
+    }
+}
+
+data class RemoteFolderNode(
+    val name: String,
+    val path: String,
+    val bookCount: Int,
+    val totalSizeBytes: Long,
+    val modifiedAtMs: Long,
+)
+
+data class RemoteFolderLevel(
+    val currentPath: String,
+    val breadcrumbs: List<Pair<String, String>>,
+    val folders: List<RemoteFolderNode>,
+    val books: List<RemoteServerBook>,
+)
+
+object RemoteFolderBrowser {
+    fun normalizeRel(raw: String): String =
+        raw.trim().replace('/', '\\').trim('\\')
+
+    fun stripRootPrefix(relativePath: String, rootSubPath: String): String {
+        val rel = normalizeRel(relativePath)
+        val root = normalizeRel(rootSubPath)
+        if (root.isEmpty()) return rel
+        return when {
+            rel.equals(root, ignoreCase = true) -> ""
+            rel.startsWith("$root\\", ignoreCase = true) -> rel.substring(root.length + 1)
+            else -> rel
+        }
+    }
+
+    fun buildLevel(
+        books: List<RemoteServerBook>,
+        rootSubPath: String,
+        currentPath: String,
+        sortOrder: ServerBookSortOrder,
+    ): RemoteFolderLevel {
+        val cleanCur = normalizeRel(currentPath)
+        val curParts = if (cleanCur.isEmpty()) emptyList() else cleanCur.split('\\').filter { it.isNotEmpty() }
+
+        val folderBuckets = linkedMapOf<String, MutableList<RemoteServerBook>>()
+        val directBooks = mutableListOf<RemoteServerBook>()
+
+        for (book in books) {
+            val relFromRoot = stripRootPrefix(book.relativePath, rootSubPath)
+            val segs = if (relFromRoot.isEmpty()) emptyList() else relFromRoot.split('\\').filter { it.isNotEmpty() }
+            if (segs.size < curParts.size) continue
+            val matchesPrefix = curParts.indices.all { idx -> segs[idx].equals(curParts[idx], ignoreCase = true) }
+            if (!matchesPrefix) continue
+
+            val rem = segs.drop(curParts.size)
+            if (rem.size <= 1) {
+                directBooks += book
+            } else {
+                val childName = rem.first()
+                folderBuckets.getOrPut(childName) { mutableListOf() }.add(book)
+            }
+        }
+
+        val unsortedFolders = folderBuckets.map { (folderName, list) ->
+            val childPath = if (cleanCur.isEmpty()) folderName else "$cleanCur\\$folderName"
+            RemoteFolderNode(
+                name = folderName,
+                path = childPath,
+                bookCount = list.size,
+                totalSizeBytes = list.sumOf { it.totalSizeBytes },
+                modifiedAtMs = list.maxOfOrNull { it.modifiedAtMs } ?: 0L,
+            )
+        }
+
+        val sortedFolders = when (sortOrder) {
+            ServerBookSortOrder.RECENT -> unsortedFolders.sortedWith(
+                compareByDescending<RemoteFolderNode> { it.modifiedAtMs }.thenBy { it.name.lowercase() },
+            )
+            ServerBookSortOrder.NAME -> unsortedFolders.sortedBy { it.name.lowercase() }
+            ServerBookSortOrder.SIZE -> unsortedFolders.sortedWith(
+                compareByDescending<RemoteFolderNode> { it.totalSizeBytes }.thenBy { it.name.lowercase() },
+            )
+        }
+
+        val sortedBooks = RemoteServerBooksHelper.filterAndSort(
+            books = directBooks,
+            onlyFolders = false,
+            sortOrder = sortOrder,
+        )
+
+        val crumbs = buildList {
+            var acc = ""
+            for (seg in curParts) {
+                acc = if (acc.isEmpty()) seg else "$acc\\$seg"
+                add(seg to acc)
+            }
+        }
+
+        return RemoteFolderLevel(
+            currentPath = cleanCur,
+            breadcrumbs = crumbs,
+            folders = sortedFolders,
+            books = sortedBooks,
+        )
+    }
 }
 
 object RemoteServerBooksHelper {

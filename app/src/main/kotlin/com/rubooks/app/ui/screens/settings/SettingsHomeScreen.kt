@@ -27,6 +27,7 @@ import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CloudOff
 import androidx.compose.material.icons.rounded.Dns
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.LibraryBooks
@@ -34,6 +35,7 @@ import androidx.compose.material.icons.rounded.MenuBook
 import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.Storage
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -60,8 +62,12 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.rubooks.app.BuildConfig
+import com.rubooks.app.data.catalog.CatalogRawFields
+import com.rubooks.app.data.library.ManagedTorrentTaskRecord
+import com.rubooks.app.data.model.CatalogBook
 import com.rubooks.app.data.model.CatalogDownloadState
 import com.rubooks.app.data.model.CatalogStats
+import com.rubooks.app.data.model.TorrentSeedingMode
 import com.rubooks.app.data.settings.AppSettings
 import com.rubooks.app.data.settings.RemoteLibraryDraft
 import com.rubooks.app.data.settings.RemoteLibraryProfile
@@ -70,6 +76,12 @@ import com.rubooks.app.data.settings.ServerDraft
 import com.rubooks.app.data.settings.ServerProfile
 import com.rubooks.app.data.settings.ServerVerificationState
 import com.rubooks.app.data.settings.WatchTargetMode
+import com.rubooks.app.data.torrents.ClientDiagnostics
+import com.rubooks.app.data.torrents.DownloadIntegrationMode
+import com.rubooks.app.data.torrents.ManagedServerProfile
+import com.rubooks.app.data.torrents.MissingValuePolicyConfig
+import com.rubooks.app.data.torrents.PathTemplate
+import com.rubooks.app.data.torrents.ServerDiagnosticsReport
 import java.text.NumberFormat
 import java.util.Locale
 
@@ -80,6 +92,8 @@ enum class SettingsSection {
     LIBRARY_SERVER_EDITOR,
     LIBRARY,
     FOLDERS,
+    TORRENT,
+    TORRENT_STORAGE,
     GENERAL,
     ABOUT,
 }
@@ -115,6 +129,8 @@ fun SettingsNavRoot(
     onToggleLibraryEnabled: (String, Boolean) -> Unit,
     onDuplicateLibrary: (String) -> Unit,
     onDeleteLibrary: (String) -> Unit,
+    onToggleAutoSwitch: (Boolean) -> Unit = {},
+    onRunAutoSwitchNow: () -> Unit = {},
     onPickWatchFolder: () -> Unit,
     onClearWatchFolder: () -> Unit,
     onImportDatabase: () -> Unit,
@@ -133,6 +149,33 @@ fun SettingsNavRoot(
     onRequestAllFilesAccess: () -> Unit,
     onSeederFreshnessChange: (Int) -> Unit,
     onToggleWifiOnly: (Boolean) -> Unit,
+    onTorrentSeedingModeChange: (TorrentSeedingMode) -> Unit = {},
+    onIntegrationModeChange: (DownloadIntegrationMode) -> Unit = {},
+    onSavePathTemplate: (PathTemplate) -> Unit = {},
+    onDeletePathTemplate: (String) -> Unit = {},
+    onDefaultAudioTemplateChange: (String) -> Unit = {},
+    onDefaultEbookTemplateChange: (String) -> Unit = {},
+    onMissingPolicyChange: (MissingValuePolicyConfig) -> Unit = {},
+    onLoadSamplePreviewBooks: suspend () -> List<CatalogBook> = { emptyList() },
+    onSearchCatalogPreviewBooks: suspend (String) -> List<CatalogBook> = { emptyList() },
+    onLoadRawFieldsForPreview: suspend (String) -> CatalogRawFields? = { null },
+    onGetManagedApiPassword: (String) -> String = { "" },
+    onGetManagedSmbPassword: (String) -> String = { "" },
+    onSaveManagedServer: (ManagedServerProfile, String, String, Boolean) -> Unit = { _, _, _, _ -> },
+    onDeleteManagedServer: (String) -> Unit = {},
+    onSelectActiveManagedServer: (String?) -> Unit = {},
+    onTestManagedServer: suspend (ManagedServerProfile, String) -> Result<ClientDiagnostics> = { _, _ -> Result.failure(UnsupportedOperationException()) },
+    managedTasks: List<ManagedTorrentTaskRecord> = emptyList(),
+    isSyncingManagedTasks: Boolean = false,
+    onSyncManagedTasks: () -> Unit = {},
+    onRetryManagedTask: (String) -> Unit = {},
+    onPauseManagedTask: (String) -> Unit = {},
+    onResumeManagedTask: (String) -> Unit = {},
+    onPlayManagedTask: (String) -> Unit = {},
+    onCopyManagedTask: (String) -> Unit = {},
+    onGoToPhoneLibrary: () -> Unit = {},
+    onRemoveManagedTask: (String) -> Unit = {},
+    onRunManagedServerDiagnostics: suspend (ManagedServerProfile, CatalogBook) -> ServerDiagnosticsReport? = { _, _ -> null },
     onExportSettings: () -> Unit,
     onImportSettings: () -> Unit,
     onExportDebugLog: () -> Unit,
@@ -178,6 +221,8 @@ fun SettingsNavRoot(
             SettingsSection.SERVERS,
             SettingsSection.LIBRARY,
             SettingsSection.FOLDERS,
+            SettingsSection.TORRENT,
+            SettingsSection.TORRENT_STORAGE,
             SettingsSection.GENERAL,
             SettingsSection.ABOUT,
             -> {
@@ -203,6 +248,8 @@ fun SettingsNavRoot(
                         SettingsSection.LIBRARY_SERVER_EDITOR -> if (editingLibraryId == null) "Новая библиотека" else "Настройка библиотеки"
                         SettingsSection.LIBRARY -> "Библиотека"
                         SettingsSection.FOLDERS -> "Папки и загрузки"
+                        SettingsSection.TORRENT -> "Поведение торрент-клиента"
+                        SettingsSection.TORRENT_STORAGE -> "Торрент-сервер + папки"
                         SettingsSection.GENERAL -> "Общие настройки"
                         SettingsSection.ABOUT -> "О приложении"
                     }
@@ -323,6 +370,8 @@ fun SettingsNavRoot(
                     },
                     onDuplicateLibrary = onDuplicateLibrary,
                     onDeleteLibrary = onDeleteLibrary,
+                    onToggleAutoSwitch = onToggleAutoSwitch,
+                    onRunAutoSwitchNow = onRunAutoSwitchNow,
                     onPickWatchFolder = onPickWatchFolder,
                     onClearWatchFolder = onClearWatchFolder,
                 )
@@ -388,6 +437,40 @@ fun SettingsNavRoot(
                     onAddLibraryFolder = onAddLibraryFolder,
                     onRemoveLibraryFolder = onRemoveLibraryFolder,
                     onRequestAllFilesAccess = onRequestAllFilesAccess,
+                )
+                SettingsSection.TORRENT -> TorrentSettingsSubScreen(
+                    settings = settings,
+                    onToggleWifiOnly = onToggleWifiOnly,
+                    onSeedingModeChange = onTorrentSeedingModeChange,
+                )
+                SettingsSection.TORRENT_STORAGE -> TorrentStorageSettingsScreen(
+                    settings = settings,
+                    onIntegrationModeChange = onIntegrationModeChange,
+                    onSaveTemplate = onSavePathTemplate,
+                    onDeleteTemplate = onDeletePathTemplate,
+                    onDefaultAudioTemplateChange = onDefaultAudioTemplateChange,
+                    onDefaultEbookTemplateChange = onDefaultEbookTemplateChange,
+                    onMissingPolicyChange = onMissingPolicyChange,
+                    onLoadSampleBooks = onLoadSamplePreviewBooks,
+                    onSearchCatalogBooks = onSearchCatalogPreviewBooks,
+                    onLoadRawFields = onLoadRawFieldsForPreview,
+                    onGetManagedApiPassword = onGetManagedApiPassword,
+                    onGetManagedSmbPassword = onGetManagedSmbPassword,
+                    onSaveManagedServer = onSaveManagedServer,
+                    onDeleteManagedServer = onDeleteManagedServer,
+                    onSelectActiveManagedServer = onSelectActiveManagedServer,
+                    onTestManagedServer = onTestManagedServer,
+                    managedTasks = managedTasks,
+                    isSyncingManagedTasks = isSyncingManagedTasks,
+                    onSyncManagedTasks = onSyncManagedTasks,
+                    onRetryManagedTask = onRetryManagedTask,
+                    onPauseManagedTask = onPauseManagedTask,
+                    onResumeManagedTask = onResumeManagedTask,
+                    onPlayManagedTask = onPlayManagedTask,
+                    onCopyManagedTask = onCopyManagedTask,
+                    onGoToPhoneLibrary = onGoToPhoneLibrary,
+                    onRemoveManagedTask = onRemoveManagedTask,
+                    onRunDiagnostics = onRunManagedServerDiagnostics,
                 )
                 SettingsSection.GENERAL -> GeneralSettingsSubScreen(
                     settings = settings,
@@ -630,6 +713,41 @@ private fun SettingsHomeScreen(
                     title = "Папки и загрузки",
                     subtitle = summary,
                     onClick = { onOpenSection(SettingsSection.FOLDERS) },
+                )
+            }
+        }
+
+        if (matches("торрент", "раздач", "сид", "заряд", "батаре", "трафик", "wifi", "поведение")) {
+            item {
+                val subtitle = buildString {
+                    append(settings.torrentSeedingMode.title)
+                    if (settings.wifiOnly) append("  •  только Wi-Fi")
+                }
+                SettingsMenuCard(
+                    icon = Icons.Rounded.Download,
+                    iconBg = Color(0xFF28334A),
+                    iconTint = Color(0xFF7CB4FF),
+                    title = "Поведение торрент-клиента",
+                    subtitle = subtitle,
+                    onClick = { onOpenSection(SettingsSection.TORRENT) },
+                )
+            }
+        }
+
+        if (matches("торрент", "сервер", "папк", "шаблон", "структур", "qbittorrent", "synology", "каталог", "путь", "storage")) {
+            item {
+                val subtitle = buildString {
+                    append(settings.integrationMode.titleRu)
+                    append("  •  схем: ")
+                    append(settings.allPathTemplates.size)
+                }
+                SettingsMenuCard(
+                    icon = Icons.Rounded.Storage,
+                    iconBg = Color(0xFF1F3E3A),
+                    iconTint = Color(0xFF66DFC7),
+                    title = "Торрент-сервер + папки",
+                    subtitle = subtitle,
+                    onClick = { onOpenSection(SettingsSection.TORRENT_STORAGE) },
                 )
             }
         }
