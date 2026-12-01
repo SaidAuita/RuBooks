@@ -208,9 +208,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             container.catalogRepository.reload()
             _catalogStats.value = container.catalogRepository.getStats()
-            runSearch(immediate = true)
-            refreshLibrary()
+            refreshCatalogLinkedUi()
         }
+    }
+
+    private suspend fun refreshCatalogLinkedUi() {
+        container.torrentStorageManager.reloadTasksFromDb()
+        container.homeServerManager.reloadTrackedFromDb()
+        runSearch(immediate = true)
+        refreshLibrary()
+        container.homeServerManager.reloadCoversForAllSources()
     }
 
     fun updateSearchQuery(q: String) {
@@ -664,8 +671,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val res = container.catalogRepository.importDatabaseFromUri(uri)
             if (res.isSuccess) {
                 _catalogStats.value = res.getOrThrow()
-                runSearch(immediate = true)
-                refreshLibrary()
+                refreshCatalogLinkedUi()
                 _messages.tryEmit("База импортирована: ${res.getOrThrow().totalBooks} книг")
             } else {
                 _messages.tryEmit("Ошибка импорта: ${res.exceptionOrNull()?.message}")
@@ -680,8 +686,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             if (res.isSuccess) {
                 _catalogStats.value = res.getOrThrow()
                 container.settingsRepository.setShowCovers(true)
-                runSearch(immediate = true)
-                refreshLibrary()
+                refreshCatalogLinkedUi()
                 _messages.tryEmit("Обложки подключены: ${res.getOrThrow().coversDbCount} шт.")
             } else {
                 _messages.tryEmit("Ошибка импорта обложек: ${res.exceptionOrNull()?.message}")
@@ -696,7 +701,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun deleteCoversDb() {
         viewModelScope.launch {
             _catalogStats.value = container.catalogRepository.deleteCoversDb()
-            runSearch(immediate = true)
+            refreshCatalogLinkedUi()
             _messages.tryEmit("Локальная база обложек удалена")
         }
     }
@@ -770,8 +775,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 _catalogStats.value = stats
                 container.settingsRepository.setCatalogReleaseTag(rel.tagName)
                 container.settingsRepository.setShowCovers(includeCovers)
-                runSearch(immediate = true)
-                refreshLibrary()
+                refreshCatalogLinkedUi()
                 _catalogDownloadState.value = CatalogDownloadState(
                     availableRelease = rel,
                     hasCatalogUpdate = false,
@@ -819,8 +823,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val stats = res.getOrThrow()
                 _catalogStats.value = stats
                 container.settingsRepository.setShowCovers(true)
-                runSearch(immediate = true)
-                refreshLibrary()
+                refreshCatalogLinkedUi()
                 _catalogDownloadState.value = CatalogDownloadState(
                     availableRelease = rel,
                     hasCatalogUpdate = false,

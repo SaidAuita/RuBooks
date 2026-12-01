@@ -82,9 +82,14 @@ fun ManagedTaskCard(
         Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
+                BookCoverImage(
+                    model = task.coverModel ?: task.coverUrl?.takeIf { it.isNotBlank() },
+                    contentDescription = task.title,
+                    modifier = Modifier.size(width = 48.dp, height = 68.dp),
+                )
                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(
                         text = task.title,

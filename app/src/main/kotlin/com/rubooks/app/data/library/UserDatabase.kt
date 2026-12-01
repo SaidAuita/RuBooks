@@ -92,6 +92,7 @@ data class ManagedTorrentTaskRecord(
     val createdAtMs: Long = 0L,
     val completedAtMs: Long = 0L,
     val updatedAtMs: Long = 0L,
+    @kotlinx.serialization.Transient val coverModel: Any? = null,
 )
 
 @Serializable

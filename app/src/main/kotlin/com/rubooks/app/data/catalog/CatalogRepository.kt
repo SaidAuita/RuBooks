@@ -19,6 +19,8 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.lang.ref.SoftReference
+import java.util.concurrent.ConcurrentHashMap
 
 data class CatalogRawFields(
     val topicId: String,
@@ -33,6 +35,7 @@ data class CatalogRawFields(
 
 class CatalogRepository(private val context: Context) {
     private val dbMutex = Mutex()
+    private val folderIndexMutex = Mutex()
     private val coversMutex = Any()
     private var db: SQLiteDatabase? = null
     private var coversDb: SQLiteDatabase? = null
@@ -43,6 +46,28 @@ class CatalogRepository(private val context: Context) {
     private var lastError: String? = null
     @Volatile
     private var coversDbIds: Set<String> = emptySet()
+    @Volatile
+    private var folderMatchIndexRef: SoftReference<FolderMatchIndex>? = null
+    private val folderMatchCache = ConcurrentHashMap<String, CachedFolderMatch>()
+
+    private data class FolderIndexRow(
+        val topicId: String,
+        val title: String,
+        val author: String,
+        val seeders: Int,
+    )
+
+    private class FolderMatchIndex(
+        val rows: List<FolderIndexRow>,
+        val postings: Map<String, IntArray>,
+    )
+
+    private class CachedFolderMatch(val book: CatalogBook?)
+
+    private fun invalidateFolderMatchCache() {
+        folderMatchIndexRef = null
+        folderMatchCache.clear()
+    }
 
     private val coverExtensions = listOf("webp", "jpg", "jpeg", "png", "gif")
 
@@ -189,6 +214,7 @@ class CatalogRepository(private val context: Context) {
     }
 
     suspend fun reload() = withContext(Dispatchers.IO) {
+        invalidateFolderMatchCache()
         dbMutex.withLock {
             runCatching { db?.close() }
             db = null
@@ -246,6 +272,7 @@ class CatalogRepository(private val context: Context) {
             require(valid) { "В файле нет таблицы cached_topics" }
 
             val destFile = File(catalogDir(), "rubooks_catalog.db")
+            invalidateFolderMatchCache()
             dbMutex.withLock {
                 runCatching { db?.close() }
                 db = null
@@ -610,6 +637,157 @@ class CatalogRepository(private val context: Context) {
                 )
             }
         }
+    }
+
+    suspend fun resolveCoverUrl(topicId: String): String? = withContext(Dispatchers.IO) {
+        val cleanId = topicId.trim()
+        if (cleanId.isEmpty()) return@withContext null
+        dbMutex.withLock {
+            val database = ensureOpenLocked() ?: return@withContext null
+            database.rawQuery(
+                "SELECT cover_url FROM cached_topics WHERE topic_id = ? LIMIT 1",
+                arrayOf(cleanId),
+            ).use { cursor ->
+                if (cursor.moveToFirst()) cursor.getString(0)?.takeIf { it.isNotBlank() } else null
+            }
+        }
+    }
+
+    suspend fun resolveBestCoverModel(topicId: String?, fallbackUrl: String? = null): Any? {
+        val cleanId = topicId?.trim().orEmpty()
+        if (cleanId.isNotEmpty()) {
+            resolveLocalCoverModel(cleanId)?.let { return it }
+            fallbackUrl?.trim()?.takeIf { it.isNotBlank() }?.let { return it }
+            resolveCoverUrl(cleanId)?.let { return it }
+            return null
+        }
+        return fallbackUrl?.trim()?.takeIf { it.isNotBlank() }
+    }
+
+    private suspend fun getOrCreateFolderMatchIndex(): FolderMatchIndex? = withContext(Dispatchers.IO) {
+        folderMatchIndexRef?.get()?.let { return@withContext it }
+        folderIndexMutex.withLock {
+            folderMatchIndexRef?.get()?.let { return@withContext it }
+            val loaded = dbMutex.withLock {
+                val database = ensureOpenLocked() ?: return@withContext null
+                val list = ArrayList<FolderIndexRow>(105_000)
+                database.rawQuery(
+                    "SELECT topic_id, title, author, seeders FROM cached_topics",
+                    null,
+                ).use { c ->
+                    while (c.moveToNext()) {
+                        val tid = c.getString(0)?.takeIf { it.isNotBlank() } ?: continue
+                        list += FolderIndexRow(
+                            topicId = tid,
+                            title = c.getString(1) ?: "",
+                            author = c.getString(2) ?: "",
+                            seeders = c.getInt(3),
+                        )
+                    }
+                }
+                list
+            }
+            val postingsLists = HashMap<String, MutableList<Int>>(65_536)
+            for (idx in loaded.indices) {
+                val row = loaded[idx]
+                val seen = HashSet<String>(10)
+                val rowTokens = com.rubooks.app.data.torrent.BookFolderMatcher.tokenize("${row.title} ${row.author}")
+                for (rawTok in rowTokens) {
+                    val tok = rawTok.replace('ё', 'е')
+                    if (tok.length >= 3 && seen.add(tok)) {
+                        postingsLists.getOrPut(tok) { ArrayList(2) }.add(idx)
+                    }
+                }
+            }
+            val postings = HashMap<String, IntArray>(postingsLists.size)
+            for ((tok, ids) in postingsLists) {
+                postings[tok] = ids.toIntArray()
+            }
+            FolderMatchIndex(loaded, postings).also {
+                folderMatchIndexRef = SoftReference(it)
+            }
+        }
+    }
+
+    suspend fun findBestMatchByFolderName(
+        folderName: String,
+        relativePath: String = "",
+    ): CatalogBook? = withContext(Dispatchers.IO) {
+        val topicPrefixRegex = Regex("(?:^|[\\\\/_])(\\d{4,9})(?:[\\s_.-]|$)")
+        val explicitId = topicPrefixRegex.find(folderName)?.groupValues?.get(1)
+            ?: topicPrefixRegex.find(relativePath)?.groupValues?.get(1)
+        if (!explicitId.isNullOrBlank()) {
+            getBookById(explicitId)?.let { return@withContext it }
+        }
+
+        val cleanTokens = com.rubooks.app.data.torrent.BookFolderMatcher.tokenize(folderName)
+            .map { it.replace('ё', 'е') }
+            .filter { it.length >= 3 }
+            .distinct()
+            .sortedByDescending { it.length }
+        if (cleanTokens.isEmpty()) return@withContext null
+
+        val cacheKey = "$relativePath|$folderName"
+        folderMatchCache[cacheKey]?.let { return@withContext it.book }
+
+        val index = getOrCreateFolderMatchIndex() ?: return@withContext null
+        val combined = "$relativePath $folderName"
+        val folderTokenSet = cleanTokens.toHashSet()
+        val extraTokens = com.rubooks.app.data.torrent.BookFolderMatcher.tokenize(relativePath)
+            .map { it.replace('ё', 'е') }
+            .filter { it.length >= 3 && it !in folderTokenSet }
+            .distinct()
+            .sortedByDescending { it.length }
+            .take(3)
+        val lookupTokens = (cleanTokens.take(5) + extraTokens).distinct()
+            .sortedBy { tok -> index.postings[tok]?.size ?: Int.MAX_VALUE }
+
+        val hitScores = HashMap<Int, Int>(256)
+        for (tok in lookupTokens) {
+            val posting = index.postings[tok] ?: continue
+            // Skip massive ultra-common tokens once narrower tokens already produced candidates
+            if (posting.size > 12_000 && hitScores.isNotEmpty()) continue
+            val weight = if (tok in folderTokenSet) 2 else 1
+            for (rowIdx in posting) {
+                hitScores[rowIdx] = (hitScores[rowIdx] ?: 0) + weight
+            }
+        }
+        if (hitScores.isEmpty()) {
+            if (folderMatchCache.size < 4000) folderMatchCache[cacheKey] = CachedFolderMatch(null)
+            return@withContext null
+        }
+
+        val candidateIndices = hitScores.entries
+            .sortedWith(
+                compareByDescending<Map.Entry<Int, Int>> { it.value }
+                    .thenByDescending { index.rows[it.key].seeders },
+            )
+            .take(40)
+            .map { it.key }
+
+        var bestRow: FolderIndexRow? = null
+        var bestScore = 0.0
+        for (rowIdx in candidateIndices) {
+            val row = index.rows[rowIdx]
+            val score = com.rubooks.app.data.torrent.BookFolderMatcher.scoreBookAgainstFolder(
+                bookTitle = row.title,
+                bookAuthor = row.author,
+                folderName = folderName,
+                fullHint = combined,
+            )
+            if (score > bestScore) {
+                bestScore = score
+                bestRow = row
+            }
+        }
+        val matched = if (bestRow != null && bestScore >= 0.55) {
+            getBookById(bestRow.topicId)
+        } else {
+            null
+        }
+        if (folderMatchCache.size >= 4000) folderMatchCache.clear()
+        folderMatchCache[cacheKey] = CachedFolderMatch(matched)
+        matched
     }
 
     /**

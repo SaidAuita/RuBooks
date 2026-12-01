@@ -1612,4 +1612,31 @@ class RuBooksUnitTest {
         assertEquals(2, snap.managedServers.size)
         assertEquals("tsm_work_qbit", snap.activeManagedServerId)
     }
+
+    @Test
+    fun `bookFolderMatcher matches SMB folder hierarchy against catalog title and author for on-the-fly cover fallback`() {
+        val scoreExact = com.rubooks.app.data.torrent.BookFolderMatcher.scoreBookAgainstFolder(
+            bookTitle = "Булгаков Михаил - Мастер и Маргарита",
+            bookAuthor = "Михаил Булгаков",
+            folderName = "М. Булгаков Мастер и Маргарита",
+            fullHint = "Михаил Булгаков\\Мастер и Маргарита\\М. Булгаков Мастер и Маргарита",
+        )
+        assertTrue("Expected high score for Bulgakov folder, got $scoreExact", scoreExact >= 0.75)
+
+        val scoreMismatch = com.rubooks.app.data.torrent.BookFolderMatcher.scoreBookAgainstFolder(
+            bookTitle = "Булгаков Михаил - Мастер и Маргарита",
+            bookAuthor = "Михаил Булгаков",
+            folderName = "Лагин Лазарь - Старик Хоттабыч",
+            fullHint = "Лагин Лазарь - Старик Хоттабыч",
+        )
+        assertEquals(0.0, scoreMismatch, 0.001)
+
+        val scorePerformerTag = com.rubooks.app.data.torrent.BookFolderMatcher.scoreBookAgainstFolder(
+            bookTitle = "Крауч Блейк - Город в Нигде (Сосны-1) [Олег Булдаков, 2024]",
+            bookAuthor = "Блейк Крауч",
+            folderName = "Крауч Блейк – Город в Нигде [Олег Булдаков]",
+            fullHint = "Крауч Блейк\\Крауч Блейк – Город в Нигде [Олег Булдаков]",
+        )
+        assertTrue("Expected high score for Crouch folder, got $scorePerformerTag", scorePerformerTag >= 0.70)
+    }
 }

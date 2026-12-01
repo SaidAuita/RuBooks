@@ -68,6 +68,43 @@ object BookFolderMatcher {
             .toSet()
     }
 
+    internal fun scoreBookAgainstFolder(
+        bookTitle: String,
+        bookAuthor: String,
+        folderName: String,
+        fullHint: String = folderName,
+    ): Double {
+        val cleanTitleSub = bookTitle
+            .replace(Regex("\\[[^\\]]*]"), "")
+            .replace(Regex("[^a-zа-яё0-9]+", RegexOption.IGNORE_CASE), "")
+            .lowercase()
+            .replace('ё', 'е')
+        val cleanRemoteSub = fullHint
+            .replace(Regex("\\[[^\\]]*]"), "")
+            .replace(Regex("[^a-zа-яё0-9]+", RegexOption.IGNORE_CASE), "")
+            .lowercase()
+            .replace('ё', 'е')
+
+        if (cleanTitleSub.length >= 6 && cleanRemoteSub.contains(cleanTitleSub)) {
+            return 1.0
+        }
+
+        val titleTokens = tokenize(bookTitle)
+        val authorTokens = tokenize(bookAuthor)
+        val expectedTokens = (titleTokens + authorTokens).ifEmpty { return 0.0 }
+        val minRequired = when {
+            titleTokens.size >= 3 -> 2
+            else -> titleTokens.size.coerceAtLeast(1)
+        }
+        val remoteTokens = tokenize(fullHint).ifEmpty { tokenize(folderName) }
+        if (remoteTokens.isEmpty()) return 0.0
+        val matchedTitle = titleTokens.count { it in remoteTokens }
+        if (matchedTitle < minRequired) return 0.0
+
+        val matchedAll = expectedTokens.count { it in remoteTokens }
+        return matchedAll.toDouble() / expectedTokens.size.toDouble()
+    }
+
     fun findMatch(tracked: HomeTrackedBook, remotes: List<RemoteServerBook>): RemoteServerBook? {
         if (remotes.isEmpty()) return null
 
@@ -77,42 +114,13 @@ object BookFolderMatcher {
         }?.let { return it }
 
         // 2. Compare normalized title + author tokens against remote entry names
-        val titleTokens = tokenize(tracked.title)
-        val authorTokens = tokenize(tracked.author)
-        val expectedTokens = (titleTokens + authorTokens).ifEmpty { return null }
-        val minRequired = when {
-            titleTokens.size >= 3 -> 2
-            else -> titleTokens.size.coerceAtLeast(1)
-        }
-
         var bestScore = 0.0
         var bestCandidate: RemoteServerBook? = null
-        val cleanTitleSub = tracked.title
-            .replace(Regex("\\[[^\\]]*]"), "")
-            .replace(Regex("[^a-zа-яё0-9]+", RegexOption.IGNORE_CASE), "")
-            .lowercase()
-            .replace('ё', 'е')
-
         for (remote in remotes) {
-            val cleanRemoteSub = remote.name
-                .replace(Regex("\\[[^\\]]*]"), "")
-                .replace(Regex("[^a-zа-яё0-9]+", RegexOption.IGNORE_CASE), "")
-                .lowercase()
-                .replace('ё', 'е')
-
-            if (cleanTitleSub.length >= 6 && cleanRemoteSub.contains(cleanTitleSub)) {
-                return remote
-            }
-
-            val remoteTokens = tokenize(remote.name)
-            if (remoteTokens.isEmpty()) continue
-            val matchedTitle = titleTokens.count { it in remoteTokens }
-            if (matchedTitle < minRequired) continue
-
-            val matchedAll = expectedTokens.count { it in remoteTokens }
-            val ratio = matchedAll.toDouble() / expectedTokens.size.toDouble()
-            if (ratio >= 0.5 && ratio > bestScore) {
-                bestScore = ratio
+            val score = scoreBookAgainstFolder(tracked.title, tracked.author, remote.name, "${remote.relativePath} ${remote.name}")
+            if (score >= 1.0) return remote
+            if (score >= 0.5 && score > bestScore) {
+                bestScore = score
                 bestCandidate = remote
             }
         }
@@ -204,8 +212,17 @@ class HomeServerManager(
     suspend fun reloadTrackedFromDb() {
         val raw = userDatabase.getHomeBooks()
         _trackedBooks.value = raw.map { entry ->
-            val cover = catalogRepository.resolveLocalCoverModel(entry.topicId) ?: entry.coverModel
+            val cover = catalogRepository.resolveBestCoverModel(entry.topicId, entry.coverModel as? String)
+                ?: entry.coverModel
             entry.copy(coverModel = cover)
+        }
+    }
+
+    suspend fun reloadCoversForAllSources() {
+        reloadTrackedFromDb()
+        loadCachedRemoteBooks()
+        settingsRepository.getSnapshot().enabledLibraries.forEach { profile ->
+            loadCachedLibraryBooks(profile)
         }
     }
 
@@ -235,21 +252,66 @@ class HomeServerManager(
     private suspend fun enrichRemoteBooks(
         raw: List<RemoteServerBook>,
         matchedMap: Map<String, HomeTrackedBook>,
-    ): List<RemoteServerBook> = raw.map { remote ->
-        val linked = matchedMap[remote.relativePath]
-        val catBook = linked?.topicId?.let { catalogRepository.getBookById(it) }
-        val cover = catBook?.coverModel
-            ?: linked?.topicId?.let { catalogRepository.resolveLocalCoverModel(it) }
-            ?: linked?.coverModel
-            ?: remote.coverRelativePath?.takeIf { it.isNotBlank() }?.let { SmbCoverKey(it) }
-        remote.copy(
-            matchedTopicId = linked?.topicId ?: remote.matchedTopicId,
-            matchedTitle = linked?.title ?: remote.matchedTitle,
-            matchedAuthor = linked?.author ?: remote.matchedAuthor,
-            matchedPerformer = catBook?.performer ?: remote.matchedPerformer,
-            coverModel = cover,
-            trackedStatus = linked?.status ?: remote.trackedStatus,
-        )
+    ): List<RemoteServerBook> = enrichSmbBooks(
+        raw = raw,
+        sourceId = null,
+        matchedMap = matchedMap,
+        allowCatalogFallbackSearch = true,
+    )
+
+    private suspend fun enrichSmbBooks(
+        raw: List<RemoteServerBook>,
+        sourceId: String?,
+        matchedMap: Map<String, HomeTrackedBook>,
+        allowCatalogFallbackSearch: Boolean,
+    ): List<RemoteServerBook> {
+        val managedTasks = runCatching { userDatabase.getManagedTasks() }.getOrDefault(emptyList())
+        return raw.map { remote ->
+            val linkedHome = matchedMap[remote.relativePath]
+            val linkedManaged = findManagedMatchForRemote(remote, managedTasks)
+            val resolvedTopicId = linkedHome?.topicId
+                ?: linkedManaged?.topicId
+                ?: remote.matchedTopicId
+            val explicitBook = resolvedTopicId?.let { catalogRepository.getBookById(it) }
+                ?: if (allowCatalogFallbackSearch && remote.coverRelativePath.isNullOrBlank()) {
+                    catalogRepository.findBestMatchByFolderName(remote.name, remote.relativePath)
+                } else {
+                    null
+                }
+            val finalTopicId = explicitBook?.topicId ?: resolvedTopicId
+            val cover = finalTopicId?.let { catalogRepository.resolveLocalCoverModel(it) }
+                ?: remote.coverRelativePath?.takeIf { it.isNotBlank() }?.let { SmbCoverKey(it, sourceId = sourceId) }
+                ?: explicitBook?.coverModel
+                ?: finalTopicId?.let { catalogRepository.resolveBestCoverModel(it, linkedManaged?.coverUrl) }
+                ?: linkedHome?.coverModel
+
+            remote.copy(
+                sourceId = sourceId ?: remote.sourceId,
+                matchedTopicId = finalTopicId,
+                matchedTitle = linkedHome?.title ?: linkedManaged?.title ?: explicitBook?.title ?: remote.matchedTitle,
+                matchedAuthor = linkedHome?.author ?: linkedManaged?.author ?: explicitBook?.author ?: remote.matchedAuthor,
+                matchedPerformer = explicitBook?.performer ?: remote.matchedPerformer,
+                coverModel = cover,
+                trackedStatus = linkedHome?.status ?: remote.trackedStatus,
+            )
+        }
+    }
+
+    private fun findManagedMatchForRemote(
+        remote: RemoteServerBook,
+        managedTasks: List<com.rubooks.app.data.library.ManagedTorrentTaskRecord>,
+    ): com.rubooks.app.data.library.ManagedTorrentTaskRecord? {
+        if (managedTasks.isEmpty()) return null
+        val remoteNorm = remote.relativePath.replace('/', '\\').trim('\\').lowercase()
+        val remoteName = remote.name.trim().lowercase()
+        return managedTasks.firstOrNull { task ->
+            val smbRel = task.smbRelativePath.replace('/', '\\').trim('\\').lowercase()
+            val tplRel = task.relativePath.replace('/', '\\').trim('\\').lowercase()
+            (smbRel.isNotEmpty() && (remoteNorm == smbRel || remoteNorm.startsWith("$smbRel\\") || remoteNorm.contains("\\$smbRel\\"))) ||
+                (tplRel.isNotEmpty() && (remoteNorm == tplRel || remoteNorm.contains(tplRel))) ||
+                (task.topicId.isNotBlank() && (remote.name.contains(task.topicId) || remoteNorm.contains(task.topicId))) ||
+                BookFolderMatcher.scoreBookAgainstFolder(task.title, task.author, remoteName, remote.relativePath) >= 0.7
+        }
     }
 
     suspend fun checkCompletedFolder(
@@ -560,16 +622,20 @@ class HomeServerManager(
     private fun libraryCacheKey(profile: RemoteLibraryProfile, cfg: SmbWatchConfig): String =
         "lib_${profile.id}|${cacheKeyFor(cfg)}"
 
-    private fun enrichLibraryBooks(
+    private suspend fun enrichLibraryBooks(
         libraryId: String,
         raw: List<RemoteServerBook>,
-    ): List<RemoteServerBook> = raw.map { remote ->
-        val cover = remote.coverRelativePath?.takeIf { it.isNotBlank() }?.let {
-            SmbCoverKey(it, sourceId = libraryId)
+    ): List<RemoteServerBook> {
+        val tracked = runCatching { userDatabase.getHomeBooks() }.getOrDefault(emptyList())
+        val matchedMap = mutableMapOf<String, HomeTrackedBook>()
+        for (item in tracked) {
+            BookFolderMatcher.findMatch(item, raw)?.let { matchedMap[it.relativePath] = item }
         }
-        remote.copy(
+        return enrichSmbBooks(
+            raw = raw,
             sourceId = libraryId,
-            coverModel = cover,
+            matchedMap = matchedMap,
+            allowCatalogFallbackSearch = true,
         )
     }
 

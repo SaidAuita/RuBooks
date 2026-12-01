@@ -8,6 +8,7 @@ import com.rubooks.app.data.library.UserDatabase
 import com.rubooks.app.data.model.CatalogBook
 import com.rubooks.app.data.model.RemoteServerAudioFile
 import com.rubooks.app.data.model.RemoteServerBook
+import com.rubooks.app.data.model.SmbCoverKey
 import com.rubooks.app.data.settings.AppSettings
 import com.rubooks.app.data.settings.SettingsRepository
 import com.rubooks.app.data.settings.SmbWatchConfig
@@ -84,7 +85,10 @@ class TorrentStorageManager(
     }
 
     suspend fun reloadTasksFromDb() {
-        _tasks.value = userDatabase.getManagedTasks()
+        val raw = userDatabase.getManagedTasks()
+        _tasks.value = raw.map { rec ->
+            rec.copy(coverModel = catalogRepository.resolveBestCoverModel(rec.topicId, rec.coverUrl))
+        }
     }
 
     /**
@@ -440,6 +444,9 @@ class TorrentStorageManager(
 
         if (knownAudioFiles.isNotEmpty()) {
             val coverRel = runCatching { smbWatchClient.findCoverInRemoteFolder(smbCfg, fullBookRelPath) }.getOrNull()
+            val bestCover = catalogRepository.resolveLocalCoverModel(task.topicId)
+                ?: coverRel?.let { SmbCoverKey(it, profile.id) }
+                ?: catalogRepository.resolveBestCoverModel(task.topicId, task.coverUrl)
             return Result.success(
                 RemoteServerBook(
                     name = task.title,
@@ -454,7 +461,7 @@ class TorrentStorageManager(
                     coverRelativePath = coverRel,
                     folderLabel = task.relativePath,
                     sourceId = profile.id,
-                    coverModel = catalogRepository.resolveLocalCoverModel(task.topicId),
+                    coverModel = bestCover,
                 ),
             )
         }
@@ -470,13 +477,16 @@ class TorrentStorageManager(
         }
         val found = scanned.firstOrNull()
             ?: return Result.failure(IllegalStateException("Аудиофайлы ещё не появились в SMB папке «$fullBookRelPath»"))
+        val fallbackCover = catalogRepository.resolveLocalCoverModel(task.topicId)
+            ?: found.coverModel
+            ?: catalogRepository.resolveBestCoverModel(task.topicId, task.coverUrl)
         return Result.success(
             found.copy(
                 matchedTopicId = task.topicId,
                 matchedTitle = task.title,
                 matchedAuthor = task.author,
                 sourceId = profile.id,
-                coverModel = found.coverModel ?: catalogRepository.resolveLocalCoverModel(task.topicId),
+                coverModel = fallbackCover,
             ),
         )
     }
