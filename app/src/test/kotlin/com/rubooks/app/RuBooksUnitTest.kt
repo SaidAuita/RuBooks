@@ -2294,4 +2294,24 @@ class RuBooksUnitTest {
         )
         assertEquals(listOf("2027-H1"), catchupCumul.map { it.entry.id })
     }
+
+    @Test
+    fun catalogBook_topicPageUrl_buildsValidRutrackerTopicUrlForDigitsOnly() {
+        val validBook = CatalogBook(
+            topicId = "6945949",
+            title = "Test",
+            author = "Author",
+            category = "Cat",
+            size = "100 MB",
+            seeders = 1,
+            leechers = 0,
+            magnetUrl = null,
+            torrentUrl = null,
+            coverUrl = null,
+        )
+        assertEquals("https://rutracker.org/forum/viewtopic.php?t=6945949", validBook.topicPageUrl)
+
+        val invalidBook = validBook.copy(topicId = "abc")
+        assertNull(invalidBook.topicPageUrl)
+    }
 }

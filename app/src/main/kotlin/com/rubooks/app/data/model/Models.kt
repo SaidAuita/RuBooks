@@ -69,6 +69,10 @@ data class CatalogBook(
 
     val hasMagnet: Boolean
         get() = !magnetUrl.isNullOrBlank()
+
+    val topicPageUrl: String?
+        get() = topicId.trim().takeIf { it.isNotEmpty() && it.all(Char::isDigit) }
+            ?.let { "https://rutracker.org/forum/viewtopic.php?t=$it" }
 }
 
 enum class CoversQualityPreset(
