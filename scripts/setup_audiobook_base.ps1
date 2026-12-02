@@ -1,4 +1,4 @@
-param(
+﻿param(
     [string]$DestDir = "w:\_CODE_BIG\Audiobook_base",
     [string]$JabookRoot = "c:\_CODE\Android\jabook",
     [string]$RuBooksScriptsDir = "c:\_CODE\Android\RuBooks\scripts",
@@ -62,8 +62,8 @@ Copy-Item -Force (Join-Path $RuBooksScriptsDir "build_monthly_update.py") (Join-
 Copy-Item -Force (Join-Path $RuBooksScriptsDir "package_catalog_release.py") (Join-Path $DestDir "scripts\package_catalog_release.py")
 Copy-Item -Force (Join-Path $RuBooksScriptsDir "Publish_Monthly_Update.bat") (Join-Path $DestDir "Publish_Monthly_Update.bat")
 
-# Write standalone Update_New_Books.bat (with --no-zip to avoid 6.5 GB ZIP overhead)
-@'
+# Write standalone Update_New_Books.bat (strictly UTF-8 without BOM + CRLF for cmd.exe)
+$batContent = @"
 @echo off
 chcp 65001 >nul
 setlocal
@@ -72,14 +72,17 @@ if "%ROOT:~-1%"=="\" set "ROOT=%ROOT:~0,-1%"
 set "PYTHONPATH=%ROOT%\src"
 set "PYTHONIOENCODING=utf-8"
 
-echo === Audiobook_base: Докачка новинок за месяц ===
-echo Откройте Chrome с расширением RuTracker Bridge и при необходимости войдите на сайт.
+echo === Audiobook_base: Update new books ===
+echo Open Chrome with Jabook RuTracker Bridge extension and sign in if prompted.
 echo.
 
 python -m rutracker_parser desktop --stage update --no-zip --catalog-dir "%ROOT%\catalog" %*
 echo.
 pause
-'@ | Set-Content -Encoding UTF8 (Join-Path $DestDir "Update_New_Books.bat")
+"@
+$batContent = ($batContent -replace "`r?`n", "`r`n")
+$utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+[System.IO.File]::WriteAllText((Join-Path $DestDir "Update_New_Books.bat"), $batContent, $utf8NoBom)
 
 # Copy database & Chrome profile & watermark
 Copy-Item -Force $srcDb (Join-Path $DestDir "catalog\jabook_catalog.db")
