@@ -164,6 +164,7 @@ class CatalogUpdater(
         val baseRelease = dedicatedBaseRelease ?: fallbackBaseRelease
         var manifestBaseEpoch = ""
         var plannedPatches: List<PendingCatalogPatch> = emptyList()
+        var catchupPatches: List<PendingCatalogPatch> = emptyList()
 
         val mUrl = manifestUrl
         if (!mUrl.isNullOrBlank() && updatesAssetMap.isNotEmpty()) {
@@ -181,14 +182,13 @@ class CatalogUpdater(
                         localBaseEpoch = localEpoch,
                         appliedPatchIds = appliedSet,
                         assetMap = updatesAssetMap,
-                    ).map { patch ->
-                        if (!includeHfFallback) patch
-                        else patch.copy(
-                            fallbackCatalogUrl = patch.entry.catalogAsset.takeIf { it.isNotBlank() }?.let { "$HF_DATASET_BASE_URL/updates/$it" },
-                            fallbackCoversUrl = patch.entry.coversAsset.takeIf { it.isNotBlank() }?.let { "$HF_DATASET_BASE_URL/updates/$it" },
-                            fallbackHiResCoversUrl = patch.entry.coversHiResAsset.takeIf { it.isNotBlank() }?.let { "$HF_DATASET_BASE_URL/updates/$it" },
-                        )
-                    }
+                    ).map { withHfPatchFallbacks(it, includeHfFallback) }
+                    catchupPatches = CatalogPatchPlanner.planCoverCatchupPatches(
+                        manifest = manifest,
+                        localBaseEpoch = localEpoch,
+                        appliedPatchIds = appliedSet,
+                        assetMap = updatesAssetMap,
+                    ).map { withHfPatchFallbacks(it, includeHfFallback) }
                 }
             }
         }
@@ -210,6 +210,19 @@ class CatalogUpdater(
             baseEpoch = manifestBaseEpoch,
             updatesTagName = updatesTag,
             pendingPatches = plannedPatches,
+            coverCatchupPatches = catchupPatches,
+        )
+    }
+
+    private fun withHfPatchFallbacks(
+        patch: PendingCatalogPatch,
+        includeHfFallback: Boolean,
+    ): PendingCatalogPatch {
+        if (!includeHfFallback) return patch
+        return patch.copy(
+            fallbackCatalogUrl = patch.entry.catalogAsset.takeIf { it.isNotBlank() }?.let { "$HF_DATASET_BASE_URL/updates/$it" },
+            fallbackCoversUrl = patch.entry.coversAsset.takeIf { it.isNotBlank() }?.let { "$HF_DATASET_BASE_URL/updates/$it" },
+            fallbackHiResCoversUrl = patch.entry.coversHiResAsset.takeIf { it.isNotBlank() }?.let { "$HF_DATASET_BASE_URL/updates/$it" },
         )
     }
 
@@ -229,6 +242,7 @@ class CatalogUpdater(
 
         var manifestEpoch = baseEpoch
         var plannedPatches: List<PendingCatalogPatch> = emptyList()
+        var catchupPatches: List<PendingCatalogPatch> = emptyList()
         val updatesManifestText = runCatching { fetchText(HF_UPDATES_MANIFEST_URL) }.getOrNull()
         if (!updatesManifestText.isNullOrBlank()) {
             val manifest = runCatching {
@@ -250,6 +264,12 @@ class CatalogUpdater(
                     appliedPatchIds = appliedSet,
                     assetMap = hfAssetMap,
                 )
+                catchupPatches = CatalogPatchPlanner.planCoverCatchupPatches(
+                    manifest = manifest,
+                    localBaseEpoch = localEpoch,
+                    appliedPatchIds = appliedSet,
+                    assetMap = hfAssetMap,
+                )
             }
         }
 
@@ -262,8 +282,9 @@ class CatalogUpdater(
             hiResCoversUrl = if (hiExists) "$HF_DATASET_BASE_URL/base/${CoversQualityPreset.HIGH_RES.assetFileName}" else null,
             hiResCoversSizeBytes = hiSize,
             baseEpoch = manifestEpoch,
-            updatesTagName = if (plannedPatches.isNotEmpty()) "UPDATES (HF)" else "",
+            updatesTagName = if (plannedPatches.isNotEmpty() || catchupPatches.isNotEmpty()) "UPDATES (HF)" else "",
             pendingPatches = plannedPatches,
+            coverCatchupPatches = catchupPatches,
             mirrorSourceLabel = "Hugging Face",
         )
     }
@@ -368,6 +389,7 @@ class CatalogUpdater(
                 )
                 onProgress("Подключение обложек...", size, size, 0L)
                 stats = catalogRepository.installCoversDbFile(tmpCovers).getOrThrow()
+                stats = replayCoverCatchupPatches(catDir, release, coversQuality, stats, onProgress)
             }
             stats
         }
@@ -381,7 +403,8 @@ class CatalogUpdater(
         runCatching {
             val (coversUrl, coversSize) = release.coversAssetFor(coversQuality)
                 ?: error("В релизе ${release.tagName} нет файла ${coversQuality.assetFileName}")
-            val tmpCovers = File(catalogRepository.catalogDir(), "covers.dl.tmp")
+            val catDir = catalogRepository.catalogDir()
+            val tmpCovers = File(catDir, "covers.dl.tmp")
             downloadFile(
                 url = coversUrl,
                 fallbackUrl = release.fallbackCoversUrlFor(coversQuality),
@@ -391,8 +414,39 @@ class CatalogUpdater(
                 onProgress = onProgress,
             )
             onProgress("Подключение обложек...", coversSize, coversSize, 0L)
-            catalogRepository.installCoversDbFile(tmpCovers).getOrThrow()
+            val baseStats = catalogRepository.installCoversDbFile(tmpCovers).getOrThrow()
+            replayCoverCatchupPatches(catDir, release, coversQuality, baseStats, onProgress)
         }
+    }
+
+    private suspend fun replayCoverCatchupPatches(
+        catDir: File,
+        release: RemoteCatalogReleaseInfo,
+        coversQuality: CoversQualityPreset,
+        initialStats: CatalogStats,
+        onProgress: (stage: String, downloaded: Long, total: Long, speedBps: Long) -> Unit,
+    ): CatalogStats {
+        val catchups = release.coverCatchupPatches.filter { it.coversAssetFor(coversQuality) != null }
+        if (catchups.isEmpty()) return initialStats
+        var stats = initialStats
+        catchups.forEachIndexed { idx, patch ->
+            val (covUrl, covSize) = patch.coversAssetFor(coversQuality) ?: return@forEachIndexed
+            val patchLabel = patch.entry.title.ifBlank { patch.entry.id }
+            val stepPrefix = if (catchups.size > 1) "[${idx + 1}/${catchups.size}] " else ""
+            val tmpCov = File(catDir, "covers_catchup_${patch.entry.id}.dl.tmp")
+            downloadFile(
+                url = covUrl,
+                fallbackUrl = patch.fallbackCoversUrlFor(coversQuality),
+                expectedSize = covSize,
+                destFile = tmpCov,
+                stage = "${stepPrefix}Докачка обложек $patchLabel...",
+                onProgress = onProgress,
+            )
+            val size = covSize.coerceAtLeast(tmpCov.length())
+            onProgress("${stepPrefix}Обновление обложек ($patchLabel)...", size, size, 0L)
+            stats = catalogRepository.applyCoversDeltaDbFile(tmpCov, patch.entry.createdAt).getOrThrow()
+        }
+        return stats
     }
 
     private fun downloadFile(

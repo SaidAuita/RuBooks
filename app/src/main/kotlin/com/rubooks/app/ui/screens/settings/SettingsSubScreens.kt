@@ -459,14 +459,21 @@ fun LibrarySettingsSubScreen(
                             (preferredCoversQuality == CoversQualityPreset.HIGH_RES && stats.coversMaxPx in 1..359) ||
                                 (preferredCoversQuality == CoversQualityPreset.STANDARD && stats.coversMaxPx >= 360)
                             )
-                        if (canDownloadSelectedCovers && (downloadState.hasCoversUpdate || stats.coversDbCount == 0 || needsSelectedCoversRedownload)) {
-                            if (downloadState.hasCoversUpdate || needsSelectedCoversRedownload) {
+                        val hasIncompleteCovers = stats.coversDbCount in 1..999
+                        if (canDownloadSelectedCovers && (downloadState.hasCoversUpdate || stats.coversDbCount == 0 || hasIncompleteCovers || needsSelectedCoversRedownload)) {
+                            if (downloadState.hasCoversUpdate || hasIncompleteCovers || needsSelectedCoversRedownload) {
                                 Button(
                                     onClick = onDownloadCoversOnly,
                                     colors = ButtonDefaults.buttonColors(containerColor = updateBtnColor, contentColor = Color.White),
                                     modifier = Modifier.fillMaxWidth(),
                                 ) {
-                                    Text("Скачать обложки (${preferredCoversQuality.shortTitleRu})")
+                                    Text(
+                                        if (hasIncompleteCovers) {
+                                            "Докачать полную базу обложек (${preferredCoversQuality.shortTitleRu})"
+                                        } else {
+                                            "Скачать обложки (${preferredCoversQuality.shortTitleRu})"
+                                        },
+                                    )
                                 }
                             } else {
                                 OutlinedButton(onClick = onDownloadCoversOnly, modifier = Modifier.fillMaxWidth()) {

@@ -276,6 +276,45 @@ object CatalogPatchPlanner {
             )
         }
     }
+
+    fun planCoverCatchupPatches(
+        manifest: CatalogPatchManifest,
+        localBaseEpoch: String,
+        appliedPatchIds: Set<String>,
+        assetMap: Map<String, Pair<String, Long>>,
+    ): List<PendingCatalogPatch> {
+        if (appliedPatchIds.isEmpty()) return emptyList()
+        val cleanLocalEpoch = localBaseEpoch.trim()
+        val eligible = manifest.patches.filter { patch ->
+            if (patch.id.isBlank() || patch.id !in appliedPatchIds) return@filter false
+            val targetEpoch = patch.baseEpoch.ifBlank { manifest.baseEpoch }.trim()
+            if (cleanLocalEpoch.isNotEmpty() && targetEpoch.isNotEmpty() && !cleanLocalEpoch.equals(targetEpoch, ignoreCase = true)) {
+                return@filter false
+            }
+            val stdAsset = patch.coversAsset.takeIf { it.isNotBlank() }?.let { assetMap[it] }
+            val hiAsset = patch.coversHiResAsset.takeIf { it.isNotBlank() }?.let { assetMap[it] }
+            stdAsset != null || hiAsset != null
+        }
+        val supersededByAppliedCumulative = eligible
+            .filter { it.isCumulative }
+            .flatMap { it.supersedes }
+            .toSet()
+
+        return eligible.mapNotNull { patch ->
+            if (!patch.isCumulative && patch.id in supersededByAppliedCumulative) return@mapNotNull null
+            val stdAsset = patch.coversAsset.takeIf { it.isNotBlank() }?.let { assetMap[it] }
+            val hiAsset = patch.coversHiResAsset.takeIf { it.isNotBlank() }?.let { assetMap[it] }
+            PendingCatalogPatch(
+                entry = patch,
+                catalogUrl = "",
+                catalogSizeBytes = 0L,
+                coversUrl = stdAsset?.first,
+                coversSizeBytes = stdAsset?.second ?: 0L,
+                hiResCoversUrl = hiAsset?.first,
+                hiResCoversSizeBytes = hiAsset?.second ?: 0L,
+            )
+        }
+    }
 }
 
 data class RemoteCatalogReleaseInfo(
@@ -289,6 +328,7 @@ data class RemoteCatalogReleaseInfo(
     val baseEpoch: String = "",
     val updatesTagName: String = "",
     val pendingPatches: List<PendingCatalogPatch> = emptyList(),
+    val coverCatchupPatches: List<PendingCatalogPatch> = emptyList(),
     val mirrorSourceLabel: String = "GitHub",
     val fallbackCatalogUrl: String? = null,
     val fallbackCoversUrl: String? = null,

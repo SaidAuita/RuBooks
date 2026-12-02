@@ -836,7 +836,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 // When the base database is already installed, catalog update checks target UPDATES, not BASE re-downloads.
                 val hasFullBaseUpdate = !hasDb && rel.catalogUrl.isNotBlank()
                 val hasSelectedCovers = rel.coversAssetFor(snap.preferredCoversQuality) != null
-                val hasCoversUpdate = (hasSelectedCovers || rel.hasAnyCovers) && (!hasDb || currentStats.coversDbCount == 0)
+                val hasIncompleteCovers = hasDb && currentStats.coversDbCount in 1..999
+                val hasCoversUpdate = (hasSelectedCovers || rel.hasAnyCovers) && (!hasDb || currentStats.coversDbCount == 0 || hasIncompleteCovers)
                 val msg = when {
                     hasIncrementalUpdates -> {
                         val ids = rel.pendingPatches.joinToString(", ") { it.entry.id }
@@ -844,6 +845,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         "Доступно обновление (UPDATES): $ids$booksPart"
                     }
                     hasFullBaseUpdate -> "Доступна полная база (${rel.tagName})"
+                    hasIncompleteCovers && hasCoversUpdate -> "Неполная база обложек (${currentStats.coversDbCount} шт.) — скачайте обложки (${rel.tagName})"
                     hasCoversUpdate -> "Доступны обложки (${rel.tagName})"
                     else -> {
                         val label = currentStats.baseEpoch.ifBlank { rel.tagName }
@@ -900,7 +902,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 return@launch
             }
 
-            val includeCovers = currentStats.coversDbCount > 0 || snap.showCovers
+            val includeCovers = currentStats.coversDbCount > 0
             val res = container.catalogUpdater.downloadAndApplyIncrementalUpdates(
                 release = rel,
                 includeCovers = includeCovers,
@@ -917,14 +919,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
             if (res.isSuccess) {
                 val stats = res.getOrThrow()
+                if (includeCovers) {
+                    container.settingsRepository.setShowCovers(true)
+                }
                 _catalogStats.value = stats
                 container.imageLoader.memoryCache?.clear()
                 refreshCatalogLinkedUi()
                 val appliedLabel = rel.pendingPatches.joinToString(", ") { it.entry.id }
+                val hasIncompleteCovers = stats.coversDbCount in 1..999
                 _catalogDownloadState.value = CatalogDownloadState(
                     availableRelease = rel.copy(pendingPatches = emptyList()),
                     hasCatalogUpdate = false,
-                    hasCoversUpdate = false,
+                    hasCoversUpdate = hasIncompleteCovers && rel.hasAnyCovers,
                     hasIncrementalUpdates = false,
                     statusMessage = "Установлено обновление $appliedLabel • всего книг: ${stats.totalBooks}",
                 )
@@ -1019,14 +1025,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 stageLabel = "Поиск обложек на GitHub...",
                 errorMessage = null,
             )
-            val rel = _catalogDownloadState.value.availableRelease
-                ?: container.catalogUpdater.fetchLatestDatabaseRelease(_catalogStats.value, settings.value.catalogMirrorMode).getOrElse { err ->
+            val cachedRel = _catalogDownloadState.value.availableRelease
+            val needsCatchupFetch = cachedRel == null ||
+                (_catalogStats.value.appliedPatches.isNotEmpty() && cachedRel.coverCatchupPatches.isEmpty())
+            val rel = if (!needsCatchupFetch) {
+                cachedRel
+            } else {
+                container.catalogUpdater.fetchLatestDatabaseRelease(_catalogStats.value, settings.value.catalogMirrorMode).getOrElse { err ->
                     _catalogDownloadState.value = _catalogDownloadState.value.copy(
                         isDownloading = false,
                         errorMessage = err.message ?: "Не удалось получить релиз с GitHub / Hugging Face",
                     )
                     return@launch
                 }
+            }
 
             val res = container.catalogUpdater.downloadAndInstallCoversOnly(
                 release = rel,

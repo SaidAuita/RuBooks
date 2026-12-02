@@ -2223,4 +2223,63 @@ class RuBooksUnitTest {
             rel.fallbackCoversUrlFor(com.rubooks.app.data.model.CoversQualityPreset.STANDARD),
         )
     }
+
+    @Test
+    fun catalogPatchPlanner_planCoverCatchupPatches_returnsOnlyAppliedCoverPatches() {
+        val manifest = com.rubooks.app.data.model.CatalogPatchManifest(
+            baseEpoch = "2026-11",
+            patches = listOf(
+                com.rubooks.app.data.model.CatalogPatchEntry(
+                    id = "2026-12",
+                    baseEpoch = "2026-11",
+                    catalogAsset = "catalog_delta_2026-12.db",
+                    coversAsset = "covers_delta_2026-12.db",
+                    coversHiResAsset = "covers_400q25_delta_2026-12.db",
+                    createdAt = "2026-12-01T12:00:00Z",
+                ),
+                com.rubooks.app.data.model.CatalogPatchEntry(
+                    id = "2027-01",
+                    baseEpoch = "2026-11",
+                    catalogAsset = "catalog_delta_2027-01.db",
+                    coversAsset = "covers_delta_2027-01.db",
+                    coversHiResAsset = "",
+                    createdAt = "2027-01-01T12:00:00Z",
+                ),
+                com.rubooks.app.data.model.CatalogPatchEntry(
+                    id = "2027-H1",
+                    baseEpoch = "2026-11",
+                    kind = "cumulative",
+                    catalogAsset = "catalog_cumul_2027-H1.db",
+                    coversAsset = "covers_cumul_2027-H1.db",
+                    supersedes = listOf("2026-12", "2027-01"),
+                    createdAt = "2027-06-30T12:00:00Z",
+                ),
+            ),
+        )
+        val assets = mapOf(
+            "covers_delta_2026-12.db" to ("https://example.com/cov12.db" to 120L),
+            "covers_400q25_delta_2026-12.db" to ("https://example.com/cov12_hi.db" to 280L),
+            "covers_delta_2027-01.db" to ("https://example.com/cov01.db" to 90L),
+            "covers_cumul_2027-H1.db" to ("https://example.com/covH1.db" to 300L),
+        )
+        val catchup = com.rubooks.app.data.model.CatalogPatchPlanner.planCoverCatchupPatches(
+            manifest = manifest,
+            localBaseEpoch = "2026-11",
+            appliedPatchIds = setOf("2026-12"),
+            assetMap = assets,
+        )
+        assertEquals(listOf("2026-12"), catchup.map { it.entry.id })
+        assertEquals(
+            "https://example.com/cov12_hi.db" to 280L,
+            catchup.first().coversAssetFor(com.rubooks.app.data.model.CoversQualityPreset.HIGH_RES),
+        )
+
+        val catchupCumul = com.rubooks.app.data.model.CatalogPatchPlanner.planCoverCatchupPatches(
+            manifest = manifest,
+            localBaseEpoch = "2026-11",
+            appliedPatchIds = setOf("2026-12", "2027-01", "2027-H1"),
+            assetMap = assets,
+        )
+        assertEquals(listOf("2027-H1"), catchupCumul.map { it.entry.id })
+    }
 }
