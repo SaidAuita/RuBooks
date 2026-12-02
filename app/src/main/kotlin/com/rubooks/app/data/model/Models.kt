@@ -237,15 +237,32 @@ data class PendingCatalogPatch(
 }
 
 object CatalogPatchPlanner {
+    private fun parseInstantMillis(raw: String): Long? {
+        val s = raw.trim()
+        if (s.isEmpty()) return null
+        return runCatching { java.time.Instant.parse(s).toEpochMilli() }.getOrNull()
+    }
+
+    internal fun isPatchTimestampNewer(remoteCreatedAt: String, localBuiltAt: String): Boolean {
+        val remoteMs = parseInstantMillis(remoteCreatedAt) ?: return false
+        val localMs = parseInstantMillis(localBuiltAt) ?: return false
+        return remoteMs > localMs + 5_000L
+    }
+
     fun planPendingPatches(
         manifest: CatalogPatchManifest,
         localBaseEpoch: String,
         appliedPatchIds: Set<String>,
         assetMap: Map<String, Pair<String, Long>>,
+        localBuiltAt: String = "",
     ): List<PendingCatalogPatch> {
         val cleanLocalEpoch = localBaseEpoch.trim()
         val eligible = manifest.patches.filter { patch ->
-            if (patch.id.isBlank() || patch.id in appliedPatchIds) return@filter false
+            if (patch.id.isBlank()) return@filter false
+            val alreadyApplied = patch.id in appliedPatchIds
+            if (alreadyApplied && !isPatchTimestampNewer(patch.createdAt, localBuiltAt)) {
+                return@filter false
+            }
             val targetEpoch = patch.baseEpoch.ifBlank { manifest.baseEpoch }.trim()
             if (cleanLocalEpoch.isNotEmpty() && targetEpoch.isNotEmpty() && !cleanLocalEpoch.equals(targetEpoch, ignoreCase = true)) {
                 return@filter false
@@ -263,7 +280,11 @@ object CatalogPatchPlanner {
 
         return eligible.mapNotNull { patch ->
             if (!patch.isCumulative && patch.id in supersededIds) return@mapNotNull null
-            if (patch.isCumulative && patch.supersedes.isNotEmpty() && patch.supersedes.all { it in appliedPatchIds }) {
+            if (patch.isCumulative &&
+                patch.supersedes.isNotEmpty() &&
+                patch.supersedes.all { it in appliedPatchIds } &&
+                !isPatchTimestampNewer(patch.createdAt, localBuiltAt)
+            ) {
                 return@mapNotNull null
             }
             val (catUrl, catSz) = assetMap[patch.catalogAsset] ?: return@mapNotNull null

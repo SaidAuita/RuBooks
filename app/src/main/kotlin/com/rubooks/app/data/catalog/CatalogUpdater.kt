@@ -177,11 +177,13 @@ class CatalogUpdater(
                     manifestBaseEpoch = manifest.baseEpoch.trim()
                     val appliedSet = localStats?.appliedPatches?.toSet().orEmpty()
                     val localEpoch = localStats?.baseEpoch?.trim().orEmpty()
+                    val localBuiltAt = localStats?.builtAt?.trim().orEmpty()
                     plannedPatches = CatalogPatchPlanner.planPendingPatches(
                         manifest = manifest,
                         localBaseEpoch = localEpoch,
                         appliedPatchIds = appliedSet,
                         assetMap = updatesAssetMap,
+                        localBuiltAt = localBuiltAt,
                     ).map { withHfPatchFallbacks(it, includeHfFallback) }
                     catchupPatches = CatalogPatchPlanner.planCoverCatchupPatches(
                         manifest = manifest,
@@ -258,11 +260,13 @@ class CatalogUpdater(
                 }
                 val appliedSet = localStats?.appliedPatches?.toSet().orEmpty()
                 val localEpoch = localStats?.baseEpoch?.trim().orEmpty()
+                val localBuiltAt = localStats?.builtAt?.trim().orEmpty()
                 plannedPatches = CatalogPatchPlanner.planPendingPatches(
                     manifest = manifest,
                     localBaseEpoch = localEpoch,
                     appliedPatchIds = appliedSet,
                     assetMap = hfAssetMap,
+                    localBuiltAt = localBuiltAt,
                 )
                 catchupPatches = CatalogPatchPlanner.planCoverCatchupPatches(
                     manifest = manifest,

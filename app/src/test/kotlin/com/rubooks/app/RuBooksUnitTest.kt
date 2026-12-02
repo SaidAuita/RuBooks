@@ -2331,4 +2331,39 @@ class RuBooksUnitTest {
         val htmlBytes = ("<html><body><h1>404 Not Found</h1></body></html>" + " ".repeat(120)).encodeToByteArray()
         assertNull(com.rubooks.app.data.catalog.NetworkCoverFetcher.detectMimeType(htmlBytes, "image/jpeg"))
     }
+
+    @Test
+    fun catalogPatchPlanner_reappliesSameMonthPatchWhenRemoteTimestampIsNewer() {
+        val manifest = com.rubooks.app.data.model.CatalogPatchManifest(
+            baseEpoch = "2026-12",
+            patches = listOf(
+                com.rubooks.app.data.model.CatalogPatchEntry(
+                    id = "2026-12",
+                    kind = "monthly",
+                    baseEpoch = "2026-12",
+                    createdAt = "2026-12-02T11:19:34Z",
+                    catalogAsset = "catalog_delta_2026-12.db",
+                ),
+            ),
+        )
+        val assets = mapOf("catalog_delta_2026-12.db" to ("https://example.com/d.db" to 100L))
+
+        val needsReapply = com.rubooks.app.data.model.CatalogPatchPlanner.planPendingPatches(
+            manifest = manifest,
+            localBaseEpoch = "2026-12",
+            appliedPatchIds = setOf("2026-12"),
+            assetMap = assets,
+            localBuiltAt = "2026-12-02T05:36:37Z",
+        )
+        assertEquals(listOf("2026-12"), needsReapply.map { it.entry.id })
+
+        val alreadyUpToDate = com.rubooks.app.data.model.CatalogPatchPlanner.planPendingPatches(
+            manifest = manifest,
+            localBaseEpoch = "2026-12",
+            appliedPatchIds = setOf("2026-12"),
+            assetMap = assets,
+            localBuiltAt = "2026-12-02T11:19:34Z",
+        )
+        assertTrue(alreadyUpToDate.isEmpty())
+    }
 }
