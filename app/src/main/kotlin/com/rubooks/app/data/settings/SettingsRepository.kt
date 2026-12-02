@@ -145,6 +145,7 @@ data class AppSettings(
     val catalogUpdateInterval: CatalogUpdateInterval = CatalogUpdateInterval.MONTHLY,
     val catalogAutoApplyUpdates: Boolean = false,
     val lastCatalogUpdateCheckMs: Long = 0L,
+    val lastAppUpdateCheckMs: Long = 0L,
     val catalogMirrorMode: CatalogMirrorMode = CatalogMirrorMode.AUTO,
     val seederFreshnessHours: Int = 24,
     val playbackSpeed: Float = 1.0f,
@@ -502,6 +503,7 @@ class SettingsRepository internal constructor(
         val CATALOG_UPDATE_INTERVAL = stringPreferencesKey("catalog_update_interval")
         val CATALOG_AUTO_APPLY_UPDATES = booleanPreferencesKey("catalog_auto_apply_updates")
         val LAST_CATALOG_UPDATE_CHECK_MS = longPreferencesKey("last_catalog_update_check_ms")
+        val LAST_APP_UPDATE_CHECK_MS = longPreferencesKey("last_app_update_check_ms")
         val CATALOG_MIRROR_MODE = stringPreferencesKey("catalog_mirror_mode")
         val SEEDER_FRESHNESS_HOURS = intPreferencesKey("seeder_freshness_hours")
         val PLAYBACK_SPEED = floatPreferencesKey("playback_speed")
@@ -699,6 +701,7 @@ class SettingsRepository internal constructor(
             catalogUpdateInterval = CatalogUpdateInterval.fromId(prefs[Keys.CATALOG_UPDATE_INTERVAL]),
             catalogAutoApplyUpdates = prefs[Keys.CATALOG_AUTO_APPLY_UPDATES] ?: false,
             lastCatalogUpdateCheckMs = prefs[Keys.LAST_CATALOG_UPDATE_CHECK_MS] ?: 0L,
+            lastAppUpdateCheckMs = prefs[Keys.LAST_APP_UPDATE_CHECK_MS] ?: 0L,
             catalogMirrorMode = CatalogMirrorMode.fromId(prefs[Keys.CATALOG_MIRROR_MODE]),
             seederFreshnessHours = prefs[Keys.SEEDER_FRESHNESS_HOURS] ?: 24,
             playbackSpeed = prefs[Keys.PLAYBACK_SPEED] ?: 1.0f,
@@ -1193,6 +1196,11 @@ class SettingsRepository internal constructor(
     suspend fun setCatalogReleaseTag(tag: String) {
         ensureInitialized()
         store.edit { it[Keys.CATALOG_RELEASE_TAG] = tag }
+    }
+
+    suspend fun setLastAppUpdateCheckMs(ms: Long) {
+        ensureInitialized()
+        store.edit { it[Keys.LAST_APP_UPDATE_CHECK_MS] = ms }
     }
 
     suspend fun setSeederFreshnessHours(hours: Int) {

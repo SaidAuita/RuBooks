@@ -107,6 +107,10 @@ fun SettingsNavRoot(
     stats: CatalogStats,
     settings: AppSettings,
     downloadState: CatalogDownloadState,
+    appUpdateState: com.rubooks.app.data.model.AppUpdateState = com.rubooks.app.data.model.AppUpdateState(),
+    onCheckAppUpdate: () -> Unit = {},
+    onDownloadAndInstallAppUpdate: () -> Unit = {},
+    onInstallDownloadedApk: () -> Unit = {},
     serverVerification: ServerVerificationState,
     verifyingServerId: String?,
     libraryVerification: RemoteLibraryVerificationState,
@@ -347,6 +351,7 @@ fun SettingsNavRoot(
                     stats = stats,
                     settings = settings,
                     downloadState = downloadState,
+                    appUpdateState = appUpdateState,
                     searchOpen = searchOpen,
                     searchQuery = searchQuery,
                     onSearchQueryChange = { searchQuery = it },
@@ -505,6 +510,11 @@ fun SettingsNavRoot(
                 )
                 SettingsSection.ABOUT -> AboutSettingsSubScreen(
                     stats = stats,
+                    settings = settings,
+                    appUpdateState = appUpdateState,
+                    onCheckAppUpdate = onCheckAppUpdate,
+                    onDownloadAndInstallAppUpdate = onDownloadAndInstallAppUpdate,
+                    onInstallDownloadedApk = onInstallDownloadedApk,
                 )
             }
         }
@@ -516,6 +526,7 @@ private fun SettingsHomeScreen(
     stats: CatalogStats,
     settings: AppSettings,
     downloadState: CatalogDownloadState,
+    appUpdateState: com.rubooks.app.data.model.AppUpdateState,
     searchOpen: Boolean,
     searchQuery: String,
     onSearchQueryChange: (String) -> Unit,
@@ -789,14 +800,21 @@ private fun SettingsHomeScreen(
             }
         }
 
-        if (matches("о прилож", "версия", "rubooks", BuildConfig.VERSION_NAME.lowercase())) {
+        if (matches("о прилож", "версия", "обновлен", "apk", "rubooks", BuildConfig.VERSION_NAME.lowercase())) {
             item {
+                val updateSub = if (appUpdateState.hasUpdate && appUpdateState.availableRelease != null) {
+                    "Доступно обновление: ${appUpdateState.availableRelease.tagName}  •  текущая v${BuildConfig.VERSION_NAME}"
+                } else {
+                    "RuBooks v${BuildConfig.VERSION_NAME} (сборка ${BuildConfig.VERSION_CODE})"
+                }
                 SettingsMenuCard(
                     icon = Icons.Rounded.Info,
-                    iconBg = Color(0xFF2B2F36),
-                    iconTint = Color(0xFFB8C0CC),
+                    iconBg = if (appUpdateState.hasUpdate) Color(0xFF1B4332) else Color(0xFF2B2F36),
+                    iconTint = if (appUpdateState.hasUpdate) Color(0xFF66BB6A) else Color(0xFFB8C0CC),
                     title = "О приложении",
-                    subtitle = "RuBooks v${BuildConfig.VERSION_NAME} (сборка ${BuildConfig.VERSION_CODE})",
+                    subtitle = updateSub,
+                    badgeText = if (appUpdateState.hasUpdate) appUpdateState.availableRelease?.tagName else null,
+                    badgeGreen = appUpdateState.hasUpdate,
                     onClick = { onOpenSection(SettingsSection.ABOUT) },
                 )
             }
@@ -875,6 +893,8 @@ private fun SettingsMenuCard(
     iconTint: Color,
     title: String,
     subtitle: String,
+    badgeText: String? = null,
+    badgeGreen: Boolean = false,
     onClick: () -> Unit,
 ) {
     Card(
@@ -893,6 +913,8 @@ private fun SettingsMenuCard(
                 iconTint = iconTint,
                 title = title,
                 subtitle = subtitle,
+                badgeText = badgeText,
+                badgeGreen = badgeGreen,
             )
         }
     }

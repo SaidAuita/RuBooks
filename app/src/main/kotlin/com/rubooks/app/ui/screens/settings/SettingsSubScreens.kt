@@ -1210,7 +1210,14 @@ fun GeneralSettingsSubScreen(
 }
 
 @Composable
-fun AboutSettingsSubScreen(stats: CatalogStats) {
+fun AboutSettingsSubScreen(
+    stats: CatalogStats,
+    settings: AppSettings = AppSettings(),
+    appUpdateState: com.rubooks.app.data.model.AppUpdateState = com.rubooks.app.data.model.AppUpdateState(),
+    onCheckAppUpdate: () -> Unit = {},
+    onDownloadAndInstallAppUpdate: () -> Unit = {},
+    onInstallDownloadedApk: () -> Unit = {},
+) {
     val nf = remember { NumberFormat.getIntegerInstance(Locale("ru", "RU")) }
     val uriHandler = LocalUriHandler.current
     val githubUrl = "https://github.com/SaidAuita/RuBooks"
@@ -1220,6 +1227,133 @@ fun AboutSettingsSubScreen(stats: CatalogStats) {
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
+        item {
+            Card(
+                shape = RoundedCornerShape(18.dp),
+                colors = CardDefaults.cardColors(
+                    containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                ),
+            ) {
+                Column(
+                    modifier = Modifier.padding(18.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Text(
+                        text = "Обновление приложения (GitHub)",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Text(
+                        text = "Текущая версия: ${BuildConfig.VERSION_NAME} (сборка ${BuildConfig.VERSION_CODE})",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    if (settings.lastAppUpdateCheckMs > 0L) {
+                        Text(
+                            text = "Последняя проверка: ${SeederFreshnessHelper.formatDateTime(settings.lastAppUpdateCheckMs)}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    if (appUpdateState.isDownloading) {
+                        val total = appUpdateState.totalBytes.coerceAtLeast(1L)
+                        val progress = (appUpdateState.downloadedBytes.toFloat() / total.toFloat()).coerceIn(0f, 1f)
+                        Text(
+                            text = "Скачивание ${appUpdateState.availableRelease?.apkName.orEmpty()}...",
+                            style = MaterialTheme.typography.labelMedium,
+                        )
+                        LinearProgressIndicator(
+                            progress = { progress },
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        Text(
+                            text = "${(progress * 100).toInt()}% • ${formatBytes(appUpdateState.downloadedBytes)} / ${formatBytes(appUpdateState.totalBytes)} • ${formatBytes(appUpdateState.speedBytesPerSec)}/с",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    } else {
+                        val rel = appUpdateState.availableRelease
+                        val updateGreenBg = Color(0xFF1B5E20).copy(alpha = 0.22f)
+                        val updateGreenBorder = Color(0xFF4CAF50)
+                        val updateGreenText = Color(0xFF66BB6A)
+                        val updateBtnColor = Color(0xFF2E7D32)
+
+                        if (appUpdateState.hasUpdate && rel != null) {
+                            Surface(
+                                color = updateGreenBg,
+                                shape = RoundedCornerShape(12.dp),
+                                border = BorderStroke(1.dp, updateGreenBorder),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Text(
+                                        text = "Доступна новая версия ${rel.tagName} (${formatBytes(rel.apkSizeBytes)})",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = updateGreenText,
+                                    )
+                                    if (rel.releaseNotes.isNotBlank()) {
+                                        Text(
+                                            text = rel.releaseNotes,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                }
+                            }
+                            val readyPath = appUpdateState.downloadedApkPath
+                            val hasLocalApk = !readyPath.isNullOrBlank() && java.io.File(readyPath).exists()
+                            Button(
+                                onClick = {
+                                    if (hasLocalApk) onInstallDownloadedApk() else onDownloadAndInstallAppUpdate()
+                                },
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = updateBtnColor,
+                                    contentColor = Color.White,
+                                ),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    if (hasLocalApk) {
+                                        "Установить ${rel.tagName}"
+                                    } else {
+                                        "Скачать и установить ${rel.tagName}"
+                                    },
+                                )
+                            }
+                        } else {
+                            appUpdateState.statusMessage?.let { msg ->
+                                Text(
+                                    text = msg,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.primary,
+                                )
+                            }
+                        }
+                        appUpdateState.errorMessage?.let { err ->
+                            Text(
+                                text = err,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.error,
+                            )
+                        }
+                        OutlinedButton(
+                            onClick = onCheckAppUpdate,
+                            enabled = !appUpdateState.isChecking,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text(if (appUpdateState.isChecking) "Проверяю..." else "Проверить обновление приложения")
+                        }
+                    }
+                }
+            }
+        }
         item {
             Card(
                 shape = RoundedCornerShape(18.dp),

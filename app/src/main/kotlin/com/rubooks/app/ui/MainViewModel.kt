@@ -156,6 +156,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _catalogDownloadState = MutableStateFlow(CatalogDownloadState())
     val catalogDownloadState: StateFlow<CatalogDownloadState> = _catalogDownloadState.asStateFlow()
 
+    private val _appUpdateState = MutableStateFlow(com.rubooks.app.data.model.AppUpdateState())
+    val appUpdateState: StateFlow<com.rubooks.app.data.model.AppUpdateState> = _appUpdateState.asStateFlow()
+
     private val _liveSeederChecks = MutableStateFlow<Map<String, SavedSeederCheck>>(emptyMap())
     val liveSeederChecks: StateFlow<Map<String, SavedSeederCheck>> = _liveSeederChecks.asStateFlow()
 
@@ -183,6 +186,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var loadMoreJob: Job? = null
     private var batchCheckJob: Job? = null
     private var autoCheckAttemptedThisSession = false
+    private var appAutoCheckAttemptedThisSession = false
 
     init {
         container.homeServerManager.setOnLibraryUpdatedListener { refreshLibrary() }
@@ -595,6 +599,158 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 _messages.tryEmit(switched)
             }
             maybeAutoCheckCatalogUpdates()
+            maybeAutoCheckAppUpdate()
+        }
+    }
+
+    private suspend fun maybeAutoCheckAppUpdate() {
+        if (appAutoCheckAttemptedThisSession) return
+        val snap = container.settingsRepository.getSnapshot()
+        val now = System.currentTimeMillis()
+        if (snap.lastAppUpdateCheckMs > 0L && now - snap.lastAppUpdateCheckMs < 24L * 60L * 60L * 1000L) {
+            return
+        }
+        appAutoCheckAttemptedThisSession = true
+        checkAppUpdate(isAutomatic = true)
+    }
+
+    fun checkAppUpdate(isAutomatic: Boolean = false) {
+        val current = _appUpdateState.value
+        if (current.isChecking || current.isDownloading) return
+        viewModelScope.launch {
+            _appUpdateState.value = current.copy(
+                isChecking = true,
+                errorMessage = null,
+                statusMessage = if (isAutomatic) current.statusMessage else "Проверяю версию на GitHub...",
+            )
+            val res = container.appUpdater.fetchLatestAppRelease()
+            if (res.isSuccess) {
+                container.settingsRepository.setLastAppUpdateCheckMs(System.currentTimeMillis())
+                val rel = res.getOrNull()
+                if (rel == null) {
+                    _appUpdateState.value = _appUpdateState.value.copy(
+                        isChecking = false,
+                        hasUpdate = false,
+                        statusMessage = if (isAutomatic) null else "На GitHub пока нет опубликованного APK-релиза",
+                    )
+                    return@launch
+                }
+                val isNewer = com.rubooks.app.data.model.AppVersionComparator.isRemoteNewer(
+                    remoteTagOrVersion = rel.tagName,
+                    currentVersionName = com.rubooks.app.BuildConfig.VERSION_NAME,
+                )
+                val cachedApk = _appUpdateState.value.downloadedApkPath?.takeIf { path ->
+                    val f = File(path)
+                    f.exists() && f.name.contains(rel.versionName)
+                }
+                _appUpdateState.value = _appUpdateState.value.copy(
+                    isChecking = false,
+                    availableRelease = rel,
+                    hasUpdate = isNewer,
+                    downloadedApkPath = if (isNewer) cachedApk else null,
+                    statusMessage = if (isNewer) {
+                        "Доступно обновление ${rel.tagName}"
+                    } else if (isAutomatic) {
+                        null
+                    } else {
+                        "Установлена актуальная версия ${com.rubooks.app.BuildConfig.VERSION_NAME}"
+                    },
+                )
+            } else {
+                _appUpdateState.value = _appUpdateState.value.copy(
+                    isChecking = false,
+                    errorMessage = if (isAutomatic) null else (res.exceptionOrNull()?.message ?: "Не удалось проверить GitHub"),
+                    statusMessage = if (isAutomatic) _appUpdateState.value.statusMessage else null,
+                )
+            }
+        }
+    }
+
+    fun downloadAndInstallAppUpdate() {
+        val cur = _appUpdateState.value
+        if (cur.isDownloading) return
+        val existingPath = cur.downloadedApkPath
+        if (!existingPath.isNullOrBlank() && File(existingPath).exists()) {
+            installDownloadedApk()
+            return
+        }
+        viewModelScope.launch {
+            val rel = _appUpdateState.value.availableRelease ?: run {
+                _appUpdateState.value = _appUpdateState.value.copy(isChecking = true, errorMessage = null)
+                val fetched = container.appUpdater.fetchLatestAppRelease().getOrElse { err ->
+                    _appUpdateState.value = _appUpdateState.value.copy(
+                        isChecking = false,
+                        errorMessage = err.message ?: "Не удалось получить релиз",
+                    )
+                    return@launch
+                }
+                _appUpdateState.value = _appUpdateState.value.copy(isChecking = false)
+                fetched
+            }
+            if (rel == null) {
+                _appUpdateState.value = _appUpdateState.value.copy(
+                    errorMessage = "APK-файл в релизах GitHub не найден",
+                )
+                return@launch
+            }
+            _appUpdateState.value = _appUpdateState.value.copy(
+                isDownloading = true,
+                downloadedBytes = 0L,
+                totalBytes = rel.apkSizeBytes,
+                speedBytesPerSec = 0L,
+                errorMessage = null,
+                statusMessage = "Скачивание ${rel.apkName}...",
+            )
+            val dlRes = container.appUpdater.downloadApk(rel) { dl, total, speed ->
+                _appUpdateState.value = _appUpdateState.value.copy(
+                    isDownloading = true,
+                    downloadedBytes = dl,
+                    totalBytes = total,
+                    speedBytesPerSec = speed,
+                    availableRelease = rel,
+                )
+            }
+            if (dlRes.isSuccess) {
+                val apkFile = dlRes.getOrThrow()
+                _appUpdateState.value = _appUpdateState.value.copy(
+                    isDownloading = false,
+                    downloadedApkPath = apkFile.absolutePath,
+                    statusMessage = "Файл ${apkFile.name} скачан — запускаю установку...",
+                )
+                launchInstallerForFile(apkFile)
+            } else {
+                _appUpdateState.value = _appUpdateState.value.copy(
+                    isDownloading = false,
+                    errorMessage = dlRes.exceptionOrNull()?.message ?: "Ошибка скачивания APK",
+                )
+            }
+        }
+    }
+
+    fun installDownloadedApk() {
+        val path = _appUpdateState.value.downloadedApkPath ?: return
+        launchInstallerForFile(File(path))
+    }
+
+    private fun launchInstallerForFile(apkFile: File) {
+        when (val res = container.appUpdater.launchApkInstaller(apkFile)) {
+            com.rubooks.app.data.catalog.AppInstallLaunchResult.Launched -> {
+                _appUpdateState.value = _appUpdateState.value.copy(
+                    errorMessage = null,
+                    statusMessage = "Открыт системный установщик для ${apkFile.name}",
+                )
+            }
+            com.rubooks.app.data.catalog.AppInstallLaunchResult.NeedsInstallPermission -> {
+                _appUpdateState.value = _appUpdateState.value.copy(
+                    statusMessage = "Разрешите установку из этого источника и нажмите «Установить» ещё раз",
+                )
+                _messages.tryEmit("Разрешите установку APK для RuBooks в настройках Android")
+            }
+            is com.rubooks.app.data.catalog.AppInstallLaunchResult.Failed -> {
+                _appUpdateState.value = _appUpdateState.value.copy(
+                    errorMessage = res.message,
+                )
+            }
         }
     }
 

@@ -56,6 +56,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
@@ -142,6 +143,7 @@ private fun RuBooksRoot(viewModel: MainViewModel) {
     val sendingErrorsByTopic by viewModel.sendingErrorsByTopic.collectAsStateWithLifecycle()
     val fetchingFromServerTopicIds by viewModel.fetchingFromServerTopicIds.collectAsStateWithLifecycle()
     val catalogDownloadState by viewModel.catalogDownloadState.collectAsStateWithLifecycle()
+    val appUpdateState by viewModel.appUpdateState.collectAsStateWithLifecycle()
     val liveSeederChecks by viewModel.liveSeederChecks.collectAsStateWithLifecycle()
     val checkingTopicIds by viewModel.checkingTopicIds.collectAsStateWithLifecycle()
     val batchCheckState by viewModel.batchCheckState.collectAsStateWithLifecycle()
@@ -542,7 +544,17 @@ private fun RuBooksRoot(viewModel: MainViewModel) {
                     NavigationBarItem(
                         selected = selectedTab == 3,
                         onClick = { selectedTab = 3 },
-                        icon = { Icon(Icons.Rounded.Settings, contentDescription = null) },
+                        icon = {
+                            BadgedBox(
+                                badge = {
+                                    if (appUpdateState.hasUpdate) {
+                                        Badge(containerColor = Color(0xFF43A047))
+                                    }
+                                },
+                            ) {
+                                Icon(Icons.Rounded.Settings, contentDescription = null)
+                            }
+                        },
                         label = { Text("Настройки") },
                     )
                 }
@@ -706,6 +718,10 @@ private fun RuBooksRoot(viewModel: MainViewModel) {
                     stats = stats,
                     settings = settings,
                     downloadState = catalogDownloadState,
+                    appUpdateState = appUpdateState,
+                    onCheckAppUpdate = { viewModel.checkAppUpdate(isAutomatic = false) },
+                    onDownloadAndInstallAppUpdate = viewModel::downloadAndInstallAppUpdate,
+                    onInstallDownloadedApk = viewModel::installDownloadedApk,
                     serverVerification = serverVerification,
                     verifyingServerId = verifyingServerId,
                     libraryVerification = libraryVerification,

@@ -2366,4 +2366,36 @@ class RuBooksUnitTest {
         )
         assertTrue(alreadyUpToDate.isEmpty())
     }
+
+    @Test
+    fun appVersionComparator_andReleaseParser_workCorrectly() {
+        assertTrue(com.rubooks.app.data.model.AppVersionComparator.isRemoteNewer("v1.38", "1.37"))
+        assertTrue(com.rubooks.app.data.model.AppVersionComparator.isRemoteNewer("v1.100", "1.99"))
+        assertTrue(com.rubooks.app.data.model.AppVersionComparator.isRemoteNewer("v2.0", "1.99"))
+        assertFalse(com.rubooks.app.data.model.AppVersionComparator.isRemoteNewer("v1.37", "1.37"))
+        assertFalse(com.rubooks.app.data.model.AppVersionComparator.isRemoteNewer("v1.36", "1.37"))
+        assertFalse(com.rubooks.app.data.model.AppVersionComparator.isRemoteNewer("BASE", "1.37"))
+
+        val json = kotlinx.serialization.json.Json { ignoreUnknownKeys = true }
+        val relJson = """
+            {
+              "tag_name": "v1.38",
+              "html_url": "https://github.com/SaidAuita/RuBooks/releases/tag/v1.38",
+              "body": "Auto-update support",
+              "assets": [
+                { "name": "checksum.txt", "browser_download_url": "https://example.com/c.txt", "size": 100 },
+                { "name": "RuBooks-v1.38.apk", "browser_download_url": "https://example.com/RuBooks-v1.38.apk", "size": 98000000 }
+              ]
+            }
+        """.trimIndent()
+        val parsed = com.rubooks.app.data.catalog.AppUpdater.parseReleaseObject(
+            kotlinx.serialization.json.Json.parseToJsonElement(relJson).let { it as kotlinx.serialization.json.JsonObject },
+        )
+        assertNotNull(parsed)
+        assertEquals("v1.38", parsed!!.tagName)
+        assertEquals("1.38", parsed.versionName)
+        assertEquals("RuBooks-v1.38.apk", parsed.apkName)
+        assertEquals(98000000L, parsed.apkSizeBytes)
+        assertEquals("Auto-update support", parsed.releaseNotes)
+    }
 }

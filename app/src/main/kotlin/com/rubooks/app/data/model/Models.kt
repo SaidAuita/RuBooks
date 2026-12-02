@@ -403,6 +403,61 @@ data class CatalogDownloadState(
         get() = if (totalBytes > 0L) (downloadedBytes.toFloat() / totalBytes).coerceIn(0f, 1f) else 0f
 }
 
+data class RemoteAppReleaseInfo(
+    val tagName: String,
+    val versionName: String,
+    val apkName: String,
+    val apkUrl: String,
+    val apkSizeBytes: Long,
+    val releaseNotes: String = "",
+    val htmlUrl: String = "",
+)
+
+data class AppUpdateState(
+    val isChecking: Boolean = false,
+    val isDownloading: Boolean = false,
+    val downloadedBytes: Long = 0L,
+    val totalBytes: Long = 0L,
+    val speedBytesPerSec: Long = 0L,
+    val availableRelease: RemoteAppReleaseInfo? = null,
+    val hasUpdate: Boolean = false,
+    val downloadedApkPath: String? = null,
+    val statusMessage: String? = null,
+    val errorMessage: String? = null,
+) {
+    val progress: Float
+        get() = if (totalBytes > 0L) (downloadedBytes.toFloat() / totalBytes).coerceIn(0f, 1f) else 0f
+}
+
+object AppVersionComparator {
+    fun normalizeVersion(raw: String): List<Int> {
+        val cleaned = raw.trim()
+            .removePrefix("v")
+            .removePrefix("V")
+            .substringBefore('-')
+            .substringBefore('+')
+            .trim()
+        if (cleaned.isEmpty()) return emptyList()
+        return cleaned.split('.').mapNotNull { part ->
+            val digits = part.takeWhile { it.isDigit() }
+            digits.toIntOrNull()
+        }
+    }
+
+    fun isRemoteNewer(remoteTagOrVersion: String, currentVersionName: String): Boolean {
+        val remote = normalizeVersion(remoteTagOrVersion)
+        val current = normalizeVersion(currentVersionName)
+        if (remote.isEmpty() || current.isEmpty()) return false
+        val len = maxOf(remote.size, current.size)
+        for (i in 0 until len) {
+            val r = remote.getOrElse(i) { 0 }
+            val c = current.getOrElse(i) { 0 }
+            if (r != c) return r > c
+        }
+        return false
+    }
+}
+
 data class LiveSeedersResult(
     val seeders: Int,
     val leechers: Int,
