@@ -151,15 +151,10 @@ class TorrentStorageManager(
         )
 
         val selectedTemplateId = templateIdOverride
-            ?: if (metadata.bookType == BookMediaType.EBOOK) {
-                profile.ebookTemplateId ?: settings.defaultEbookTemplateId
-            } else {
-                profile.audioTemplateId ?: settings.defaultAudioTemplateId
-            }
+            ?: (profile.audioTemplateId ?: settings.defaultAudioTemplateId)
         val template = PathTemplateEngine.findTemplate(
             templateId = selectedTemplateId,
             customTemplates = settings.pathTemplates,
-            bookType = metadata.bookType,
         )
 
         val existingPathsOnServer = existingTasks
@@ -235,18 +230,27 @@ class TorrentStorageManager(
         val torrentBytes: ByteArray? = if (profile.sendAsTorrentFile) {
             val fetchRes = torrentEngine.fetchTorrentFileBytes(record.magnetUrl, timeoutSec = 25)
             if (fetchRes.isFailure) {
-                val errMsg = fetchRes.exceptionOrNull()?.message ?: "Не удалось получить .torrent из magnet"
-                val failed = record.copy(
-                    status = ManagedTaskStatus.ERROR,
-                    isDispatched = false,
-                    errorMessage = errMsg,
-                    updatedAtMs = System.currentTimeMillis(),
-                )
-                userDatabase.upsertManagedTask(failed)
-                reloadTasksFromDb()
-                return Result.failure(IllegalStateException(errMsg))
+                if (record.magnetUrl.isNotBlank()) {
+                    AppDebugLog.w(
+                        TAG,
+                        "Failed to convert magnet to .torrent (${fetchRes.exceptionOrNull()?.message}); falling back to direct magnet dispatch",
+                    )
+                    null
+                } else {
+                    val errMsg = fetchRes.exceptionOrNull()?.message ?: "Не удалось получить .torrent из magnet"
+                    val failed = record.copy(
+                        status = ManagedTaskStatus.ERROR,
+                        isDispatched = false,
+                        errorMessage = errMsg,
+                        updatedAtMs = System.currentTimeMillis(),
+                    )
+                    userDatabase.upsertManagedTask(failed)
+                    reloadTasksFromDb()
+                    return Result.failure(IllegalStateException(errMsg))
+                }
+            } else {
+                fetchRes.getOrNull()
             }
-            fetchRes.getOrNull()
         } else {
             null
         }
@@ -427,66 +431,39 @@ class TorrentStorageManager(
             .filter { it.isNotEmpty() }
             .joinToString("\\")
 
-        // Prefer already known file list from client API filtered to audio tracks
-        val knownAudioFiles = task.files
-            .filter { AudioFileFormats.isAudioFile(it.name) }
-            .sortedWith { a, b -> AudioFileFormats.naturalCompare(a.relativePath, b.relativePath) }
-            .map { file ->
-                val relInsideShare = listOf(fullBookRelPath, file.relativePath.replace('/', '\\').trim('\\'))
-                    .filter { it.isNotEmpty() }
-                    .joinToString("\\")
-                RemoteServerAudioFile(
-                    relativePath = relInsideShare,
-                    name = file.name,
-                    sizeBytes = file.sizeBytes,
-                )
-            }
-
-        if (knownAudioFiles.isNotEmpty()) {
-            val coverRel = runCatching { smbWatchClient.findCoverInRemoteFolder(smbCfg, fullBookRelPath) }.getOrNull()
-            val bestCover = catalogRepository.resolveLocalCoverModel(task.topicId)
-                ?: coverRel?.let { SmbCoverKey(it, profile.id) }
-                ?: catalogRepository.resolveBestCoverModel(task.topicId, task.coverUrl)
-            return Result.success(
-                RemoteServerBook(
-                    name = task.title,
-                    relativePath = fullBookRelPath,
-                    isDirectory = true,
-                    totalSizeBytes = knownAudioFiles.sumOf { it.sizeBytes },
-                    files = knownAudioFiles,
-                    modifiedAtMs = task.completedAtMs.takeIf { it > 0L } ?: task.updatedAtMs,
-                    matchedTopicId = task.topicId,
-                    matchedTitle = task.title,
-                    matchedAuthor = task.author,
-                    coverRelativePath = coverRel,
-                    folderLabel = task.relativePath,
-                    sourceId = profile.id,
-                    coverModel = bestCover,
-                ),
+        // Всегда проверяем реальные пути файлов на SMB, т.к. Synology Download Station
+        // возвращает additional.file без вложенной корневой папки торрента на диске.
+        val probeCfg = smbCfg.copy(subPath = fullBookRelPath)
+        val (resolvedFiles, coverRelFromSmb) = smbWatchClient.resolveBookFolderFiles(probeCfg).getOrElse { err ->
+            return Result.failure(
+                IllegalStateException("Не удалось прочитать папку по SMB ($fullBookRelPath): ${err.message}", err),
+            )
+        }
+        if (resolvedFiles.isEmpty()) {
+            return Result.failure(
+                IllegalStateException("Аудиофайлы ещё не появились в SMB папке «$fullBookRelPath»"),
             )
         }
 
-        // Fallback: probe the exact target directory over SMB without scanning the whole NAS tree
-        val probeCfg = smbCfg.copy(subPath = fullBookRelPath)
-        val scanned = smbWatchClient.scanLibraryBooks(
-            config = probeCfg,
-            sourceId = profile.id,
-            forceFullScan = true,
-        ).getOrElse { err ->
-            return Result.failure(IllegalStateException("Не удалось прочитать папку по SMB ($fullBookRelPath): ${err.message}", err))
-        }
-        val found = scanned.firstOrNull()
-            ?: return Result.failure(IllegalStateException("Аудиофайлы ещё не появились в SMB папке «$fullBookRelPath»"))
-        val fallbackCover = catalogRepository.resolveLocalCoverModel(task.topicId)
-            ?: found.coverModel
+        val bestCover = catalogRepository.resolveLocalCoverModel(task.topicId)
+            ?: coverRelFromSmb?.let { SmbCoverKey(it, profile.id) }
             ?: catalogRepository.resolveBestCoverModel(task.topicId, task.coverUrl)
+
         return Result.success(
-            found.copy(
+            RemoteServerBook(
+                name = task.title,
+                relativePath = fullBookRelPath,
+                isDirectory = true,
+                totalSizeBytes = resolvedFiles.sumOf { it.sizeBytes },
+                files = resolvedFiles,
+                modifiedAtMs = task.completedAtMs.takeIf { it > 0L } ?: task.updatedAtMs,
                 matchedTopicId = task.topicId,
                 matchedTitle = task.title,
                 matchedAuthor = task.author,
+                coverRelativePath = coverRelFromSmb,
+                folderLabel = task.relativePath,
                 sourceId = profile.id,
-                coverModel = fallbackCover,
+                coverModel = bestCover,
             ),
         )
     }
@@ -497,14 +474,36 @@ class TorrentStorageManager(
         smbPassword: String,
         previewBook: CatalogBook,
     ): ServerDiagnosticsReport {
-        val adapter = adapterProvider(profile.clientType)
-        val apiRes = adapter?.testConnection(profile, apiPassword)
-            ?: Result.failure(IllegalStateException("Адаптер ${profile.clientType.titleRu} ещё не поддерживается"))
-        val apiOk = apiRes.isSuccess
-        val apiMsg = apiRes.fold(
-            onSuccess = { it.message },
-            onFailure = { it.message ?: "Ошибка API" },
-        )
+        val isWatchMode = profile.dispatchMode == LocationDispatchMode.WATCH_FOLDER
+        val (apiOk, apiMsg) = if (isWatchMode) {
+            val wfParsed = SmbWatchConfig.parsePath(profile.watchFolderUnc)
+            if (wfParsed == null) {
+                false to "Укажите путь горячей папки (SMB)"
+            } else {
+                val wfCfg = SmbWatchConfig(
+                    host = wfParsed.first,
+                    share = wfParsed.second,
+                    subPath = wfParsed.third,
+                    username = profile.smbUsername.ifBlank { profile.username }.trim(),
+                    password = smbPassword.ifEmpty { apiPassword },
+                    domain = profile.smbDomain.trim(),
+                    anonymous = profile.smbAnonymous,
+                )
+                val wfRes = smbWatchClient.testConnection(wfCfg)
+                wfRes.isSuccess to wfRes.fold(
+                    onSuccess = { "Горячая папка доступна: $it" },
+                    onFailure = { it.message ?: "Ошибка горячей папки SMB" },
+                )
+            }
+        } else {
+            val adapter = adapterProvider(profile.clientType)
+            val apiRes = adapter?.testConnection(profile, apiPassword)
+                ?: Result.failure(IllegalStateException("Адаптер ${profile.clientType.titleRu} ещё не поддерживается"))
+            apiRes.isSuccess to apiRes.fold(
+                onSuccess = { it.message },
+                onFailure = { it.message ?: "Ошибка API" },
+            )
+        }
 
         var smbOk: Boolean? = null
         val smbMsg: String
@@ -534,12 +533,8 @@ class TorrentStorageManager(
             book = previewBook,
             stripAuthorPrefixFromTitle = settings.missingValuePolicy.stripAuthorPrefixFromTitle,
         )
-        val templateId = if (metadata.bookType == BookMediaType.EBOOK) {
-            profile.ebookTemplateId ?: settings.defaultEbookTemplateId
-        } else {
-            profile.audioTemplateId ?: settings.defaultAudioTemplateId
-        }
-        val template = PathTemplateEngine.findTemplate(templateId, settings.pathTemplates, metadata.bookType)
+        val templateId = profile.audioTemplateId ?: settings.defaultAudioTemplateId
+        val template = PathTemplateEngine.findTemplate(templateId, settings.pathTemplates)
         val render = PathTemplateEngine.render(
             pattern = template.pattern,
             metadata = metadata,

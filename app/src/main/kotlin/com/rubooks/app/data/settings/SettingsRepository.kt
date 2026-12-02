@@ -9,9 +9,12 @@ import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.rubooks.app.data.model.CatalogUpdateInterval
+import com.rubooks.app.data.model.CoversQualityPreset
 import com.rubooks.app.data.model.ServerBookSortOrder
 import com.rubooks.app.data.model.TorrentSeedingMode
 import com.rubooks.app.data.torrents.BookMediaType
@@ -134,7 +137,12 @@ data class AppSettings(
     val smbCompletedPath: String = "",
     val homeSyncAutoCheck: Boolean = true,
     val showCovers: Boolean = true,
+    val preferredCoversQuality: CoversQualityPreset = CoversQualityPreset.STANDARD,
     val catalogReleaseTag: String = "",
+    val catalogAutoCheckEnabled: Boolean = true,
+    val catalogUpdateInterval: CatalogUpdateInterval = CatalogUpdateInterval.MONTHLY,
+    val catalogAutoApplyUpdates: Boolean = false,
+    val lastCatalogUpdateCheckMs: Long = 0L,
     val seederFreshnessHours: Int = 24,
     val playbackSpeed: Float = 1.0f,
     val rewindSec: Int = 10,
@@ -147,6 +155,7 @@ data class AppSettings(
     val onboardingStep: OnboardingStep = OnboardingStep.WELCOME,
     val onboardingUseServer: Boolean? = null,
     val serverSortOrder: ServerBookSortOrder = ServerBookSortOrder.RECENT,
+    val serverSortAscending: Boolean = false,
     val serverOnlyFolders: Boolean = false,
     val autoSwitchServersByNetwork: Boolean = false,
     val libraryServers: List<RemoteLibraryProfile> = emptyList(),
@@ -154,7 +163,8 @@ data class AppSettings(
     val integrationMode: DownloadIntegrationMode = DownloadIntegrationMode.LEGACY_WATCH_FOLDER,
     val pathTemplates: List<PathTemplate> = emptyList(),
     val defaultAudioTemplateId: String = PathTemplateEngine.PRESET_AUTHOR_ID,
-    val defaultEbookTemplateId: String = PathTemplateEngine.PRESET_EBOOKS_ID,
+    val defaultEbookTemplateId: String = PathTemplateEngine.PRESET_AUTHOR_ID,
+    val phoneAudioTemplateId: String = PathTemplateEngine.PRESET_PHONE_AUTHOR_TITLE_READER_ID,
     val missingValuePolicy: MissingValuePolicyConfig = MissingValuePolicyConfig(),
     val managedServers: List<ManagedServerProfile> = emptyList(),
     val activeManagedServerId: String? = null,
@@ -184,17 +194,45 @@ data class AppSettings(
         anonymous = smbAnonymous,
     )
 
-    fun toCompletedSmbConfig(): SmbWatchConfig? =
-        SmbWatchConfig.resolveCompletedTarget(toSmbConfig(), smbCompletedPath)
-
-    fun watchTargetHostLabel(): String = when (watchTargetMode) {
-        WatchTargetMode.SMB -> activeServer?.name?.trim()?.ifBlank { smbHost.trim() }
-            ?: smbHost.trim().ifBlank { "сервер" }
-        WatchTargetMode.LOCAL -> homeWatchFolderLabel.trim().ifBlank { "папку" }
+    fun toCompletedSmbConfig(): SmbWatchConfig? {
+        if (integrationMode == DownloadIntegrationMode.MANAGED_TORRENT_CLIENT) {
+            val ms = activeManagedServer
+            if (ms != null && ms.smbShareUnc.isNotBlank()) {
+                val parsed = SmbWatchConfig.parsePath(ms.smbShareUnc)
+                if (parsed != null) {
+                    return SmbWatchConfig(
+                        host = parsed.first,
+                        share = parsed.second,
+                        subPath = parsed.third,
+                        username = ms.smbUsername.ifBlank { ms.username },
+                        password = "",
+                        domain = ms.smbDomain,
+                        anonymous = ms.smbAnonymous,
+                    )
+                }
+            }
+        }
+        return SmbWatchConfig.resolveCompletedTarget(toSmbConfig(), smbCompletedPath)
     }
 
-    fun serverTabLabel(): String = activeServer?.name?.trim()?.ifBlank { smbHost.trim() }
-        ?: smbHost.trim().ifBlank { "Сервер SMB" }
+    fun watchTargetHostLabel(): String {
+        if (integrationMode == DownloadIntegrationMode.MANAGED_TORRENT_CLIENT) {
+            activeManagedServer?.name?.trim()?.takeIf { it.isNotEmpty() }?.let { return it }
+        }
+        return when (watchTargetMode) {
+            WatchTargetMode.SMB -> activeServer?.name?.trim()?.ifBlank { smbHost.trim() }
+                ?: smbHost.trim().ifBlank { "сервер" }
+            WatchTargetMode.LOCAL -> homeWatchFolderLabel.trim().ifBlank { "папку" }
+        }
+    }
+
+    fun serverTabLabel(): String {
+        if (integrationMode == DownloadIntegrationMode.MANAGED_TORRENT_CLIENT) {
+            activeManagedServer?.name?.trim()?.takeIf { it.isNotEmpty() }?.let { return it }
+        }
+        return activeServer?.name?.trim()?.ifBlank { smbHost.trim() }
+            ?: smbHost.trim().ifBlank { "Сервер SMB" }
+    }
 }
 
 @Serializable
@@ -302,7 +340,8 @@ data class ExportedManagedServerProfile(
     val sendAsTorrentFile: Boolean = false,
     val audioTemplateId: String? = null,
     val ebookTemplateId: String? = null,
-    val enabledBookTypes: Set<BookMediaType> = setOf(BookMediaType.AUDIOBOOK, BookMediaType.EBOOK),
+    val enabledBookTypes: Set<BookMediaType> = setOf(BookMediaType.AUDIOBOOK),
+    val watchFolderUnc: String = "",
     val smbShareUnc: String = "",
     val smbUsername: String = "",
     val smbPassword: String = "",
@@ -327,12 +366,13 @@ data class ExportedManagedServerProfile(
         audioTemplateId = audioTemplateId?.takeIf { it.isNotBlank() },
         ebookTemplateId = ebookTemplateId?.takeIf { it.isNotBlank() },
         enabledBookTypes = enabledBookTypes,
+        watchFolderUnc = watchFolderUnc.trim(),
         smbShareUnc = smbShareUnc.trim(),
         smbUsername = smbUsername.trim(),
         smbDomain = smbDomain.trim(),
         smbAnonymous = smbAnonymous,
         fetchFilesEnabled = fetchFilesEnabled,
-    )
+    ).withInferredFields()
 
     companion object {
         fun fromProfile(
@@ -357,6 +397,7 @@ data class ExportedManagedServerProfile(
             audioTemplateId = profile.audioTemplateId,
             ebookTemplateId = profile.ebookTemplateId,
             enabledBookTypes = profile.enabledBookTypes,
+            watchFolderUnc = profile.watchFolderUnc,
             smbShareUnc = profile.smbShareUnc,
             smbUsername = profile.smbUsername,
             smbPassword = smbPassword,
@@ -382,6 +423,10 @@ data class SettingsBackup(
     val homeWatchFolderLabel: String = "",
     val homeSyncAutoCheck: Boolean = true,
     val showCovers: Boolean = true,
+    val preferredCoversQuality: String = CoversQualityPreset.STANDARD.id,
+    val catalogAutoCheckEnabled: Boolean = true,
+    val catalogUpdateInterval: String = CatalogUpdateInterval.MONTHLY.id,
+    val catalogAutoApplyUpdates: Boolean = false,
     val seederFreshnessHours: Int = 24,
     val playbackSpeed: Float = 1.0f,
     val rewindSec: Int = 10,
@@ -389,6 +434,7 @@ data class SettingsBackup(
     val wifiOnly: Boolean = false,
     val torrentSeedingMode: String = TorrentSeedingMode.STOP_AFTER_DOWNLOAD.name,
     val serverSortOrder: String = ServerBookSortOrder.RECENT.name,
+    val serverSortAscending: Boolean = false,
     val serverOnlyFolders: Boolean = false,
     val autoSwitchServersByNetwork: Boolean = false,
     val activeServerId: String? = null,
@@ -398,7 +444,8 @@ data class SettingsBackup(
     val integrationMode: String = DownloadIntegrationMode.LEGACY_WATCH_FOLDER.name,
     val pathTemplates: List<PathTemplate> = emptyList(),
     val defaultAudioTemplateId: String = PathTemplateEngine.PRESET_AUTHOR_ID,
-    val defaultEbookTemplateId: String = PathTemplateEngine.PRESET_EBOOKS_ID,
+    val defaultEbookTemplateId: String = PathTemplateEngine.PRESET_AUTHOR_ID,
+    val phoneAudioTemplateId: String = PathTemplateEngine.PRESET_PHONE_AUTHOR_TITLE_READER_ID,
     val missingValuePolicy: MissingValuePolicyConfig = MissingValuePolicyConfig(),
     val managedServers: List<ExportedManagedServerProfile> = emptyList(),
     val activeManagedServerId: String? = null,
@@ -443,7 +490,12 @@ class SettingsRepository internal constructor(
         val SMB_COMPLETED_PATH = stringPreferencesKey("smb_completed_path")
         val HOME_SYNC_AUTO_CHECK = booleanPreferencesKey("home_sync_auto_check")
         val SHOW_COVERS = booleanPreferencesKey("show_covers")
+        val PREFERRED_COVERS_QUALITY = stringPreferencesKey("preferred_covers_quality")
         val CATALOG_RELEASE_TAG = stringPreferencesKey("catalog_release_tag")
+        val CATALOG_AUTO_CHECK_ENABLED = booleanPreferencesKey("catalog_auto_check_enabled")
+        val CATALOG_UPDATE_INTERVAL = stringPreferencesKey("catalog_update_interval")
+        val CATALOG_AUTO_APPLY_UPDATES = booleanPreferencesKey("catalog_auto_apply_updates")
+        val LAST_CATALOG_UPDATE_CHECK_MS = longPreferencesKey("last_catalog_update_check_ms")
         val SEEDER_FRESHNESS_HOURS = intPreferencesKey("seeder_freshness_hours")
         val PLAYBACK_SPEED = floatPreferencesKey("playback_speed")
         val REWIND_SEC = intPreferencesKey("rewind_sec")
@@ -459,6 +511,7 @@ class SettingsRepository internal constructor(
         val ONBOARDING_USE_SERVER = stringPreferencesKey("onboarding_use_server")
         val LEGACY_MIGRATED = booleanPreferencesKey("legacy_v2_migrated")
         val SERVER_SORT_ORDER = stringPreferencesKey("server_sort_order")
+        val SERVER_SORT_ASCENDING = booleanPreferencesKey("server_sort_ascending")
         val SERVER_ONLY_FOLDERS = booleanPreferencesKey("server_only_folders")
         val AUTO_SWITCH_SERVERS_BY_NETWORK = booleanPreferencesKey("auto_switch_servers_by_network")
         val LIBRARY_PROFILES_JSON = stringPreferencesKey("library_profiles_json")
@@ -468,6 +521,7 @@ class SettingsRepository internal constructor(
         val TSM_TEMPLATES_JSON = stringPreferencesKey("tsm_templates_json")
         val TSM_DEFAULT_AUDIO_TEMPLATE_ID = stringPreferencesKey("tsm_default_audio_template_id")
         val TSM_DEFAULT_EBOOK_TEMPLATE_ID = stringPreferencesKey("tsm_default_ebook_template_id")
+        val PHONE_AUDIO_TEMPLATE_ID = stringPreferencesKey("phone_audio_template_id")
         val TSM_MISSING_POLICY_JSON = stringPreferencesKey("tsm_missing_policy_json")
         val TSM_MANAGED_SERVERS_JSON = stringPreferencesKey("tsm_managed_servers_json")
         val TSM_ACTIVE_MANAGED_SERVER_ID = stringPreferencesKey("tsm_active_managed_server_id")
@@ -630,7 +684,12 @@ class SettingsRepository internal constructor(
             smbCompletedPath = if (activeProfile != null && useProfileFields) activeProfile.completedPath else "",
             homeSyncAutoCheck = if (activeProfile != null && useProfileFields) activeProfile.autoCheckCompleted else (prefs[Keys.HOME_SYNC_AUTO_CHECK] ?: true),
             showCovers = prefs[Keys.SHOW_COVERS] ?: true,
+            preferredCoversQuality = CoversQualityPreset.fromId(prefs[Keys.PREFERRED_COVERS_QUALITY]),
             catalogReleaseTag = prefs[Keys.CATALOG_RELEASE_TAG] ?: "",
+            catalogAutoCheckEnabled = prefs[Keys.CATALOG_AUTO_CHECK_ENABLED] ?: true,
+            catalogUpdateInterval = CatalogUpdateInterval.fromId(prefs[Keys.CATALOG_UPDATE_INTERVAL]),
+            catalogAutoApplyUpdates = prefs[Keys.CATALOG_AUTO_APPLY_UPDATES] ?: false,
+            lastCatalogUpdateCheckMs = prefs[Keys.LAST_CATALOG_UPDATE_CHECK_MS] ?: 0L,
             seederFreshnessHours = prefs[Keys.SEEDER_FRESHNESS_HOURS] ?: 24,
             playbackSpeed = prefs[Keys.PLAYBACK_SPEED] ?: 1.0f,
             rewindSec = prefs[Keys.REWIND_SEC] ?: 10,
@@ -647,6 +706,7 @@ class SettingsRepository internal constructor(
             serverSortOrder = runCatching {
                 ServerBookSortOrder.valueOf(prefs[Keys.SERVER_SORT_ORDER] ?: ServerBookSortOrder.RECENT.name)
             }.getOrDefault(ServerBookSortOrder.RECENT),
+            serverSortAscending = prefs[Keys.SERVER_SORT_ASCENDING] ?: false,
             serverOnlyFolders = prefs[Keys.SERVER_ONLY_FOLDERS] ?: false,
             autoSwitchServersByNetwork = prefs[Keys.AUTO_SWITCH_SERVERS_BY_NETWORK] ?: false,
             libraryServers = decodeLibraryProfiles(prefs[Keys.LIBRARY_PROFILES_JSON]),
@@ -659,7 +719,9 @@ class SettingsRepository internal constructor(
             defaultAudioTemplateId = prefs[Keys.TSM_DEFAULT_AUDIO_TEMPLATE_ID]?.takeIf { it.isNotBlank() }
                 ?: PathTemplateEngine.PRESET_AUTHOR_ID,
             defaultEbookTemplateId = prefs[Keys.TSM_DEFAULT_EBOOK_TEMPLATE_ID]?.takeIf { it.isNotBlank() }
-                ?: PathTemplateEngine.PRESET_EBOOKS_ID,
+                ?: PathTemplateEngine.PRESET_AUTHOR_ID,
+            phoneAudioTemplateId = prefs[Keys.PHONE_AUDIO_TEMPLATE_ID]?.takeIf { it.isNotBlank() }
+                ?: PathTemplateEngine.PRESET_PHONE_AUTHOR_TITLE_READER_ID,
             missingValuePolicy = decodeMissingPolicy(prefs[Keys.TSM_MISSING_POLICY_JSON]),
             managedServers = decodeManagedServers(prefs[Keys.TSM_MANAGED_SERVERS_JSON]),
             activeManagedServerId = prefs[Keys.TSM_ACTIVE_MANAGED_SERVER_ID]?.takeIf { it.isNotBlank() },
@@ -904,11 +966,21 @@ class SettingsRepository internal constructor(
 
     fun getLibraryPassword(libraryId: String): String = secretStore.getPassword(libraryId)
 
+    suspend fun resolveEffectiveCompletedSmbConfig(): SmbWatchConfig? {
+        val snap = getSnapshot()
+        if (snap.integrationMode == DownloadIntegrationMode.MANAGED_TORRENT_CLIENT) {
+            snap.activeManagedServer?.let { ms ->
+                resolveManagedServerSmbConfig(ms)?.let { return it }
+            }
+        }
+        return snap.toCompletedSmbConfig()
+    }
+
     suspend fun resolveSmbConfigBySourceId(sourceId: String?): SmbWatchConfig? {
         val cleanId = sourceId?.trim().orEmpty()
         val snap = getSnapshot()
         if (cleanId.isEmpty()) {
-            return snap.toCompletedSmbConfig()
+            return resolveEffectiveCompletedSmbConfig()
         }
         snap.libraryServers.firstOrNull { it.id == cleanId }?.let { lib ->
             return lib.toSmbConfig(secretStore.getPassword(lib.id))
@@ -1098,6 +1170,11 @@ class SettingsRepository internal constructor(
         store.edit { it[Keys.SHOW_COVERS] = enabled }
     }
 
+    suspend fun setPreferredCoversQuality(preset: CoversQualityPreset) {
+        ensureInitialized()
+        store.edit { it[Keys.PREFERRED_COVERS_QUALITY] = preset.id }
+    }
+
     suspend fun setCatalogReleaseTag(tag: String) {
         ensureInitialized()
         store.edit { it[Keys.CATALOG_RELEASE_TAG] = tag }
@@ -1158,7 +1235,10 @@ class SettingsRepository internal constructor(
                 prefs[Keys.TSM_DEFAULT_AUDIO_TEMPLATE_ID] = PathTemplateEngine.PRESET_AUTHOR_ID
             }
             if (prefs[Keys.TSM_DEFAULT_EBOOK_TEMPLATE_ID] == templateId) {
-                prefs[Keys.TSM_DEFAULT_EBOOK_TEMPLATE_ID] = PathTemplateEngine.PRESET_EBOOKS_ID
+                prefs[Keys.TSM_DEFAULT_EBOOK_TEMPLATE_ID] = PathTemplateEngine.PRESET_AUTHOR_ID
+            }
+            if (prefs[Keys.PHONE_AUDIO_TEMPLATE_ID] == templateId) {
+                prefs[Keys.PHONE_AUDIO_TEMPLATE_ID] = PathTemplateEngine.PRESET_PHONE_AUTHOR_TITLE_READER_ID
             }
         }
     }
@@ -1170,7 +1250,15 @@ class SettingsRepository internal constructor(
 
     suspend fun setDefaultEbookTemplateId(templateId: String) {
         ensureInitialized()
-        store.edit { it[Keys.TSM_DEFAULT_EBOOK_TEMPLATE_ID] = templateId.ifBlank { PathTemplateEngine.PRESET_EBOOKS_ID } }
+        store.edit { it[Keys.TSM_DEFAULT_EBOOK_TEMPLATE_ID] = templateId.ifBlank { PathTemplateEngine.PRESET_AUTHOR_ID } }
+    }
+
+    suspend fun setPhoneAudioTemplateId(templateId: String) {
+        ensureInitialized()
+        store.edit {
+            it[Keys.PHONE_AUDIO_TEMPLATE_ID] =
+                templateId.ifBlank { PathTemplateEngine.PRESET_PHONE_AUTHOR_TITLE_READER_ID }
+        }
     }
 
     suspend fun setMissingValuePolicy(policy: MissingValuePolicyConfig) {
@@ -1202,12 +1290,14 @@ class SettingsRepository internal constructor(
             libraryRootPath = profile.libraryRootPath.trim(),
             tempDownloadPath = profile.tempDownloadPath.trim(),
             category = profile.category.trim(),
+            watchFolderUnc = profile.watchFolderUnc.trim(),
             smbShareUnc = profile.smbShareUnc.trim(),
             smbUsername = profile.smbUsername.trim(),
             smbDomain = profile.smbDomain.trim(),
-        )
+        ).withInferredFields()
+        val resolvedSmbPass = smbPassword.ifEmpty { apiPassword }
         secretStore.setPassword("tsm_api_$id", apiPassword)
-        secretStore.setPassword("tsm_smb_$id", smbPassword)
+        secretStore.setPassword("tsm_smb_$id", resolvedSmbPass)
         store.edit { prefs ->
             val current = decodeManagedServers(prefs[Keys.TSM_MANAGED_SERVERS_JSON])
             val updated = if (current.any { it.id == id }) {
@@ -1218,6 +1308,44 @@ class SettingsRepository internal constructor(
             prefs[Keys.TSM_MANAGED_SERVERS_JSON] = encodeManagedServers(updated)
             if (setAsActive || prefs[Keys.TSM_ACTIVE_MANAGED_SERVER_ID].isNullOrBlank()) {
                 prefs[Keys.TSM_ACTIVE_MANAGED_SERVER_ID] = id
+            }
+            // Keep matching Watch Folder profile synced if user provided watchFolderUnc
+            val wfParsed = SmbWatchConfig.parsePath(clean.watchFolderUnc)
+            if (wfParsed != null) {
+                val legacyList = decodeProfiles(prefs[Keys.SERVER_PROFILES_JSON])
+                val matched = legacyList.firstOrNull {
+                    it.name.equals(clean.name, ignoreCase = true) || it.host.equals(wfParsed.first, ignoreCase = true)
+                }
+                val legacyId = matched?.id ?: "srv_${UUID.randomUUID()}"
+                val syncedLegacy = ServerProfile(
+                    id = legacyId,
+                    name = clean.name,
+                    type = ServerConnectionType.SMB,
+                    host = wfParsed.first,
+                    share = wfParsed.second,
+                    inboxSubPath = wfParsed.third,
+                    username = clean.smbUsername.ifBlank { clean.username },
+                    domain = clean.smbDomain,
+                    anonymous = clean.smbAnonymous,
+                    completedPath = clean.smbShareUnc.trim(),
+                    autoCheckCompleted = matched?.autoCheckCompleted ?: true,
+                    exportFormat = if (clean.clientType == TorrentClientType.SYNOLOGY_DOWNLOAD_STATION || clean.sendAsTorrentFile) {
+                        WatchExportFormat.TORRENT
+                    } else {
+                        WatchExportFormat.MAGNET
+                    },
+                )
+                secretStore.setPassword(legacyId, resolvedSmbPass)
+                val updatedLegacy = if (matched != null) {
+                    legacyList.map { if (it.id == legacyId) syncedLegacy else it }
+                } else {
+                    legacyList + syncedLegacy
+                }
+                prefs[Keys.SERVER_PROFILES_JSON] = encodeProfiles(updatedLegacy)
+                if (setAsActive || prefs[Keys.ACTIVE_SERVER_ID].isNullOrBlank()) {
+                    prefs[Keys.ACTIVE_SERVER_ID] = legacyId
+                    prefs[Keys.WATCH_TARGET_MODE] = WatchTargetMode.SMB.name
+                }
             }
         }
         return clean
@@ -1264,9 +1392,12 @@ class SettingsRepository internal constructor(
         }
     }
 
-    suspend fun setServerSortOrder(order: ServerBookSortOrder) {
+    suspend fun setServerSortOrder(order: ServerBookSortOrder, ascending: Boolean = false) {
         ensureInitialized()
-        store.edit { it[Keys.SERVER_SORT_ORDER] = order.name }
+        store.edit {
+            it[Keys.SERVER_SORT_ORDER] = order.name
+            it[Keys.SERVER_SORT_ASCENDING] = ascending
+        }
     }
 
     suspend fun setServerOnlyFolders(onlyFolders: Boolean) {
@@ -1279,15 +1410,39 @@ class SettingsRepository internal constructor(
         store.edit { it[Keys.AUTO_SWITCH_SERVERS_BY_NETWORK] = enabled }
     }
 
+    suspend fun setCatalogAutoCheckEnabled(enabled: Boolean) {
+        ensureInitialized()
+        store.edit { it[Keys.CATALOG_AUTO_CHECK_ENABLED] = enabled }
+    }
+
+    suspend fun setCatalogUpdateInterval(interval: CatalogUpdateInterval) {
+        ensureInitialized()
+        store.edit { it[Keys.CATALOG_UPDATE_INTERVAL] = interval.id }
+    }
+
+    suspend fun setCatalogAutoApplyUpdates(enabled: Boolean) {
+        ensureInitialized()
+        store.edit { it[Keys.CATALOG_AUTO_APPLY_UPDATES] = enabled }
+    }
+
+    suspend fun setLastCatalogUpdateCheckMs(tsMs: Long) {
+        ensureInitialized()
+        store.edit { it[Keys.LAST_CATALOG_UPDATE_CHECK_MS] = tsMs }
+    }
+
     suspend fun applyNetworkAutoSwitch(
         newActiveServerId: String?,
         newEnabledLibraryIds: Set<String>?,
+        newActiveManagedServerId: String? = null,
     ) {
         ensureInitialized()
         store.edit { prefs ->
             if (newActiveServerId != null) {
                 prefs[Keys.ACTIVE_SERVER_ID] = newActiveServerId
                 prefs[Keys.WATCH_TARGET_MODE] = WatchTargetMode.SMB.name
+            }
+            if (newActiveManagedServerId != null) {
+                prefs[Keys.TSM_ACTIVE_MANAGED_SERVER_ID] = newActiveManagedServerId
             }
             if (newEnabledLibraryIds != null) {
                 val updatedLibs = decodeLibraryProfiles(prefs[Keys.LIBRARY_PROFILES_JSON]).map { lib ->
@@ -1348,6 +1503,10 @@ class SettingsRepository internal constructor(
             homeWatchFolderLabel = snap.homeWatchFolderLabel,
             homeSyncAutoCheck = snap.homeSyncAutoCheck,
             showCovers = snap.showCovers,
+            preferredCoversQuality = snap.preferredCoversQuality.id,
+            catalogAutoCheckEnabled = snap.catalogAutoCheckEnabled,
+            catalogUpdateInterval = snap.catalogUpdateInterval.id,
+            catalogAutoApplyUpdates = snap.catalogAutoApplyUpdates,
             seederFreshnessHours = snap.seederFreshnessHours,
             playbackSpeed = snap.playbackSpeed,
             rewindSec = snap.rewindSec,
@@ -1355,6 +1514,7 @@ class SettingsRepository internal constructor(
             wifiOnly = snap.wifiOnly,
             torrentSeedingMode = snap.torrentSeedingMode.name,
             serverSortOrder = snap.serverSortOrder.name,
+            serverSortAscending = snap.serverSortAscending,
             serverOnlyFolders = snap.serverOnlyFolders,
             autoSwitchServersByNetwork = snap.autoSwitchServersByNetwork,
             activeServerId = snap.activeServerId,
@@ -1365,6 +1525,7 @@ class SettingsRepository internal constructor(
             pathTemplates = snap.pathTemplates.filterNot { it.isBuiltIn },
             defaultAudioTemplateId = snap.defaultAudioTemplateId,
             defaultEbookTemplateId = snap.defaultEbookTemplateId,
+            phoneAudioTemplateId = snap.phoneAudioTemplateId,
             missingValuePolicy = snap.missingValuePolicy,
             managedServers = snap.managedServers.map { srv ->
                 ExportedManagedServerProfile.fromProfile(
@@ -1520,6 +1681,10 @@ class SettingsRepository internal constructor(
                 prefs[Keys.WATCH_FOLDER_LABEL] = backup.homeWatchFolderLabel.trim()
                 prefs[Keys.HOME_SYNC_AUTO_CHECK] = backup.homeSyncAutoCheck
                 prefs[Keys.SHOW_COVERS] = backup.showCovers
+                prefs[Keys.PREFERRED_COVERS_QUALITY] = CoversQualityPreset.fromId(backup.preferredCoversQuality).id
+                prefs[Keys.CATALOG_AUTO_CHECK_ENABLED] = backup.catalogAutoCheckEnabled
+                prefs[Keys.CATALOG_UPDATE_INTERVAL] = CatalogUpdateInterval.fromId(backup.catalogUpdateInterval).id
+                prefs[Keys.CATALOG_AUTO_APPLY_UPDATES] = backup.catalogAutoApplyUpdates
                 prefs[Keys.SEEDER_FRESHNESS_HOURS] = backup.seederFreshnessHours.coerceIn(1, 720)
                 prefs[Keys.PLAYBACK_SPEED] = backup.playbackSpeed.coerceIn(0.5f, 3.0f)
                 prefs[Keys.REWIND_SEC] = backup.rewindSec.coerceIn(1, 300)
@@ -1527,6 +1692,7 @@ class SettingsRepository internal constructor(
                 prefs[Keys.WIFI_ONLY] = backup.wifiOnly
                 prefs[Keys.TORRENT_SEEDING_MODE] = seedingMode.name
                 prefs[Keys.SERVER_SORT_ORDER] = sortOrder.name
+                prefs[Keys.SERVER_SORT_ASCENDING] = backup.serverSortAscending
                 prefs[Keys.SERVER_ONLY_FOLDERS] = backup.serverOnlyFolders
                 prefs[Keys.AUTO_SWITCH_SERVERS_BY_NETWORK] = backup.autoSwitchServersByNetwork
                 prefs[Keys.SERVER_PROFILES_JSON] = encodeProfiles(importedProfiles)
@@ -1535,7 +1701,8 @@ class SettingsRepository internal constructor(
                 prefs[Keys.TSM_INTEGRATION_MODE] = integrationMode.name
                 prefs[Keys.TSM_TEMPLATES_JSON] = encodePathTemplates(backup.pathTemplates)
                 prefs[Keys.TSM_DEFAULT_AUDIO_TEMPLATE_ID] = backup.defaultAudioTemplateId.ifBlank { PathTemplateEngine.PRESET_AUTHOR_ID }
-                prefs[Keys.TSM_DEFAULT_EBOOK_TEMPLATE_ID] = backup.defaultEbookTemplateId.ifBlank { PathTemplateEngine.PRESET_EBOOKS_ID }
+                prefs[Keys.TSM_DEFAULT_EBOOK_TEMPLATE_ID] = backup.defaultEbookTemplateId.ifBlank { PathTemplateEngine.PRESET_AUTHOR_ID }
+                prefs[Keys.PHONE_AUDIO_TEMPLATE_ID] = backup.phoneAudioTemplateId.ifBlank { PathTemplateEngine.PRESET_PHONE_AUTHOR_TITLE_READER_ID }
                 prefs[Keys.TSM_MISSING_POLICY_JSON] = json.encodeToString(backup.missingValuePolicy)
                 prefs[Keys.TSM_MANAGED_SERVERS_JSON] = encodeManagedServers(importedManagedServers)
                 prefs[Keys.TSM_ACTIVE_MANAGED_SERVER_ID] = resolvedActiveManagedId.orEmpty()

@@ -1137,8 +1137,10 @@ class RuBooksUnitTest {
         assertEquals("AudioBooks/Братья Стругацкие/Без серии/Пикник на обочине", seriesFallback.relativePath)
         assertTrue(PathVariable.SERIES in seriesFallback.usedFallbackVariables)
 
-        // All 9 presets validate cleanly
-        assertEquals(9, PathTemplateEngine.BUILTIN_PRESETS.size)
+        // Optimal built-in presets (server + phone) validate cleanly, without EBooks presets
+        assertEquals(2, PathTemplateEngine.BUILTIN_PRESETS.size)
+        assertEquals("{author}/{title}", PathTemplateEngine.BUILTIN_PRESETS[0].pattern)
+        assertEquals("{author}/{title} [{reader}]", PathTemplateEngine.BUILTIN_PRESETS[1].pattern)
         PathTemplateEngine.BUILTIN_PRESETS.forEach { preset ->
             val res = PathTemplateEngine.render(preset.pattern, meta)
             assertTrue("Preset ${preset.id} failed: ${res.validationError}", res.isValid)
@@ -1437,8 +1439,9 @@ class RuBooksUnitTest {
                     if (!taskCreated) {
                         replyJson("""{"success":true,"data":{"tasks":[]}}""")
                     } else {
+                        val plainDest = ds2Dest.trim('"')
                         replyJson(
-                            """{"success":true,"data":{"tasks":[{"id":"dbid_42","title":"Пикник на обочине","size":"204800","status":"seeding","additional":{"detail":{"uri":"magnet:?xt=urn:btih:$expectedHash","destination":"$ds2Dest","create_time":1700000100,"completed_time":1700000600,"connected_seeders":4,"total_peers":9},"transfer":{"size_downloaded":"204800","speed_download":0,"speed_upload":"8192"}}}]}}""",
+                            """{"success":true,"data":{"tasks":[{"id":"dbid_42","title":"Пикник на обочине","size":"204800","status":"seeding","additional":{"detail":{"uri":"magnet:?xt=urn:btih:$expectedHash","destination":"$plainDest","create_time":1700000100,"completed_time":1700000600,"connected_seeders":4,"total_peers":9},"transfer":{"size_downloaded":"204800","speed_download":0,"speed_upload":"8192"}}}]}}""",
                         )
                     }
                 }
@@ -1490,7 +1493,7 @@ class RuBooksUnitTest {
             assertEquals("[\"/books/AudioBooks/Фантастика/Стругацкие\"]", createdFolderPath)
             assertEquals("[\"Пикник\"]", createdFolderName)
             assertEquals("true", createdForceParent)
-            assertEquals("books/AudioBooks/Фантастика/Стругацкие/Пикник", ds2Dest)
+            assertEquals("\"books/AudioBooks/Фантастика/Стругацкие/Пикник\"", ds2Dest)
             assertEquals(fakeTorrent.size.toString(), ds2Size)
             assertEquals("\"file\"", ds2Type)
             assertTrue(ds2HasTorrent)
@@ -1606,7 +1609,7 @@ class RuBooksUnitTest {
         assertEquals(2, summary.serverCount)
         assertEquals(2, summary.libraryCount)
         assertEquals(com.rubooks.app.data.torrents.DownloadIntegrationMode.MANAGED_TORRENT_CLIENT, snap.integrationMode)
-        assertEquals("tpl_author_title", snap.defaultAudioTemplateId)
+        assertEquals("preset_author", snap.defaultAudioTemplateId)
         assertEquals(1, snap.pathTemplates.size)
         assertEquals("{author}/{title}", snap.pathTemplates[0].pattern)
         assertEquals(2, snap.managedServers.size)
@@ -1638,5 +1641,561 @@ class RuBooksUnitTest {
             fullHint = "Крауч Блейк\\Крауч Блейк – Город в Нигде [Олег Булдаков]",
         )
         assertTrue("Expected high score for Crouch folder, got $scorePerformerTag", scorePerformerTag >= 0.70)
+
+        val scorePratchettSeries = com.rubooks.app.data.torrent.BookFolderMatcher.scoreBookAgainstFolder(
+            bookTitle = "Пратчетт Терри - Плоский мир. Вне цикла -, Пирамиды",
+            bookAuthor = "Пратчетт",
+            folderName = "Терри Пратчетт. Пирамиды",
+            fullHint = "Терри Пратчетт. Пирамиды",
+        )
+        assertTrue("Expected high score for Pratchett Pyramids, got $scorePratchettSeries", scorePratchettSeries >= 0.70)
+    }
+
+    @Test
+    fun `coversQualityPreset selects standard or hiRes release asset cleanly`() {
+        val releaseWithoutHiRes = com.rubooks.app.data.model.RemoteCatalogReleaseInfo(
+            tagName = "v1.23",
+            catalogUrl = "https://example.org/rubooks_catalog.db",
+            catalogSizeBytes = 500_000_000L,
+            coversUrl = "https://example.org/covers.db",
+            coversSizeBytes = 313_122_816L,
+        )
+        assertEquals(
+            "https://example.org/covers.db" to 313_122_816L,
+            releaseWithoutHiRes.coversAssetFor(com.rubooks.app.data.model.CoversQualityPreset.STANDARD),
+        )
+        assertNull(releaseWithoutHiRes.coversAssetFor(com.rubooks.app.data.model.CoversQualityPreset.HIGH_RES))
+
+        val releaseWithHiRes = releaseWithoutHiRes.copy(
+            hiResCoversUrl = "https://example.org/covers_400q25.db",
+            hiResCoversSizeBytes = 862_814_208L,
+        )
+        assertEquals(
+            "https://example.org/covers_400q25.db" to 862_814_208L,
+            releaseWithHiRes.coversAssetFor(com.rubooks.app.data.model.CoversQualityPreset.HIGH_RES),
+        )
+        assertEquals(
+            com.rubooks.app.data.model.CoversQualityPreset.STANDARD,
+            com.rubooks.app.data.model.CoversQualityPreset.fromId("unknown_id"),
+        )
+        assertEquals(
+            com.rubooks.app.data.model.CoversQualityPreset.HIGH_RES,
+            com.rubooks.app.data.model.CoversQualityPreset.fromId("hires"),
+        )
+    }
+
+    @Test
+    fun `extractPrimaryAuthorQuery cleans initials and co-authors cleanly`() {
+        assertEquals(
+            "Булгаков",
+            com.rubooks.app.ui.MainViewModel.extractPrimaryAuthorQuery("М.А. Булгаков"),
+        )
+        assertEquals(
+            "Терри Пратчетт",
+            com.rubooks.app.ui.MainViewModel.extractPrimaryAuthorQuery("Терри Пратчетт"),
+        )
+        assertEquals(
+            "Гейман Нил",
+            com.rubooks.app.ui.MainViewModel.extractPrimaryAuthorQuery("Гейман Нил, Пратчетт Терри"),
+        )
+    }
+
+    @Test
+    fun `localFolderBrowser builds nested folders and collapses single-child branches`() {
+        val sample = listOf(
+            com.rubooks.app.data.model.LocalBook(
+                id = "1",
+                title = "Вещие сестрички",
+                author = "Терри Пратчетт",
+                folderPath = "/storage/emulated/0/Audiobooks/ВЕДЬМЫ/Вещие сестрички",
+                chapters = emptyList(),
+                updatedAtMs = 100L,
+            ),
+            com.rubooks.app.data.model.LocalBook(
+                id = "2",
+                title = "Собачье сердце",
+                author = "Михаил Булгаков",
+                folderPath = "/storage/emulated/0/Audiobooks/6657612_Собачье_сердце",
+                chapters = emptyList(),
+                updatedAtMs = 200L,
+            ),
+            com.rubooks.app.data.model.LocalBook(
+                id = "3",
+                title = "Бег",
+                author = "Михаил Булгаков",
+                folderPath = "/storage/emulated/0/Download/RuBooks/Books/6640137_Бег",
+                chapters = emptyList(),
+                updatedAtMs = 300L,
+            ),
+        )
+        val root = com.rubooks.app.data.model.LocalFolderBrowser.buildLevel(sample, "")
+        assertEquals(2, root.folders.size)
+        assertEquals("Audiobooks", root.folders[0].name)
+        assertEquals(2, root.folders[0].bookCount)
+        assertEquals("Download/RuBooks/Books", root.folders[1].name)
+        assertEquals(1, root.folders[1].bookCount)
+
+        val audiobooks = com.rubooks.app.data.model.LocalFolderBrowser.buildLevel(sample, "Audiobooks")
+        assertEquals(1, audiobooks.folders.size)
+        assertEquals("ВЕДЬМЫ", audiobooks.folders[0].name)
+        assertEquals(1, audiobooks.books.size)
+        assertEquals("Собачье сердце", audiobooks.books[0].title)
+    }
+
+    @Test
+    fun `phoneBookPathHelper formats author and title with reader and drops empty reader brackets`() {
+        val book = CatalogBook(
+            topicId = "6657612",
+            title = "Булгаков Михаил - Собачье сердце (Александр Клюквин)",
+            author = "Булгаков Михаил",
+            category = "[Аудио] Классика",
+            size = "523 МБ",
+            seeders = 10,
+            leechers = 0,
+            magnetUrl = "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567",
+            torrentUrl = null,
+            coverUrl = null,
+            performer = "Александр Клюквин",
+            series = "",
+            genres = "Классика",
+            audioCodec = "MP3",
+            registered = "01-Дек-2026",
+        )
+        val segs = com.rubooks.app.data.torrents.PhoneBookPathHelper.resolveSegments(
+            phoneTemplateId = PathTemplateEngine.PRESET_PHONE_AUTHOR_TITLE_READER_ID,
+            customTemplates = emptyList(),
+            missingPolicy = MissingValuePolicyConfig(),
+            catalogBook = book,
+        )
+        assertEquals(listOf("Булгаков Михаил", "Собачье сердце [Александр Клюквин]"), segs)
+
+        val noReaderBook = book.copy(title = "Беляев Александр - Ариэль", author = "Беляев Александр", performer = "")
+        val segsNoReader = com.rubooks.app.data.torrents.PhoneBookPathHelper.resolveSegments(
+            phoneTemplateId = PathTemplateEngine.PRESET_PHONE_AUTHOR_TITLE_READER_ID,
+            customTemplates = emptyList(),
+            missingPolicy = MissingValuePolicyConfig(),
+            catalogBook = noReaderBook,
+        )
+        assertEquals(listOf("Беляев Александр", "Ариэль"), segsNoReader)
+
+        val fallbackSegs = com.rubooks.app.data.torrents.PhoneBookPathHelper.resolveSegments(
+            phoneTemplateId = PathTemplateEngine.PRESET_PHONE_AUTHOR_TITLE_READER_ID,
+            customTemplates = emptyList(),
+            missingPolicy = MissingValuePolicyConfig(),
+            fallbackTitle = "Александр Беляев - Человек, потерявший лицо [Денис Офицеров]",
+        )
+        assertEquals(listOf("Александр Беляев", "Человек, потерявший лицо [Денис Офицеров]"), fallbackSegs)
+    }
+
+    @Test
+    fun `smbWatchClient unwraps single nested wrapper folder while preserving disc subfolders`() {
+        val wrapped = listOf(
+            "Михаил Булгаков - Собачье сердце (Александр Клюквин)/001.mp3",
+            "Михаил Булгаков - Собачье сердце (Александр Клюквин)/002.mp3",
+        )
+        assertEquals(
+            listOf("001.mp3", "002.mp3"),
+            com.rubooks.app.data.torrent.SmbWatchClient.unwrapRedundantWrapperFolders(wrapped),
+        )
+
+        val wrappedMultiDisc = listOf(
+            "BookFolder/CD1/01.mp3",
+            "BookFolder/CD2/01.mp3",
+        )
+        assertEquals(
+            listOf("CD1/01.mp3", "CD2/01.mp3"),
+            com.rubooks.app.data.torrent.SmbWatchClient.unwrapRedundantWrapperFolders(wrappedMultiDisc),
+        )
+
+        val singleDiscDirect = listOf("CD1/01.mp3", "CD1/02.mp3")
+        assertEquals(
+            singleDiscDirect,
+            com.rubooks.app.data.torrent.SmbWatchClient.unwrapRedundantWrapperFolders(singleDiscDirect),
+        )
+    }
+
+    @Test
+    fun `settingsRepository persists and exports phoneAudioTemplateId with author-title-reader default`() = runTest {
+        val repo1 = newTestSettingsRepository()
+        assertEquals(
+            PathTemplateEngine.PRESET_PHONE_AUTHOR_TITLE_READER_ID,
+            repo1.getSnapshot().phoneAudioTemplateId,
+        )
+        repo1.setPhoneAudioTemplateId(PathTemplateEngine.PRESET_AUTHOR_ID)
+        assertEquals(PathTemplateEngine.PRESET_AUTHOR_ID, repo1.getSnapshot().phoneAudioTemplateId)
+
+        val jsonStr = repo1.exportSettingsToJson("1.24", 124)
+        val repo2 = newTestSettingsRepository()
+        val importRes = repo2.importSettingsFromJson(jsonStr)
+        assertTrue(importRes.isSuccess)
+        assertEquals(PathTemplateEngine.PRESET_AUTHOR_ID, repo2.getSnapshot().phoneAudioTemplateId)
+    }
+
+    @Test
+    fun `bookFolderMatcher rejects mismatched series volume numbers`() {
+        val folder = "Двадцать два несчастья. Книга 5 [Александр Воронов]"
+        val hint = "Сугралинов Данияр, Фонд А Двадцать два несчастья. Книга 5 [Александр Воронов]"
+        val scoreWrong = com.rubooks.app.data.torrent.BookFolderMatcher.scoreBookAgainstFolder(
+            bookTitle = "Сугралинов Данияр, Фонд А. - Двадцать два несчастья. Книга 7",
+            bookAuthor = "Сугралинов Данияр, Фонд А.",
+            folderName = folder,
+            fullHint = hint,
+        )
+        val scoreRight = com.rubooks.app.data.torrent.BookFolderMatcher.scoreBookAgainstFolder(
+            bookTitle = "Сугралинов Данияр, Фонд А. - Двадцать два несчастья. Книга 5",
+            bookAuthor = "Сугралинов Данияр, Фонд А.",
+            folderName = folder,
+            fullHint = hint,
+        )
+        assertEquals(0.0, scoreWrong, 0.0001)
+        assertTrue("Expected scoreRight >= 0.9 but was $scoreRight", scoreRight >= 0.9)
+    }
+
+    @Test
+    fun `cleanupCancelledCopy deletes book files and empty author folder while keeping root`() {
+        val rootDir = java.nio.file.Files.createTempDirectory("rubooks_cancel_test").toFile()
+        try {
+            val authorDir = java.io.File(rootDir, "Ветров Клим")
+            val bookDir = java.io.File(authorDir, "Девятиэтажники 2 [CHUGA]")
+            bookDir.mkdirs()
+            val part1 = java.io.File(bookDir, "01.mp3").apply { writeText("audio1") }
+            val tmpFile = java.io.File(bookDir, "02.mp3.rubooks.tmp").apply { writeText("partial") }
+
+            com.rubooks.app.data.settings.StorageAccessHelper.cleanupCancelledCopy(
+                context = null,
+                destDir = bookDir,
+                stopAtRoot = rootDir,
+                mediaUris = emptyList(),
+                createdFiles = listOf(part1),
+            )
+
+            assertFalse("Partial mp3 should be deleted", part1.exists())
+            assertFalse("Partial tmp should be deleted", tmpFile.exists())
+            assertFalse("Book dir should be deleted", bookDir.exists())
+            assertFalse("Empty author dir should be deleted", authorDir.exists())
+            assertTrue("Root download folder must remain intact", rootDir.exists())
+        } finally {
+            rootDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `managedServerProfile infers Synology host and root from SMB path and syncs watch folder`() = runTest {
+        val repo = newTestSettingsRepository()
+        val syno = com.rubooks.app.data.torrents.ManagedServerProfile(
+            id = "",
+            name = "Дом",
+            clientType = com.rubooks.app.data.torrents.TorrentClientType.SYNOLOGY_DOWNLOAD_STATION,
+            port = 5000,
+            username = "said",
+            watchFolderUnc = "\\\\192.168.1.30\\torrent_2\\.torrent_inbox",
+            smbShareUnc = "\\\\192.168.1.30\\install\\Audiobook",
+        )
+        assertTrue(syno.isValid)
+        val saved = repo.saveManagedServer(syno, apiPassword = "pass", smbPassword = "", setAsActive = true)
+        assertEquals("192.168.1.30", saved.host)
+        assertEquals("install/Audiobook", saved.libraryRootPath)
+        assertEquals("said", saved.smbUsername)
+        assertEquals("pass", repo.getManagedServerSmbPassword(saved.id))
+
+        val snap = repo.getSnapshot()
+        assertEquals(1, snap.servers.size)
+        assertEquals("192.168.1.30", snap.servers[0].host)
+        assertEquals("torrent_2", snap.servers[0].share)
+        assertEquals(".torrent_inbox", snap.servers[0].inboxSubPath)
+        assertEquals("\\\\192.168.1.30\\install\\Audiobook", snap.servers[0].completedPath)
+    }
+
+    @Test
+    fun `synologyDownloadStationAdapter falls back to magnet when file upload returns 101`() = runTest {
+        var sawMagnetUrlFallback = false
+        val expectedHash = "fedcba9876543210fedcba9876543210fedcba98"
+        val server = com.sun.net.httpserver.HttpServer.create(java.net.InetSocketAddress("127.0.0.1", 0), 0)
+        server.createContext("/") { ex ->
+            val path = ex.requestURI.path
+            val bodyStr = String(ex.requestBody.readBytes(), Charsets.UTF_8)
+
+            fun replyJson(json: String) {
+                val out = json.toByteArray(Charsets.UTF_8)
+                ex.responseHeaders.add("Content-Type", "application/json; charset=utf-8")
+                ex.sendResponseHeaders(200, out.size.toLong())
+                ex.responseBody.use { it.write(out) }
+            }
+
+            when {
+                path == "/webapi/query.cgi" -> {
+                    replyJson("""{"success":true,"data":{"SYNO.API.Auth":{"minVersion":1,"maxVersion":7,"path":"entry.cgi"},"SYNO.DownloadStation.Task":{"minVersion":1,"maxVersion":3,"path":"DownloadStation/task.cgi"},"SYNO.DownloadStation2.Task":{"minVersion":1,"maxVersion":2,"path":"entry.cgi"}}}""")
+                }
+                path == "/webapi/entry.cgi" && bodyStr.contains("api=SYNO.API.Auth") -> {
+                    replyJson("""{"success":true,"data":{"sid":"syno_sid","synotoken":"tok"}}""")
+                }
+                path == "/webapi/entry.cgi" && bodyStr.contains("SYNO.DownloadStation2.Task") -> {
+                    if (bodyStr.contains("name=\"torrent\"")) {
+                        replyJson("""{"success":false,"error":{"code":101}}""")
+                    } else {
+                        sawMagnetUrlFallback = bodyStr.contains("magnet:?xt=urn:btih:$expectedHash")
+                        replyJson("""{"success":true,"data":{}}""")
+                    }
+                }
+                path == "/webapi/DownloadStation/task.cgi" && (bodyStr.contains("method=create") || bodyStr.contains("name=\"file\"")) -> {
+                    replyJson("""{"success":false,"error":{"code":101}}""")
+                }
+                else -> replyJson("""{"success":true,"data":{"tasks":[]}}""")
+            }
+        }
+        server.start()
+        try {
+            val adapter = com.rubooks.app.data.torrents.SynologyDownloadStationAdapter()
+            val profile = com.rubooks.app.data.torrents.ManagedServerProfile(
+                id = "tsm_home_fallback",
+                name = "Дом",
+                clientType = com.rubooks.app.data.torrents.TorrentClientType.SYNOLOGY_DOWNLOAD_STATION,
+                host = "127.0.0.1",
+                port = server.address.port,
+                username = "said",
+                libraryRootPath = "install/Audiobook",
+                sendAsTorrentFile = true,
+            )
+            val res = adapter.addTorrent(
+                com.rubooks.app.data.torrents.AddTorrentRequest(
+                    profile = profile,
+                    apiPassword = "pwd",
+                    magnetUrl = "magnet:?xt=urn:btih:$expectedHash",
+                    torrentBytes = "d8:announce15:http://test/annoee".toByteArray(),
+                    infoHashHint = expectedHash,
+                    targetSavePath = "install/Audiobook/Диккенс/Рождественская песнь",
+                ),
+            )
+            assertTrue("Expected magnet fallback to succeed: ${res.exceptionOrNull()}", res.isSuccess)
+            assertTrue(sawMagnetUrlFallback)
+        } finally {
+            server.stop(0)
+        }
+    }
+
+    @Test
+    fun synologyDownloadStationAdapter_surfacesDuplicateStatusExtra_andLightweightTest() = kotlinx.coroutines.runBlocking {
+        val server = com.sun.net.httpserver.HttpServer.create(java.net.InetSocketAddress("127.0.0.1", 0), 0)
+        var sawDs2ListLimit1 = false
+        server.createContext("/") { ex ->
+            val path = ex.requestURI.path
+            val query = ex.requestURI.query.orEmpty()
+            val bodyStr = String(ex.requestBody.readBytes(), Charsets.UTF_8)
+            val allParams = "$query&$bodyStr"
+
+            fun replyJson(json: String) {
+                val out = json.toByteArray(Charsets.UTF_8)
+                ex.responseHeaders.add("Content-Type", "application/json; charset=utf-8")
+                ex.sendResponseHeaders(200, out.size.toLong())
+                ex.responseBody.use { it.write(out) }
+            }
+
+            when {
+                path == "/webapi/query.cgi" -> {
+                    replyJson("""{"success":true,"data":{"SYNO.API.Auth":{"minVersion":1,"maxVersion":7,"path":"entry.cgi"},"SYNO.DownloadStation.Task":{"minVersion":1,"maxVersion":3,"path":"DownloadStation/task.cgi"},"SYNO.DownloadStation2.Task":{"minVersion":1,"maxVersion":2,"path":"entry.cgi"},"SYNO.FileStation.List":{"minVersion":1,"maxVersion":2,"path":"entry.cgi"}}}""")
+                }
+                path == "/webapi/entry.cgi" && bodyStr.contains("SYNO.API.Auth") -> {
+                    replyJson("""{"success":true,"data":{"sid":"syno_sid","synotoken":"tok"}}""")
+                }
+                path == "/webapi/entry.cgi" && allParams.contains("SYNO.DownloadStation2.Task") && allParams.contains("method=list") -> {
+                    sawDs2ListLimit1 = allParams.contains("limit=1")
+                    replyJson("""{"success":true,"data":{"total":227,"task":[]}}""")
+                }
+                path == "/webapi/entry.cgi" && allParams.contains("SYNO.FileStation.List") -> {
+                    replyJson("""{"success":true,"data":{"total":1,"files":[]}}""")
+                }
+                path == "/webapi/DownloadStation/task.cgi" -> {
+                    replyJson("""{"success":true,"data":{"tasks":[{"id":"dbid_5413","size":0,"status":"error","status_extra":{"error_detail":"torrent_duplicate"},"title":"5987207","type":"bt","additional":{"detail":{"destination":"install/Audiobook/Диккенс/Книга","uri":"5987207"}}}]}}""")
+                }
+                else -> replyJson("""{"success":true,"data":{}}""")
+            }
+        }
+        server.start()
+        try {
+            val adapter = com.rubooks.app.data.torrents.SynologyDownloadStationAdapter()
+            val profile = com.rubooks.app.data.torrents.ManagedServerProfile(
+                id = "tsm_syno_diag",
+                name = "Дом",
+                clientType = com.rubooks.app.data.torrents.TorrentClientType.SYNOLOGY_DOWNLOAD_STATION,
+                host = "127.0.0.1",
+                port = server.address.port,
+                username = "said",
+                libraryRootPath = "install/Audiobook",
+            )
+            val diag = adapter.testConnection(profile, "pwd").getOrThrow()
+            assertTrue(sawDs2ListLimit1)
+            assertTrue(diag.message.contains("227"))
+
+            val tasks = adapter.listTasks(profile, "pwd", setOf("dbid_5413")).getOrThrow()
+            assertEquals(1, tasks.size)
+            assertEquals(com.rubooks.app.data.torrents.ManagedTaskStatus.ERROR, tasks[0].status)
+            assertTrue(tasks[0].errorMessage?.contains("дубликат") == true)
+        } finally {
+            server.stop(0)
+        }
+    }
+
+    @Test
+    fun smbWatchClient_resolveHostAddress_returnsLiteralImmediatelyAndBoundsUnknownHost() {
+        assertEquals("192.168.1.30", SmbWatchClient.resolveHostAddress("192.168.1.30"))
+        SmbWatchClient.clearNegativeHostCache()
+        val t0 = System.currentTimeMillis()
+        val res = SmbWatchClient.resolveHostAddress("nonexistent-rubooks-host-xyz.invalid", timeoutMs = 400L)
+        val dt = System.currentTimeMillis() - t0
+        assertEquals("nonexistent-rubooks-host-xyz.invalid", res)
+        assertTrue("Expected bounded timeout, took ${dt}ms", dt < 2000L)
+    }
+
+    @Test
+    fun managedServerProfile_watchFolderDispatchModeValidation_onlyRequiresValidWatchFolderUnc() {
+        val watchLoc = com.rubooks.app.data.torrents.ManagedServerProfile(
+            id = "loc_watch",
+            name = "Дом",
+            dispatchMode = com.rubooks.app.data.torrents.LocationDispatchMode.WATCH_FOLDER,
+            watchFolderUnc = "\\\\192.168.1.30\\torrent_2\\.torrent_inbox",
+        )
+        assertTrue(watchLoc.isValid)
+
+        val invalidWatch = watchLoc.copy(watchFolderUnc = "")
+        assertFalse(invalidWatch.isValid)
+    }
+
+    @Test
+    fun catalogRepository_buildOrderSql_handlesSizeAndBitrateOrders() {
+        val sizeSql = com.rubooks.app.data.catalog.CatalogRepository.buildOrderSql(
+            sortOrder = SortOrder.SIZE,
+            sortAscending = false,
+            hasDetailsTable = true,
+        )
+        assertTrue(sizeSql.contains("d.size_bytes"))
+        assertTrue(sizeSql.contains("1073741824.0"))
+        assertTrue(sizeSql.contains("DESC"))
+
+        val brSql = com.rubooks.app.data.catalog.CatalogRepository.buildOrderSql(
+            sortOrder = SortOrder.BITRATE,
+            sortAscending = false,
+            hasDetailsTable = true,
+        )
+        assertTrue(brSql.contains("BETWEEN 8 AND 1500"))
+        assertTrue(brSql.contains("320"))
+    }
+
+    @Test
+    fun remoteServerBooksHelper_sortAscending_togglesNewestAndOldestFirst() {
+        val older = RemoteServerBook(name = "Alpha", relativePath = "Alpha", isDirectory = true, totalSizeBytes = 200L, files = emptyList(), modifiedAtMs = 1_000L)
+        val newer = RemoteServerBook(name = "Beta", relativePath = "Beta", isDirectory = true, totalSizeBytes = 100L, files = emptyList(), modifiedAtMs = 2_000L)
+        val list = listOf(older, newer)
+
+        val newestFirst = RemoteServerBooksHelper.filterAndSort(list, onlyFolders = false, sortOrder = ServerBookSortOrder.RECENT, sortAscending = false)
+        assertEquals(listOf("Beta", "Alpha"), newestFirst.map { it.name })
+
+        val oldestFirst = RemoteServerBooksHelper.filterAndSort(list, onlyFolders = false, sortOrder = ServerBookSortOrder.RECENT, sortAscending = true)
+        assertEquals(listOf("Alpha", "Beta"), oldestFirst.map { it.name })
+
+        val sizeAsc = RemoteServerBooksHelper.filterAndSort(list, onlyFolders = false, sortOrder = ServerBookSortOrder.SIZE, sortAscending = true)
+        assertEquals(listOf("Beta", "Alpha"), sizeAsc.map { it.name })
+    }
+
+    @Test
+    fun catalogPatchPlanner_selectsMonthlyAndCumulativePatchesCleanly() {
+        val manifest = com.rubooks.app.data.model.CatalogPatchManifest(
+            baseEpoch = "2026-12",
+            patches = listOf(
+                com.rubooks.app.data.model.CatalogPatchEntry(
+                    id = "2027-01",
+                    kind = "monthly",
+                    catalogAsset = "catalog_delta_2027-01.db",
+                    coversAsset = "covers_delta_2027-01.db",
+                    topicsCount = 120,
+                ),
+                com.rubooks.app.data.model.CatalogPatchEntry(
+                    id = "2027-02",
+                    kind = "monthly",
+                    catalogAsset = "catalog_delta_2027-02.db",
+                    coversAsset = "covers_delta_2027-02.db",
+                    topicsCount = 95,
+                ),
+                com.rubooks.app.data.model.CatalogPatchEntry(
+                    id = "2027-H1",
+                    kind = "cumulative",
+                    supersedes = listOf("2027-01", "2027-02"),
+                    catalogAsset = "catalog_cumul_2027-H1.db",
+                    coversAsset = "covers_cumul_2027-H1.db",
+                    topicsCount = 215,
+                ),
+                com.rubooks.app.data.model.CatalogPatchEntry(
+                    id = "2027-07",
+                    kind = "monthly",
+                    catalogAsset = "catalog_delta_2027-07.db",
+                    topicsCount = 80,
+                ),
+            ),
+        )
+        val assets = mapOf(
+            "catalog_delta_2027-01.db" to ("https://example.com/c1.db" to 1000L),
+            "covers_delta_2027-01.db" to ("https://example.com/v1.db" to 500L),
+            "catalog_delta_2027-02.db" to ("https://example.com/c2.db" to 900L),
+            "covers_delta_2027-02.db" to ("https://example.com/v2.db" to 400L),
+            "catalog_cumul_2027-H1.db" to ("https://example.com/cum.db" to 1800L),
+            "covers_cumul_2027-H1.db" to ("https://example.com/vcum.db" to 850L),
+            "catalog_delta_2027-07.db" to ("https://example.com/c7.db" to 700L),
+        )
+
+        // Fresh user on 2026-12 gets cumulative 2027-H1 (replacing 2027-01 & 2027-02) + 2027-07
+        val forFresh = com.rubooks.app.data.model.CatalogPatchPlanner.planPendingPatches(
+            manifest = manifest,
+            localBaseEpoch = "2026-12",
+            appliedPatchIds = emptySet(),
+            assetMap = assets,
+        )
+        assertEquals(listOf("2027-H1", "2027-07"), forFresh.map { it.entry.id })
+
+        // User who already applied 2027-01 and 2027-02 only needs 2027-07 (skips cumulative 2027-H1)
+        val forUpToDateH1 = com.rubooks.app.data.model.CatalogPatchPlanner.planPendingPatches(
+            manifest = manifest,
+            localBaseEpoch = "2026-12",
+            appliedPatchIds = setOf("2027-01", "2027-02"),
+            assetMap = assets,
+        )
+        assertEquals(listOf("2027-07"), forUpToDateH1.map { it.entry.id })
+    }
+
+    @Test
+    fun catalogUpdateScheduleHelper_respectsEnabledFlagAndIntervalThresholds() {
+        val now = 2_000_000_000_000L
+        assertFalse(
+            com.rubooks.app.data.model.CatalogUpdateScheduleHelper.isCheckDue(
+                enabled = false,
+                interval = com.rubooks.app.data.model.CatalogUpdateInterval.MONTHLY,
+                lastCheckedAtMs = 0L,
+                nowMs = now,
+            ),
+        )
+        assertTrue(
+            com.rubooks.app.data.model.CatalogUpdateScheduleHelper.isCheckDue(
+                enabled = true,
+                interval = com.rubooks.app.data.model.CatalogUpdateInterval.MONTHLY,
+                lastCheckedAtMs = 0L,
+                nowMs = now,
+            ),
+        )
+        // Checked 10 days ago with MONTHLY (30 days) -> not due yet
+        assertFalse(
+            com.rubooks.app.data.model.CatalogUpdateScheduleHelper.isCheckDue(
+                enabled = true,
+                interval = com.rubooks.app.data.model.CatalogUpdateInterval.MONTHLY,
+                lastCheckedAtMs = now - 10L * 86_400_000L,
+                nowMs = now,
+            ),
+        )
+        // Checked 10 days ago with WEEKLY (7 days) -> due now
+        assertTrue(
+            com.rubooks.app.data.model.CatalogUpdateScheduleHelper.isCheckDue(
+                enabled = true,
+                interval = com.rubooks.app.data.model.CatalogUpdateInterval.WEEKLY,
+                lastCheckedAtMs = now - 10L * 86_400_000L,
+                nowMs = now,
+            ),
+        )
     }
 }

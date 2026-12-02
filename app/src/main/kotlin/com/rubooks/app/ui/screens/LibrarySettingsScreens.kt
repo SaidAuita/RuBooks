@@ -62,6 +62,7 @@ import androidx.compose.ui.unit.dp
 import com.rubooks.app.data.model.HomeTrackedBook
 import com.rubooks.app.data.model.LibraryBrowserMode
 import com.rubooks.app.data.model.LocalBook
+import com.rubooks.app.data.model.LocalFolderBrowser
 import com.rubooks.app.data.model.RemoteFolderBrowser
 import com.rubooks.app.data.model.RemoteServerBook
 import com.rubooks.app.data.model.RemoteServerBooksHelper
@@ -93,6 +94,7 @@ fun LibraryScreen(
     isServerBooksFromCache: Boolean,
     homeServerError: String?,
     serverSortOrder: ServerBookSortOrder,
+    serverSortAscending: Boolean = false,
     serverOnlyFolders: Boolean,
     enabledLibraries: List<RemoteLibraryProfile> = emptyList(),
     libraryStates: Map<String, RemoteLibraryState> = emptyMap(),
@@ -116,9 +118,11 @@ fun LibraryScreen(
     onRefreshLibraryServer: (libraryId: String, forceFullScan: Boolean) -> Unit = { _, _ -> },
     onPlayRemoteBook: (RemoteServerBook) -> Unit,
     onCopyRemoteBook: (RemoteServerBook) -> Unit,
+    onCancelSmbCopy: (topicId: String?, jobKey: String?) -> Unit = { _, _ -> },
     onRemoveHomeTracked: (String) -> Unit,
 ) {
     var currentTreePath by rememberSaveable(selectedSubTab, selectedLibraryId) { mutableStateOf("") }
+    var localTreePath by rememberSaveable { mutableStateOf("") }
     var isEditMode by rememberSaveable { mutableStateOf(false) }
     var selectedBookIds by rememberSaveable { mutableStateOf<List<String>>(emptyList()) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
@@ -159,18 +163,20 @@ fun LibraryScreen(
     val selectedBooks = remember(books, selectedSet) { books.filter { it.id in selectedSet } }
 
     val copyByKey = remember(smbCopyJobs) { smbCopyJobs.associateBy { it.key } }
-    val displayedRemoteBooks = remember(remoteServerBooks, serverOnlyFolders, serverSortOrder, remoteSearchQuery) {
+    val displayedRemoteBooks = remember(remoteServerBooks, serverOnlyFolders, serverSortOrder, serverSortAscending, remoteSearchQuery) {
         RemoteServerBooksHelper.filterAndSort(
             books = remoteServerBooks,
             onlyFolders = serverOnlyFolders,
             sortOrder = serverSortOrder,
             query = remoteSearchQuery,
+            sortAscending = serverSortAscending,
         )
     }
     val displayedLibraryBooks = remember(
         activeLibraryState?.books,
         serverOnlyFolders,
         serverSortOrder,
+        serverSortAscending,
         remoteSearchQuery,
     ) {
         RemoteServerBooksHelper.filterAndSort(
@@ -178,11 +184,30 @@ fun LibraryScreen(
             onlyFolders = serverOnlyFolders,
             sortOrder = serverSortOrder,
             query = remoteSearchQuery,
+            sortAscending = serverSortAscending,
         )
     }
 
-    BackHandler(enabled = selectedSubTab != 0 && browserMode == LibraryBrowserMode.TREE && remoteSearchQuery.isBlank() && currentTreePath.isNotEmpty()) {
-        currentTreePath = currentTreePath.substringBeforeLast('\\', "")
+    val localFolderLevel = remember(books, localTreePath, browserMode, selectedSubTab) {
+        if (selectedSubTab == 0 && browserMode == LibraryBrowserMode.TREE && books.isNotEmpty()) {
+            LocalFolderBrowser.buildLevel(books, localTreePath)
+        } else {
+            null
+        }
+    }
+
+    BackHandler(
+        enabled = browserMode == LibraryBrowserMode.TREE && (
+            (selectedSubTab == 0 && localTreePath.isNotEmpty()) ||
+                (selectedSubTab != 0 && remoteSearchQuery.isBlank() && currentTreePath.isNotEmpty())
+            ),
+    ) {
+        if (selectedSubTab == 0) {
+            val crumbs = localFolderLevel?.breadcrumbs.orEmpty()
+            localTreePath = if (crumbs.size >= 2) crumbs[crumbs.size - 2].second else ""
+        } else {
+            currentTreePath = currentTreePath.substringBeforeLast('\\', "")
+        }
     }
 
     val topTabs = remember(serverTabLabel, enabledLibraries) {
@@ -395,14 +420,46 @@ fun LibraryScreen(
                     contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    items(books, key = { it.id }) { book ->
-                        val isChecked = selectedSet.contains(book.id)
-                        Card(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable {
+                    if (localFolderLevel != null) {
+                        item(key = "local_breadcrumbs") {
+                            FolderBreadcrumbsBar(
+                                rootLabel = "Телефон",
+                                breadcrumbs = localFolderLevel.breadcrumbs,
+                                onNavigateToPath = { localTreePath = it },
+                            )
+                        }
+                        if (localFolderLevel.folders.isNotEmpty()) {
+                            items(
+                                localFolderLevel.folders,
+                                key = { "local_dir_${it.path}" },
+                            ) { folder ->
+                                RemoteFolderRowCard(
+                                    folder = folder,
+                                    onClick = { localTreePath = folder.path },
+                                )
+                            }
+                        }
+                        if (localFolderLevel.folders.isEmpty() && localFolderLevel.books.isEmpty()) {
+                            item {
+                                Text(
+                                    text = "В этой папке нет книг",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(vertical = 12.dp),
+                                )
+                            }
+                        }
+                    }
+                    val displayedLocalBooks = localFolderLevel?.books ?: books
+                    if (displayedLocalBooks.isNotEmpty()) {
+                        items(displayedLocalBooks, key = { it.id }) { book ->
+                            LocalBookCard(
+                                book = book,
+                                isEditMode = isEditMode,
+                                isChecked = selectedSet.contains(book.id),
+                                onClick = {
                                     if (isEditMode) {
-                                        selectedBookIds = if (isChecked) {
+                                        selectedBookIds = if (selectedSet.contains(book.id)) {
                                             selectedBookIds - book.id
                                         } else {
                                             selectedBookIds + book.id
@@ -411,80 +468,8 @@ fun LibraryScreen(
                                         onPlayBook(book)
                                     }
                                 },
-                            shape = RoundedCornerShape(14.dp),
-                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                            elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(12.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                            ) {
-                                Box(modifier = Modifier.size(width = 60.dp, height = 84.dp)) {
-                                    BookCoverImage(
-                                        model = book.coverModel,
-                                        contentDescription = book.title,
-                                        modifier = Modifier.fillMaxSize(),
-                                    )
-                                    if (isEditMode) {
-                                        Box(
-                                            modifier = Modifier
-                                                .align(Alignment.TopStart)
-                                                .padding(3.dp)
-                                                .size(20.dp)
-                                                .clip(RoundedCornerShape(6.dp))
-                                                .background(
-                                                    if (isChecked) Color(0xFF2E7D32) else Color.Black.copy(alpha = 0.65f),
-                                                )
-                                                .border(
-                                                    width = 1.5.dp,
-                                                    color = if (isChecked) Color(0xFF81C784) else Color.White,
-                                                    shape = RoundedCornerShape(6.dp),
-                                                ),
-                                            contentAlignment = Alignment.Center,
-                                        ) {
-                                            if (isChecked) {
-                                                Icon(
-                                                    imageVector = Icons.Rounded.Check,
-                                                    contentDescription = null,
-                                                    tint = Color.White,
-                                                    modifier = Modifier.size(14.dp),
-                                                )
-                                            }
-                                        }
-                                    }
-                                }
-                                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                    Text(
-                                        text = book.title,
-                                        style = MaterialTheme.typography.titleSmall,
-                                        fontWeight = FontWeight.SemiBold,
-                                        maxLines = 2,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                    if (book.author.isNotBlank()) {
-                                        Text(
-                                            text = book.author,
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.primary,
-                                            maxLines = 1,
-                                        )
-                                    }
-                                    val posText = if (book.lastPositionMs > 0L) {
-                                        "Глава ${book.lastChapterIndex + 1}/${book.totalChapters} • ${formatDurationMs(book.lastPositionMs)}"
-                                    } else {
-                                        "Глав: ${book.totalChapters}"
-                                    }
-                                    Text(
-                                        text = posText,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
-                                }
-                                IconButton(onClick = { onPlayBook(book) }) {
-                                    Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, contentDescription = "Открыть плеер")
-                                }
-                            }
+                                onPlayClick = { onPlayBook(book) },
+                            )
                         }
                     }
                 }
@@ -503,13 +488,14 @@ fun LibraryScreen(
             val allSourceBooks = if (isServerTab) remoteServerBooks else activeLibraryState?.books.orEmpty()
             val displayedBooks = if (isServerTab) displayedRemoteBooks else displayedLibraryBooks
             val rootSubPath = remember(sourceUnc) { SmbWatchConfig.parsePath(sourceUnc)?.third.orEmpty() }
-            val folderLevel = remember(allSourceBooks, rootSubPath, currentTreePath, serverSortOrder, browserMode, remoteSearchQuery) {
+            val folderLevel = remember(allSourceBooks, rootSubPath, currentTreePath, serverSortOrder, serverSortAscending, browserMode, remoteSearchQuery) {
                 if (browserMode == LibraryBrowserMode.TREE && remoteSearchQuery.isBlank()) {
                     RemoteFolderBrowser.buildLevel(
                         books = allSourceBooks,
                         rootSubPath = rootSubPath,
                         currentPath = currentTreePath,
                         sortOrder = serverSortOrder,
+                        sortAscending = serverSortAscending,
                     )
                 } else {
                     null
@@ -557,6 +543,7 @@ fun LibraryScreen(
                         onSearchQueryChange = onRemoteSearchQueryChange,
                         onlyFolders = serverOnlyFolders,
                         sortOrder = serverSortOrder,
+                        sortAscending = serverSortAscending,
                         onOnlyFoldersChange = onServerOnlyFoldersChange,
                         onSortOrderChange = onServerSortOrderChange,
                         onRefresh = {
@@ -653,6 +640,7 @@ fun LibraryScreen(
                                 onPlayRemoteBook = { onPlayRemoteBook(remote) },
                                 onCopyRemoteBook = { onCopyRemoteBook(remote) },
                                 onGoToPhone = { onSubTabChange(0) },
+                                onCancelCopy = { onCancelSmbCopy(remote.matchedTopicId, RemoteServerBooksHelper.copyJobKey(remote)) },
                             )
                         }
                     }
@@ -680,6 +668,7 @@ fun LibraryScreen(
                             onPlayRemoteBook = { onPlayRemoteBook(remote) },
                             onCopyRemoteBook = { onCopyRemoteBook(remote) },
                             onGoToPhone = { onSubTabChange(0) },
+                            onCancelCopy = { onCancelSmbCopy(remote.matchedTopicId, RemoteServerBooksHelper.copyJobKey(remote)) },
                         )
                     }
                 } else if (sourceConfigured && !sourceScanning && sourceError == null) {
@@ -787,6 +776,95 @@ fun LibraryScreen(
                 }
             },
         )
+    }
+}
+
+@Composable
+private fun LocalBookCard(
+    book: LocalBook,
+    isEditMode: Boolean,
+    isChecked: Boolean,
+    onClick: () -> Unit,
+    onPlayClick: () -> Unit,
+) {
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick),
+        shape = RoundedCornerShape(14.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+    ) {
+        Row(
+            modifier = Modifier.padding(12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Box(modifier = Modifier.size(width = 60.dp, height = 84.dp)) {
+                BookCoverImage(
+                    model = book.coverModel,
+                    contentDescription = book.title,
+                    modifier = Modifier.fillMaxSize(),
+                )
+                if (isEditMode) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.TopStart)
+                            .padding(3.dp)
+                            .size(20.dp)
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(
+                                if (isChecked) Color(0xFF2E7D32) else Color.Black.copy(alpha = 0.65f),
+                            )
+                            .border(
+                                width = 1.5.dp,
+                                color = if (isChecked) Color(0xFF81C784) else Color.White,
+                                shape = RoundedCornerShape(6.dp),
+                            ),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        if (isChecked) {
+                            Icon(
+                                imageVector = Icons.Rounded.Check,
+                                contentDescription = null,
+                                tint = Color.White,
+                                modifier = Modifier.size(14.dp),
+                            )
+                        }
+                    }
+                }
+            }
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(
+                    text = book.title,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (book.author.isNotBlank()) {
+                    Text(
+                        text = book.author,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.primary,
+                        maxLines = 1,
+                    )
+                }
+                val posText = if (book.lastPositionMs > 0L) {
+                    "Глава ${book.lastChapterIndex + 1}/${book.totalChapters} • ${formatDurationMs(book.lastPositionMs)}"
+                } else {
+                    "Глав: ${book.totalChapters}"
+                }
+                Text(
+                    text = posText,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            IconButton(onClick = onPlayClick) {
+                Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, contentDescription = "Открыть плеер")
+            }
+        }
     }
 }
 

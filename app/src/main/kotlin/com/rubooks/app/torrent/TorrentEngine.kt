@@ -18,6 +18,7 @@ import com.rubooks.app.data.model.TorrentPolicyHelper
 import com.rubooks.app.data.model.TorrentSeedingMode
 import com.rubooks.app.data.model.TorrentStateLabel
 import com.rubooks.app.data.settings.SettingsRepository
+import com.rubooks.app.data.torrents.PhoneBookPathHelper
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -310,12 +311,19 @@ class TorrentEngine(
                 settingsRepository.defaultDownloadDir()
             }
         }
-        val safeTitle = book.title
-            .replace(Regex("[<>:\"/\\\\|?*]"), "_")
-            .replace(Regex("\\s+"), "_")
-            .take(70)
-            .trim('_')
-        val bookDir = File(rootDir, "${book.topicId}_${safeTitle.ifEmpty { hash.take(8) }}").apply {
+        val rawFields = runCatching { catalogRepository.getRawFieldsById(book.topicId) }.getOrNull()
+        val bookDir = PhoneBookPathHelper.resolveDirectory(
+            rootDir = rootDir,
+            phoneTemplateId = settings.phoneAudioTemplateId,
+            customTemplates = settings.pathTemplates,
+            missingPolicy = settings.missingValuePolicy,
+            catalogBook = book,
+            rawFields = rawFields,
+            fallbackTopicId = book.topicId,
+            fallbackTitle = book.title.ifBlank { hash.take(8) },
+            fallbackAuthor = book.author,
+            fallbackPerformer = book.performer,
+        ).apply {
             mkdirs()
         }
 

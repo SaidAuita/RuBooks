@@ -1,31 +1,39 @@
 from __future__ import annotations
 
+import argparse
 import shutil
 import sqlite3
 import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
+from functools import partial
 from io import BytesIO
 from pathlib import Path
 from PIL import Image
 
-SRC_DB = Path(r"c:\_CODE\Android\jabook\catalog\jabook_catalog.db")
-SRC_COVERS = Path(r"c:\_CODE\Android\jabook\catalog\covers")
+SRC_DIR_DEFAULT = Path(r"w:\_CODE_BIG\Audiobook_base\catalog")
+if not (SRC_DIR_DEFAULT / "jabook_catalog.db").is_file():
+    SRC_DIR_DEFAULT = Path(__file__).resolve().parent.parent / "catalog"
+if not (SRC_DIR_DEFAULT / "jabook_catalog.db").is_file():
+    SRC_DIR_DEFAULT = Path(r"c:\_CODE\Android\jabook\catalog")
 LLM_CACHE_DB = Path(r"c:\_CODE\Android\RuBooks\test_data\llm_descriptions_cache.db")
 OUT_DIR = Path(r"c:\_CODE\Android\RuBooks\releases")
+SRC_DB = SRC_DIR_DEFAULT / "jabook_catalog.db"
+SRC_COVERS = SRC_DIR_DEFAULT / "covers"
 OUT_CATALOG_DB = OUT_DIR / "rubooks_catalog.db"
 OUT_COVERS_DB = OUT_DIR / "covers.db"
+OUT_COVERS_400Q25_DB = OUT_DIR / "covers_400q25.db"
 
 
-def compress_to_webp_bytes(src_path: Path) -> tuple[str, bytes] | None:
+def compress_to_webp_bytes(src_path: Path, max_px: int = 240, quality: int = 10) -> tuple[str, bytes] | None:
     topic_id = src_path.stem
     try:
         with Image.open(src_path) as img:
             if img.mode not in ("RGB", "RGBA"):
                 img = img.convert("RGB")
-            img.thumbnail((240, 240), Image.Resampling.LANCZOS)
+            img.thumbnail((max_px, max_px), Image.Resampling.LANCZOS)
             buf = BytesIO()
-            img.save(buf, "WEBP", quality=10, method=6)
+            img.save(buf, "WEBP", quality=quality, method=6)
             data = buf.getvalue()
             if not data:
                 return None
@@ -34,12 +42,18 @@ def compress_to_webp_bytes(src_path: Path) -> tuple[str, bytes] | None:
         return None
 
 
-def build_covers_db() -> tuple[int, int, float]:
-    tmp_db = OUT_DIR / "covers.tmp.db"
-    for p in (tmp_db, OUT_COVERS_DB):
+def build_covers_db(
+    max_px: int = 240,
+    quality: int = 10,
+    out_path: Path = OUT_COVERS_DB,
+    page_size: int | None = None,
+) -> tuple[int, int, float]:
+    tmp_db = out_path.with_suffix(".tmp.db")
+    for p in (tmp_db, out_path):
         if p.exists():
             p.unlink()
 
+    effective_page_size = page_size or (16384 if max_px >= 360 else 8192)
     src_files = [
         p for p in SRC_COVERS.iterdir()
         if p.is_file() and not p.name.startswith(".") and p.suffix.lower() in (".jpg", ".jpeg", ".png", ".webp", ".gif")
@@ -49,10 +63,11 @@ def build_covers_db() -> tuple[int, int, float]:
     conn = sqlite3.connect(str(tmp_db))
     ok = 0
     err = 0
+    worker = partial(compress_to_webp_bytes, max_px=max_px, quality=quality)
     try:
         conn.executescript(
-            """
-            PRAGMA page_size = 8192;
+            f"""
+            PRAGMA page_size = {effective_page_size};
             PRAGMA journal_mode = OFF;
             PRAGMA synchronous = OFF;
             CREATE TABLE covers (
@@ -68,7 +83,7 @@ def build_covers_db() -> tuple[int, int, float]:
 
         batch: list[tuple[str, bytes]] = []
         with ThreadPoolExecutor(max_workers=8) as pool:
-            for item in pool.map(compress_to_webp_bytes, src_files, chunksize=32):
+            for item in pool.map(worker, src_files, chunksize=32):
                 if item is None:
                     err += 1
                     continue
@@ -87,8 +102,8 @@ def build_covers_db() -> tuple[int, int, float]:
             "INSERT OR REPLACE INTO covers_meta(key, value) VALUES (?, ?)",
             [
                 ("count", str(ok)),
-                ("quality", "10"),
-                ("max_px", "240"),
+                ("quality", str(quality)),
+                ("max_px", str(max_px)),
                 ("format", "webp"),
                 ("built_at", built_at),
             ],
@@ -100,12 +115,12 @@ def build_covers_db() -> tuple[int, int, float]:
     finally:
         conn.close()
 
-    shutil.move(str(tmp_db), str(OUT_COVERS_DB))
-    mb = OUT_COVERS_DB.stat().st_size / (1024 * 1024)
+    shutil.move(str(tmp_db), str(out_path))
+    mb = out_path.stat().st_size / (1024 * 1024)
     return ok, err, mb
 
 
-def build_catalog_db(covers_count: int) -> dict[str, int | float]:
+def build_catalog_db(covers_count: int, base_epoch: str = "") -> dict[str, int | float]:
     tmp_db = OUT_DIR / "rubooks_catalog.tmp.db"
     for p in (tmp_db, OUT_CATALOG_DB):
         if p.exists():
@@ -159,10 +174,13 @@ def build_catalog_db(covers_count: int) -> dict[str, int | float]:
                 llm_applied = len(cached_rows)
 
         built_at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        effective_epoch = base_epoch.strip() or datetime.now(timezone.utc).strftime("%Y-%m")
         conn.executemany(
             "INSERT OR REPLACE INTO catalog_meta(key, value) VALUES (?, ?)",
             [
                 ("built_at", built_at),
+                ("base_epoch", effective_epoch),
+                ("applied_patches", ""),
                 ("total_books", str(total)),
                 ("enriched_books", str(enriched)),
                 ("with_magnet", str(with_magnet)),
@@ -189,14 +207,72 @@ def build_catalog_db(covers_count: int) -> dict[str, int | float]:
 
 
 def main() -> None:
+    parser = argparse.ArgumentParser(description="Package RuBooks catalog and covers databases")
+    parser.add_argument(
+        "--only-covers-400q25",
+        action="store_true",
+        help="Build only covers_400q25.db (400px, WebP q=25) leaving covers.db and rubooks_catalog.db intact",
+    )
+    parser.add_argument(
+        "--with-400q25",
+        action="store_true",
+        help="Also build covers_400q25.db in addition to standard covers.db + rubooks_catalog.db",
+    )
+    parser.add_argument(
+        "--catalog-dir",
+        default="",
+        help="Override catalog dir (containing jabook_catalog.db and covers/)",
+    )
+    parser.add_argument(
+        "--out-dir",
+        default="",
+        help="Override output directory for packaged .db files",
+    )
+    parser.add_argument(
+        "--epoch",
+        default=datetime.now(timezone.utc).strftime("%Y-%m"),
+        help="Base epoch identifier written to catalog_meta['base_epoch'] (default: YYYY-MM)",
+    )
+    args = parser.parse_args()
+
+    global SRC_DB, SRC_COVERS, OUT_DIR, OUT_CATALOG_DB, OUT_COVERS_DB, OUT_COVERS_400Q25_DB
+    if args.catalog_dir:
+        cdir = Path(args.catalog_dir).resolve()
+        SRC_DB = cdir / "jabook_catalog.db"
+        SRC_COVERS = cdir / "covers"
+    if args.out_dir:
+        OUT_DIR = Path(args.out_dir).resolve()
+        OUT_CATALOG_DB = OUT_DIR / "rubooks_catalog.db"
+        OUT_COVERS_DB = OUT_DIR / "covers.db"
+        OUT_COVERS_400Q25_DB = OUT_DIR / "covers_400q25.db"
+
     OUT_DIR.mkdir(parents=True, exist_ok=True)
     t0 = time.monotonic()
+
+    if args.only_covers_400q25:
+        print("Packaging covers_400q25.db (WebP 400px q=25)...")
+        ok, err, covers_mb = build_covers_db(max_px=400, quality=25, out_path=OUT_COVERS_400Q25_DB)
+        dt = time.monotonic() - t0
+        print(f"covers_400q25.db ready: count={ok}, errors={err}, size={covers_mb:.2f} MB (time {dt:.1f}s)")
+        return
+
     print("Packaging covers.db (WebP 240px q=10)...")
-    ok, err, covers_mb = build_covers_db()
+    ok, err, covers_mb = build_covers_db(max_px=240, quality=10, out_path=OUT_COVERS_DB)
     print(f"covers.db ready: count={ok}, errors={err}, size={covers_mb:.2f} MB")
 
+    if args.with_400q25:
+        print("Packaging covers_400q25.db (WebP 400px q=25)...")
+        ok2, err2, covers2_mb = build_covers_db(max_px=400, quality=25, out_path=OUT_COVERS_400Q25_DB)
+        print(f"covers_400q25.db ready: count={ok2}, errors={err2}, size={covers2_mb:.2f} MB")
+
     print("Packaging rubooks_catalog.db...")
-    stats = build_catalog_db(ok)
+    stats = build_catalog_db(ok, base_epoch=args.epoch)
+    try:
+        from build_monthly_update import init_watermark_from_catalog
+        wm_cnt = init_watermark_from_catalog(SRC_DB.parent, SRC_DB.parent / "export_watermark.db")
+        print(f"Updated export_watermark.db ({wm_cnt} topics).")
+    except Exception as wm_err:
+        print(f"Warning: could not refresh export_watermark.db: {wm_err}")
     dt = time.monotonic() - t0
     print(f"rubooks_catalog.db ready: {stats} (total time {dt:.1f}s)")
 

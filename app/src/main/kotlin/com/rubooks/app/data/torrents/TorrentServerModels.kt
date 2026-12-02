@@ -30,10 +30,17 @@ enum class TorrentClientType(
 }
 
 @Serializable
+enum class LocationDispatchMode(val titleRu: String, val shortRu: String) {
+    CLIENT_API("Торрент-клиент + папки по шаблону", "В папки"),
+    WATCH_FOLDER("Горячая папка (.torrent / .magnet)", "Горячая папка"),
+}
+
+@Serializable
 data class ManagedServerProfile(
     val id: String,
     val name: String,
     val clientType: TorrentClientType = TorrentClientType.QBITTORRENT,
+    val dispatchMode: LocationDispatchMode = LocationDispatchMode.CLIENT_API,
     val host: String = "",
     val port: Int = clientType.defaultPort,
     val useHttps: Boolean = clientType.defaultUseHttps,
@@ -46,7 +53,8 @@ data class ManagedServerProfile(
     val sendAsTorrentFile: Boolean = false,
     val audioTemplateId: String? = null,
     val ebookTemplateId: String? = null,
-    val enabledBookTypes: Set<BookMediaType> = setOf(BookMediaType.AUDIOBOOK, BookMediaType.EBOOK),
+    val enabledBookTypes: Set<BookMediaType> = setOf(BookMediaType.AUDIOBOOK),
+    val watchFolderUnc: String = "",
     val smbShareUnc: String = "",
     val smbUsername: String = "",
     val smbDomain: String = "",
@@ -57,10 +65,38 @@ data class ManagedServerProfile(
     val lastCheckedAtMs: Long = 0L,
 ) {
     val isValid: Boolean
-        get() = name.trim().isNotEmpty() &&
-            host.trim().isNotEmpty() &&
-            port in 1..65535 &&
-            libraryRootPath.trim().isNotEmpty()
+        get() {
+            val resolved = withInferredFields()
+            if (resolved.name.trim().isEmpty()) return false
+            return if (resolved.dispatchMode == LocationDispatchMode.WATCH_FOLDER) {
+                com.rubooks.app.data.settings.SmbWatchConfig.parsePath(resolved.watchFolderUnc) != null
+            } else {
+                resolved.host.trim().isNotEmpty() &&
+                    resolved.port in 1..65535 &&
+                    resolved.libraryRootPath.trim().isNotEmpty()
+            }
+        }
+
+    fun withInferredFields(): ManagedServerProfile {
+        val libUnc = com.rubooks.app.data.settings.SmbWatchConfig.parsePath(smbShareUnc)
+        val wfUnc = com.rubooks.app.data.settings.SmbWatchConfig.parsePath(watchFolderUnc)
+        val resolvedHost = host.trim().ifBlank { libUnc?.first ?: wfUnc?.first ?: "" }
+        val resolvedLibRoot = libraryRootPath.trim().ifBlank {
+            if (clientType == TorrentClientType.SYNOLOGY_DOWNLOAD_STATION && libUnc != null) {
+                listOf(libUnc.second, libUnc.third.replace('\\', '/').trim('/'))
+                    .filter { it.isNotEmpty() }
+                    .joinToString("/")
+            } else {
+                ""
+            }
+        }
+        val resolvedSmbUser = smbUsername.trim().ifBlank { username.trim() }
+        return copy(
+            host = resolvedHost,
+            libraryRootPath = resolvedLibRoot,
+            smbUsername = resolvedSmbUser,
+        )
+    }
 
     fun baseUrl(): String {
         val scheme = if (useHttps) "https" else "http"

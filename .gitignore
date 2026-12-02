@@ -24,6 +24,9 @@ releases/
 .tmp/
 tmp/
 screenshots_4pda/
+__pycache__/
+*.pyc
+tools/rubooks-settings-*.json
 
 # Local test databases, covers & snapshots (not for Git)
 test_data/

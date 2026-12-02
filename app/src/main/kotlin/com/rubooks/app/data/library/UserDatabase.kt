@@ -92,6 +92,7 @@ data class ManagedTorrentTaskRecord(
     val createdAtMs: Long = 0L,
     val completedAtMs: Long = 0L,
     val updatedAtMs: Long = 0L,
+    val localPath: String = "",
     @kotlinx.serialization.Transient val coverModel: Any? = null,
 )
 
@@ -169,7 +170,7 @@ class RemoteServerCacheStore(
     }
 }
 
-class UserDatabase(context: Context) : SQLiteOpenHelper(context, "rubooks_user.db", null, 8) {
+class UserDatabase(context: Context) : SQLiteOpenHelper(context, "rubooks_user.db", null, 9) {
     private val dbJson = Json {
         ignoreUnknownKeys = true
         encodeDefaults = true
@@ -281,7 +282,8 @@ class UserDatabase(context: Context) : SQLiteOpenHelper(context, "rubooks_user.d
                 error_message TEXT,
                 created_at_ms INTEGER NOT NULL DEFAULT 0,
                 completed_at_ms INTEGER NOT NULL DEFAULT 0,
-                updated_at_ms INTEGER NOT NULL DEFAULT 0
+                updated_at_ms INTEGER NOT NULL DEFAULT 0,
+                local_path TEXT NOT NULL DEFAULT ''
             )
             """.trimIndent(),
         )
@@ -295,6 +297,11 @@ class UserDatabase(context: Context) : SQLiteOpenHelper(context, "rubooks_user.d
         if (oldVersion < 7) {
             runCatching {
                 db.execSQL("ALTER TABLE saved_torrents ADD COLUMN is_finished INTEGER NOT NULL DEFAULT 0")
+            }
+        }
+        if (oldVersion < 9) {
+            runCatching {
+                db.execSQL("ALTER TABLE managed_torrent_tasks ADD COLUMN local_path TEXT NOT NULL DEFAULT ''")
             }
         }
     }
@@ -593,6 +600,10 @@ class UserDatabase(context: Context) : SQLiteOpenHelper(context, "rubooks_user.d
             """.trimIndent(),
             arrayOf<Any?>(System.currentTimeMillis(), folderPath, bookId),
         )
+        writableDatabase.execSQL(
+            "UPDATE managed_torrent_tasks SET local_path = '' WHERE local_path = ? OR topic_id = ?",
+            arrayOf<Any?>(folderPath, bookId),
+        )
     }
 
     suspend fun onLocalBookMoved(oldFolderPath: String, newFolderPath: String) = withContext(Dispatchers.IO) {
@@ -603,6 +614,18 @@ class UserDatabase(context: Context) : SQLiteOpenHelper(context, "rubooks_user.d
         writableDatabase.execSQL(
             "UPDATE home_books SET local_path = ?, updated_at = ? WHERE local_path = ?",
             arrayOf<Any?>(newFolderPath, System.currentTimeMillis(), oldFolderPath),
+        )
+        writableDatabase.execSQL(
+            "UPDATE managed_torrent_tasks SET local_path = ? WHERE local_path = ?",
+            arrayOf<Any?>(newFolderPath, oldFolderPath),
+        )
+    }
+
+    suspend fun updateManagedTaskLocalPath(topicId: String, localPath: String) = withContext(Dispatchers.IO) {
+        if (topicId.isBlank()) return@withContext
+        writableDatabase.execSQL(
+            "UPDATE managed_torrent_tasks SET local_path = ?, updated_at_ms = ? WHERE topic_id = ?",
+            arrayOf<Any?>(localPath, System.currentTimeMillis(), topicId),
         )
     }
 
@@ -616,9 +639,9 @@ class UserDatabase(context: Context) : SQLiteOpenHelper(context, "rubooks_user.d
                 template_id, relative_path, target_save_path, content_path, smb_relative_path,
                 files_json, total_bytes, downloaded_bytes, progress, download_speed, upload_speed,
                 num_seeds, num_peers, status, is_dispatched, error_message,
-                created_at_ms, completed_at_ms, updated_at_ms
+                created_at_ms, completed_at_ms, updated_at_ms, local_path
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(task_uid) DO UPDATE SET
                 remote_task_id = CASE WHEN excluded.remote_task_id != '' THEN excluded.remote_task_id ELSE managed_torrent_tasks.remote_task_id END,
                 info_hash = CASE WHEN excluded.info_hash != '' THEN excluded.info_hash ELSE managed_torrent_tasks.info_hash END,
@@ -636,7 +659,8 @@ class UserDatabase(context: Context) : SQLiteOpenHelper(context, "rubooks_user.d
                 is_dispatched = excluded.is_dispatched,
                 error_message = excluded.error_message,
                 completed_at_ms = CASE WHEN excluded.completed_at_ms > 0 THEN excluded.completed_at_ms ELSE managed_torrent_tasks.completed_at_ms END,
-                updated_at_ms = excluded.updated_at_ms
+                updated_at_ms = excluded.updated_at_ms,
+                local_path = CASE WHEN excluded.local_path != '' THEN excluded.local_path ELSE managed_torrent_tasks.local_path END
             """.trimIndent(),
             arrayOf<Any?>(
                 record.taskUid,
@@ -670,6 +694,7 @@ class UserDatabase(context: Context) : SQLiteOpenHelper(context, "rubooks_user.d
                 record.createdAtMs,
                 record.completedAtMs,
                 record.updatedAtMs,
+                record.localPath,
             ),
         )
     }
@@ -683,7 +708,7 @@ class UserDatabase(context: Context) : SQLiteOpenHelper(context, "rubooks_user.d
                    template_id, relative_path, target_save_path, content_path, smb_relative_path,
                    files_json, total_bytes, downloaded_bytes, progress, download_speed, upload_speed,
                    num_seeds, num_peers, status, is_dispatched, error_message,
-                   created_at_ms, completed_at_ms, updated_at_ms
+                   created_at_ms, completed_at_ms, updated_at_ms, local_path
             FROM managed_torrent_tasks
             ORDER BY created_at_ms DESC
             """.trimIndent(),
@@ -732,6 +757,7 @@ class UserDatabase(context: Context) : SQLiteOpenHelper(context, "rubooks_user.d
                     createdAtMs = c.getLong(28),
                     completedAtMs = c.getLong(29),
                     updatedAtMs = c.getLong(30),
+                    localPath = c.getString(31).orEmpty(),
                 )
             }
         }

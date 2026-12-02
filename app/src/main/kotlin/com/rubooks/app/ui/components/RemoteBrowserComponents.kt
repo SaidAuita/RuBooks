@@ -3,6 +3,7 @@ package com.rubooks.app.ui.components
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -30,6 +31,7 @@ import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -146,6 +148,7 @@ fun RemoteSourceHeaderCard(
     onSearchQueryChange: (String) -> Unit,
     onlyFolders: Boolean,
     sortOrder: ServerBookSortOrder,
+    sortAscending: Boolean = false,
     onOnlyFoldersChange: (Boolean) -> Unit,
     onSortOrderChange: (ServerBookSortOrder) -> Unit,
     onRefresh: () -> Unit,
@@ -246,6 +249,7 @@ fun RemoteSourceHeaderCard(
                 ServerBooksFilterBar(
                     onlyFolders = onlyFolders,
                     sortOrder = sortOrder,
+                    sortAscending = sortAscending,
                     onOnlyFoldersChange = onOnlyFoldersChange,
                     onSortOrderChange = onSortOrderChange,
                 )
@@ -402,14 +406,18 @@ fun RemoteBookActionRow(
     onPlayRemoteBook: () -> Unit,
     onCopyRemoteBook: () -> Unit,
     onGoToPhone: () -> Unit,
+    onCancelCopy: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
+    val isDark = isSystemInDarkTheme()
+    val wifiGreen = if (isDark) Color(0xFF81C784) else Color(0xFF2E7D32)
     Row(
         modifier = modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Button(
+        OutlinedButton(
             onClick = onPlayRemoteBook,
+            colors = ButtonDefaults.outlinedButtonColors(contentColor = wifiGreen),
             modifier = Modifier.weight(1f),
             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
         ) {
@@ -426,6 +434,22 @@ fun RemoteBookActionRow(
                 Icon(Icons.Rounded.CheckCircle, contentDescription = null, modifier = Modifier.size(16.dp))
                 Spacer(Modifier.width(4.dp))
                 Text("На телефоне", maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+        } else if (isCopying && onCancelCopy != null) {
+            OutlinedButton(
+                onClick = onCancelCopy,
+                colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.7f)),
+                modifier = Modifier.weight(1f),
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+            ) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(14.dp),
+                    strokeWidth = 2.dp,
+                    color = MaterialTheme.colorScheme.error,
+                )
+                Spacer(Modifier.width(6.dp))
+                Text("Отмена", maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         } else {
             OutlinedButton(
@@ -455,6 +479,7 @@ fun RemoteBookCard(
     onPlayRemoteBook: () -> Unit,
     onCopyRemoteBook: () -> Unit,
     onGoToPhone: () -> Unit,
+    onCancelCopy: (() -> Unit)? = null,
 ) {
     val activeCopyJob = job?.takeIf { !it.isFinished && it.errorMessage == null }
     val isCopying = activeCopyJob != null
@@ -534,6 +559,7 @@ fun RemoteBookCard(
                 onPlayRemoteBook = onPlayRemoteBook,
                 onCopyRemoteBook = onCopyRemoteBook,
                 onGoToPhone = onGoToPhone,
+                onCancelCopy = onCancelCopy,
             )
         }
     }

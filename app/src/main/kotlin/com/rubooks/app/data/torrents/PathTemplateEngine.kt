@@ -6,77 +6,22 @@ package com.rubooks.app.data.torrents
  */
 object PathTemplateEngine {
     const val PRESET_AUTHOR_ID = "preset_author"
-    const val PRESET_GENRE_AUTHOR_ID = "preset_genre_author"
-    const val PRESET_YEAR_WRITTEN_ID = "preset_year_written"
-    const val PRESET_YEAR_AUTHOR_ID = "preset_year_author"
-    const val PRESET_SERIES_ID = "preset_series"
-    const val PRESET_TYPE_GENRE_ID = "preset_type_genre"
-    const val PRESET_AUTHOR_READER_ID = "preset_author_reader"
-    const val PRESET_FLAT_ID = "preset_flat"
-    const val PRESET_EBOOKS_ID = "preset_ebooks"
+    const val PRESET_PHONE_AUTHOR_TITLE_READER_ID = "preset_phone_author_reader"
+    const val DEFAULT_CUSTOM_TEMPLATE_ID = "tpl_custom"
 
     val BUILTIN_PRESETS: List<PathTemplate> = listOf(
         PathTemplate(
             id = PRESET_AUTHOR_ID,
-            name = "1. По автору",
-            pattern = "AudioBooks/{author}/{title}",
+            name = "Оптимальная (Автор / Книга)",
+            pattern = "{author}/{title}",
             bookType = BookMediaType.AUDIOBOOK,
             isBuiltIn = true,
         ),
         PathTemplate(
-            id = PRESET_GENRE_AUTHOR_ID,
-            name = "2. По жанру и автору",
-            pattern = "AudioBooks/{genre}/{author}/{title}",
+            id = PRESET_PHONE_AUTHOR_TITLE_READER_ID,
+            name = "Для телефона (Автор / Книга [Чтец])",
+            pattern = "{author}/{title} [{reader}]",
             bookType = BookMediaType.AUDIOBOOK,
-            isBuiltIn = true,
-        ),
-        PathTemplate(
-            id = PRESET_YEAR_WRITTEN_ID,
-            name = "3. По году написания",
-            pattern = "AudioBooks/{year_written}/{title}",
-            bookType = BookMediaType.AUDIOBOOK,
-            isBuiltIn = true,
-        ),
-        PathTemplate(
-            id = PRESET_YEAR_AUTHOR_ID,
-            name = "4. По году и автору",
-            pattern = "AudioBooks/{year_written}/{author}/{title}",
-            bookType = BookMediaType.AUDIOBOOK,
-            isBuiltIn = true,
-        ),
-        PathTemplate(
-            id = PRESET_SERIES_ID,
-            name = "5. По серии",
-            pattern = "AudioBooks/{author}/{series}/{title}",
-            bookType = BookMediaType.AUDIOBOOK,
-            isBuiltIn = true,
-        ),
-        PathTemplate(
-            id = PRESET_TYPE_GENRE_ID,
-            name = "6. По типу и жанру",
-            pattern = "{type}/{genre}/{author}/{title}",
-            bookType = null,
-            isBuiltIn = true,
-        ),
-        PathTemplate(
-            id = PRESET_AUTHOR_READER_ID,
-            name = "7. По автору и чтецу",
-            pattern = "AudioBooks/{author}/{reader}/{title}",
-            bookType = BookMediaType.AUDIOBOOK,
-            isBuiltIn = true,
-        ),
-        PathTemplate(
-            id = PRESET_FLAT_ID,
-            name = "8. Плоская структура",
-            pattern = "AudioBooks/{author} - {title}",
-            bookType = BookMediaType.AUDIOBOOK,
-            isBuiltIn = true,
-        ),
-        PathTemplate(
-            id = PRESET_EBOOKS_ID,
-            name = "9. Электронные книги",
-            pattern = "EBooks/{genre}/{author}/{title}",
-            bookType = BookMediaType.EBOOK,
             isBuiltIn = true,
         ),
     )
@@ -86,11 +31,19 @@ object PathTemplateEngine {
     fun findTemplate(
         templateId: String?,
         customTemplates: List<PathTemplate>,
-        bookType: BookMediaType = BookMediaType.AUDIOBOOK,
+        @Suppress("UNUSED_PARAMETER") bookType: BookMediaType = BookMediaType.AUDIOBOOK,
+    ): PathTemplate {
+        val all = BUILTIN_PRESETS + customTemplates
+        return all.firstOrNull { it.id == templateId } ?: BUILTIN_PRESETS.first()
+    }
+
+    fun findPhoneTemplate(
+        templateId: String?,
+        customTemplates: List<PathTemplate>,
     ): PathTemplate {
         val all = BUILTIN_PRESETS + customTemplates
         return all.firstOrNull { it.id == templateId }
-            ?: if (bookType == BookMediaType.EBOOK) BUILTIN_PRESETS.last() else BUILTIN_PRESETS.first()
+            ?: BUILTIN_PRESETS.first { it.id == PRESET_PHONE_AUTHOR_TITLE_READER_ID }
     }
 
     fun render(
@@ -229,8 +182,10 @@ object PathTemplateEngine {
             }
             ""
         }
-        // Tidy dangling separators around skipped placeholders inside composite segments (e.g. "Author - " or "01. ")
+        // Tidy empty bracket pairs and dangling separators around skipped placeholders (e.g. "Book []" or "Author - ")
         val tidy = replaced
+            .replace(Regex("\\[\\s*]"), "")
+            .replace(Regex("\\(\\s*\\)"), "")
             .replace(Regex("^\\s*[-–—.,•]+\\s*"), "")
             .replace(Regex("\\s*[-–—.,•]+\\s*$"), "")
             .replace(Regex("\\s{2,}"), " ")

@@ -83,6 +83,7 @@ import com.rubooks.app.data.model.CatalogCategoryHelper
 import com.rubooks.app.data.model.CatalogDownloadState
 import com.rubooks.app.data.model.CatalogSearchScope
 import com.rubooks.app.data.model.CatalogStats
+import com.rubooks.app.data.model.CoversQualityPreset
 import com.rubooks.app.data.model.HomeBookStatus
 import com.rubooks.app.data.model.HomeTrackedBook
 import com.rubooks.app.data.model.LiveSeedersResult
@@ -94,6 +95,7 @@ import com.rubooks.app.data.torrents.DownloadIntegrationMode
 import com.rubooks.app.data.torrents.ManagedServerProfile
 import com.rubooks.app.data.torrents.ManagedTaskStatus
 import com.rubooks.app.ui.components.BookCoverImage
+import com.rubooks.app.ui.components.CoversQualitySelector
 import com.rubooks.app.ui.components.RemoteBookActionRow
 import com.rubooks.app.ui.components.SeedersBadge
 import com.rubooks.app.ui.components.formatSmbCopyStatus
@@ -128,6 +130,8 @@ fun CatalogScreen(
     onCheckBookSeeders: (CatalogBook) -> Unit,
     onBookClick: (CatalogBook) -> Unit,
     onPickDatabase: () -> Unit,
+    preferredCoversQuality: CoversQualityPreset = CoversQualityPreset.STANDARD,
+    onPreferredCoversQualityChange: (CoversQualityPreset) -> Unit = {},
     onDownloadDatabaseWithCovers: () -> Unit,
     onDownloadDatabaseWithoutCovers: () -> Unit,
 ) {
@@ -351,13 +355,18 @@ fun CatalogScreen(
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                             }
+                            CoversQualitySelector(
+                                selected = preferredCoversQuality,
+                                release = downloadState.availableRelease,
+                                onSelect = onPreferredCoversQualityChange,
+                            )
                             Button(
                                 onClick = onDownloadDatabaseWithCovers,
                                 modifier = Modifier.fillMaxWidth(),
                             ) {
                                 Icon(Icons.Rounded.CloudDownload, contentDescription = null)
                                 Spacer(Modifier.width(8.dp))
-                                Text("Скачать базу + обложки")
+                                Text("Скачать базу + ${preferredCoversQuality.shortTitleRu}")
                             }
                             OutlinedButton(
                                 onClick = onDownloadDatabaseWithoutCovers,
@@ -598,6 +607,35 @@ private fun formatPeersSourceNote(seeders: Int, source: String): String = when {
     else -> " ($source)"
 }
 
+@Composable
+private fun ClickableSearchFieldRow(
+    text: String,
+    textStyle: androidx.compose.ui.text.TextStyle,
+    searchContentDescription: String,
+    onClick: () -> Unit,
+) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        modifier = Modifier
+            .clickable(onClick = onClick)
+            .padding(vertical = 2.dp),
+    ) {
+        Text(
+            text = text,
+            style = textStyle,
+            color = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.weight(1f, fill = false),
+        )
+        Icon(
+            imageVector = Icons.Rounded.Search,
+            contentDescription = searchContentDescription,
+            tint = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.size(14.dp),
+        )
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun BookDetailSheet(
@@ -628,8 +666,10 @@ fun BookDetailSheet(
     onRetryManagedTask: (String) -> Unit = {},
     onCopyManagedTask: (String) -> Unit = {},
     onPlayManagedTask: (String) -> Unit = {},
+    onCancelCopy: (topicId: String?, jobKey: String?) -> Unit = { _, _ -> },
     onGoToPhoneLibrary: () -> Unit = {},
     onSearchByPerformer: (String) -> Unit = {},
+    onSearchByAuthor: (String) -> Unit = {},
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var selectedManagedServerId by remember(book.topicId, activeManagedServerId, managedServers) {
@@ -696,37 +736,26 @@ fun BookDetailSheet(
                         fontWeight = FontWeight.Bold,
                     )
                     if (book.author.isNotBlank()) {
-                        Text(
+                        ClickableSearchFieldRow(
                             text = book.author,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.primary,
+                            textStyle = MaterialTheme.typography.bodyMedium,
+                            searchContentDescription = "Найти книги этого автора",
+                            onClick = { onSearchByAuthor(book.author) },
                         )
-                    }
-                    if (book.performer.isNotBlank()) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
-                            modifier = Modifier.clickable { onSearchByPerformer(book.performer) },
-                        ) {
-                            Text(
-                                text = "Читает: ${book.performer}",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.weight(1f, fill = false),
-                            )
-                            Icon(
-                                imageVector = Icons.Rounded.Search,
-                                contentDescription = "Найти книги этого чтеца",
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(14.dp),
-                            )
-                        }
                     }
                     Text(
                         text = CatalogCategoryHelper.formatDisplayName(book.category),
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
+                    if (book.performer.isNotBlank()) {
+                        ClickableSearchFieldRow(
+                            text = "Читает: ${book.performer}",
+                            textStyle = MaterialTheme.typography.bodySmall,
+                            searchContentDescription = "Найти книги этого чтеца",
+                            onClick = { onSearchByPerformer(book.performer) },
+                        )
+                    }
                     if (book.size.isNotBlank()) {
                         Text(
                             text = book.size,
@@ -874,36 +903,39 @@ fun BookDetailSheet(
                     Text("Воспроизвести")
                 }
             } else if (book.hasMagnet) {
+                val isDark = isSystemInDarkTheme()
+                val sentGreenBg = if (isDark) Color(0xFF132E22) else Color(0xFFDFF5E3)
+                val sentGreenFg = if (isDark) Color(0xFF81C784) else Color(0xFF1B5E20)
+                val sentGreenBorder = if (isDark) Color(0xFF2E6F4E) else Color(0xFF81C784)
+                val errRedBg = Color(0xFFFFEBEE)
+                val errRedFg = Color(0xFFB71C1C)
+                val errRedBorder = Color(0xFFE57373)
+
                 Column(
                     modifier = Modifier.fillMaxWidth(),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Button(
+                    OutlinedButton(
                         onClick = {
                             onStartDownload(book)
                             onDismiss()
                         },
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = sentGreenFg),
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))
                         Text("Скачать на телефон")
                     }
-                    val isDark = isSystemInDarkTheme()
-                    val sentGreenBg = if (isDark) Color(0xFF132E22) else Color(0xFFDFF5E3)
-                    val sentGreenFg = if (isDark) Color(0xFF81C784) else Color(0xFF1B5E20)
-                    val sentGreenBorder = if (isDark) Color(0xFF2E6F4E) else Color(0xFF81C784)
-                    val errRedBg = Color(0xFFFFEBEE)
-                    val errRedFg = Color(0xFFB71C1C)
-                    val errRedBorder = Color(0xFFE57373)
 
                     when {
                         integrationMode == DownloadIntegrationMode.DISABLED_REMOTE -> Unit
-                        integrationMode == DownloadIntegrationMode.MANAGED_TORRENT_CLIENT -> {
+                        managedServers.isNotEmpty() -> {
                             val selectedSrv = managedServers.firstOrNull { it.id == selectedManagedServerId }
                                 ?: managedServers.firstOrNull()
                             val activeTask = managedTasksForBook.firstOrNull { it.serverId == selectedSrv?.id }
                                 ?: managedTasksForBook.firstOrNull()
+                            val isSelectedWatchFolder = selectedSrv?.dispatchMode == com.rubooks.app.data.torrents.LocationDispatchMode.WATCH_FOLDER
 
                             if (managedServers.size >= 2) {
                                 Row(
@@ -932,6 +964,121 @@ fun BookDetailSheet(
                                         Text("Отправка на сервер...")
                                     }
                                 }
+                                isSelectedWatchFolder && selectedSrv != null && (activeTask == null || !activeTask.isDispatched) -> {
+                                    val locLabel = selectedSrv.name.ifBlank { watchHostLabel }
+                                    when {
+                                        sendingError != null -> {
+                                            OutlinedButton(
+                                                onClick = { onDispatchManagedBook(book, selectedSrv.id, false) },
+                                                colors = ButtonDefaults.outlinedButtonColors(
+                                                    containerColor = errRedBg,
+                                                    contentColor = errRedFg,
+                                                ),
+                                                border = BorderStroke(1.dp, errRedBorder),
+                                                modifier = Modifier.fillMaxWidth(),
+                                            ) {
+                                                Icon(Icons.Rounded.ErrorOutline, contentDescription = null, modifier = Modifier.size(18.dp))
+                                                Spacer(Modifier.width(6.dp))
+                                                Text("Повторить (${selectedSrv.name})")
+                                            }
+                                            Text(sendingError, style = MaterialTheme.typography.labelSmall, color = errRedFg)
+                                        }
+                                        isFetchingFromServer || (smbCopyJob != null && !smbCopyJob.isFinished && smbCopyJob.errorMessage == null) || homeTracked?.status == HomeBookStatus.COPYING -> {
+                                            val activeLabel = when {
+                                                smbCopyJob != null && smbCopyJob.copiedBytes > 0L ->
+                                                    "Копируется: ${(smbCopyJob.progress * 100).toInt()}%"
+                                                smbCopyJob != null -> "Подключаюсь к $locLabel..."
+                                                isFetchingFromServer -> "Поиск книги на $locLabel..."
+                                                else -> "Копируется на телефон..."
+                                            }
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                            ) {
+                                                OutlinedButton(
+                                                    onClick = {},
+                                                    enabled = false,
+                                                    colors = ButtonDefaults.outlinedButtonColors(
+                                                        containerColor = sentGreenBg,
+                                                        disabledContainerColor = sentGreenBg,
+                                                        disabledContentColor = sentGreenFg,
+                                                    ),
+                                                    border = BorderStroke(1.dp, sentGreenBorder),
+                                                    modifier = Modifier.weight(1f),
+                                                ) {
+                                                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = sentGreenFg)
+                                                    Spacer(Modifier.width(8.dp))
+                                                    Text(activeLabel, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                }
+                                                OutlinedButton(
+                                                    onClick = { onCancelCopy(book.topicId, smbCopyJob?.key) },
+                                                    colors = ButtonDefaults.outlinedButtonColors(contentColor = errRedFg),
+                                                    border = BorderStroke(1.dp, errRedBorder),
+                                                ) {
+                                                    Text("Отмена")
+                                                }
+                                            }
+                                            if (smbCopyJob != null && smbCopyJob.errorMessage == null) {
+                                                LinearProgressIndicator(progress = { smbCopyJob.progress }, modifier = Modifier.fillMaxWidth())
+                                                Text(formatSmbCopyStatus(smbCopyJob), style = MaterialTheme.typography.labelSmall, color = sentGreenFg)
+                                            }
+                                        }
+                                        homeTracked?.status == HomeBookStatus.READY_ON_SERVER -> {
+                                            Button(
+                                                onClick = { onFetchFromHomeServer(book) },
+                                                colors = ButtonDefaults.buttonColors(
+                                                    containerColor = Color(0xFFC8E6C9),
+                                                    contentColor = sentGreenFg,
+                                                ),
+                                                modifier = Modifier.fillMaxWidth(),
+                                            ) {
+                                                Icon(Icons.Rounded.CloudDownload, contentDescription = null, modifier = Modifier.size(18.dp))
+                                                Spacer(Modifier.width(6.dp))
+                                                Text("Забрать с $locLabel")
+                                            }
+                                            smbCopyJob?.errorMessage?.let { copyErr ->
+                                                Text(copyErr, style = MaterialTheme.typography.labelSmall, color = errRedFg)
+                                            }
+                                        }
+                                        homeTracked != null -> {
+                                            val label = when (homeTracked.status) {
+                                                HomeBookStatus.SENT -> "Отправлено на $locLabel (горячая папка)"
+                                                HomeBookStatus.COPYING -> "Копируется на телефон..."
+                                                HomeBookStatus.COPIED_TO_PHONE -> "На телефоне"
+                                                HomeBookStatus.READY_ON_SERVER -> "Забрать с $locLabel"
+                                            }
+                                            OutlinedButton(
+                                                onClick = { onDispatchManagedBook(book, selectedSrv.id, false) },
+                                                colors = ButtonDefaults.outlinedButtonColors(
+                                                    containerColor = sentGreenBg,
+                                                    contentColor = sentGreenFg,
+                                                ),
+                                                border = BorderStroke(1.dp, sentGreenBorder),
+                                                modifier = Modifier.fillMaxWidth(),
+                                            ) {
+                                                Icon(
+                                                    imageVector = if (homeTracked.status == HomeBookStatus.COPIED_TO_PHONE) Icons.Rounded.CheckCircle else Icons.Rounded.Check,
+                                                    contentDescription = null,
+                                                    modifier = Modifier.size(18.dp),
+                                                )
+                                                Spacer(Modifier.width(6.dp))
+                                                Text(label)
+                                            }
+                                        }
+                                        else -> {
+                                            OutlinedButton(
+                                                onClick = { onDispatchManagedBook(book, selectedSrv.id, false) },
+                                                colors = ButtonDefaults.outlinedButtonColors(contentColor = sentGreenFg),
+                                                modifier = Modifier.fillMaxWidth(),
+                                            ) {
+                                                Icon(Icons.Rounded.CloudUpload, contentDescription = null, modifier = Modifier.size(18.dp))
+                                                Spacer(Modifier.width(6.dp))
+                                                Text("На ${selectedSrv.name} (горячая папка)")
+                                            }
+                                        }
+                                    }
+                                }
                                 activeTask != null && (activeTask.status == ManagedTaskStatus.COMPLETED || activeTask.status == ManagedTaskStatus.SEEDING) && activeTask.isDispatched -> {
                                     Surface(
                                         color = sentGreenBg,
@@ -947,16 +1094,46 @@ fun BookDetailSheet(
                                         )
                                     }
                                     if (selectedSrv?.smbShareUnc?.isNotBlank() == true) {
+                                        val isManagedCopying = isFetchingFromServer ||
+                                            (smbCopyJob != null && !smbCopyJob.isFinished && smbCopyJob.errorMessage == null)
+                                        val managedCopyErr = smbCopyJob?.errorMessage ?: sendingError
                                         RemoteBookActionRow(
-                                            isCopying = false,
-                                            isCopied = localMatch != null,
+                                            isCopying = isManagedCopying,
+                                            isCopied = smbCopyJob?.isFinished == true && smbCopyJob.errorMessage == null,
                                             onPlayRemoteBook = { onPlayManagedTask(activeTask.taskUid) },
                                             onCopyRemoteBook = { onCopyManagedTask(activeTask.taskUid) },
                                             onGoToPhone = {
                                                 onDismiss()
                                                 onGoToPhoneLibrary()
                                             },
+                                            onCancelCopy = { onCancelCopy(book.topicId, smbCopyJob?.key) },
                                         )
+                                        if (isManagedCopying) {
+                                            if (smbCopyJob != null) {
+                                                LinearProgressIndicator(
+                                                    progress = { smbCopyJob.progress },
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                )
+                                                Text(
+                                                    text = formatSmbCopyStatus(smbCopyJob),
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = sentGreenFg,
+                                                )
+                                            } else {
+                                                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                                                Text(
+                                                    text = "Подключение к SMB и подготовка файлов...",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = sentGreenFg,
+                                                )
+                                            }
+                                        } else if (managedCopyErr != null) {
+                                            Text(
+                                                text = managedCopyErr,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = errRedFg,
+                                            )
+                                        }
                                     }
                                 }
                                 activeTask != null && (activeTask.status == ManagedTaskStatus.ERROR || !activeTask.isDispatched) -> {
@@ -1009,6 +1186,7 @@ fun BookDetailSheet(
                                                 onDispatchManagedBook(book, selectedSrv.id, false)
                                             }
                                         },
+                                        colors = ButtonDefaults.outlinedButtonColors(contentColor = sentGreenFg),
                                         modifier = Modifier.fillMaxWidth(),
                                     ) {
                                         Icon(Icons.Rounded.CloudUpload, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -1060,24 +1238,37 @@ fun BookDetailSheet(
                                 isFetchingFromServer -> "Поиск книги на $watchHostLabel..."
                                 else -> "Копируется на телефон..."
                             }
-                            OutlinedButton(
-                                onClick = { },
-                                enabled = false,
-                                colors = ButtonDefaults.outlinedButtonColors(
-                                    containerColor = sentGreenBg,
-                                    disabledContainerColor = sentGreenBg,
-                                    disabledContentColor = sentGreenFg,
-                                ),
-                                border = BorderStroke(1.dp, sentGreenBorder),
+                            Row(
                                 modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(16.dp),
-                                    strokeWidth = 2.dp,
-                                    color = sentGreenFg,
-                                )
-                                Spacer(Modifier.width(8.dp))
-                                Text(activeLabel)
+                                OutlinedButton(
+                                    onClick = { },
+                                    enabled = false,
+                                    colors = ButtonDefaults.outlinedButtonColors(
+                                        containerColor = sentGreenBg,
+                                        disabledContainerColor = sentGreenBg,
+                                        disabledContentColor = sentGreenFg,
+                                    ),
+                                    border = BorderStroke(1.dp, sentGreenBorder),
+                                    modifier = Modifier.weight(1f),
+                                ) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(16.dp),
+                                        strokeWidth = 2.dp,
+                                        color = sentGreenFg,
+                                    )
+                                    Spacer(Modifier.width(8.dp))
+                                    Text(activeLabel, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                                OutlinedButton(
+                                    onClick = { onCancelCopy(book.topicId, smbCopyJob?.key) },
+                                    colors = ButtonDefaults.outlinedButtonColors(contentColor = errRedFg),
+                                    border = BorderStroke(1.dp, errRedBorder),
+                                ) {
+                                    Text("Отмена")
+                                }
                             }
                             if (smbCopyJob != null && smbCopyJob.errorMessage == null) {
                                 LinearProgressIndicator(
@@ -1144,6 +1335,7 @@ fun BookDetailSheet(
                         else -> if (hasWatchTarget) {
                             OutlinedButton(
                                 onClick = { onSendToHomeSeedbox(book) },
+                                colors = ButtonDefaults.outlinedButtonColors(contentColor = sentGreenFg),
                                 modifier = Modifier.fillMaxWidth(),
                             ) {
                                 Icon(Icons.Rounded.CloudUpload, contentDescription = null, modifier = Modifier.size(18.dp))

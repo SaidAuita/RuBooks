@@ -1,5 +1,6 @@
 package com.rubooks.app.ui.screens.settings
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
@@ -21,6 +22,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.MenuBook
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Clear
@@ -75,10 +77,12 @@ import com.rubooks.app.data.catalog.CatalogRawFields
 import com.rubooks.app.data.library.ManagedTorrentTaskRecord
 import com.rubooks.app.data.model.CatalogBook
 import com.rubooks.app.data.settings.AppSettings
+import com.rubooks.app.data.settings.SmbWatchConfig
 import com.rubooks.app.data.torrents.BookMediaType
 import com.rubooks.app.data.torrents.ClientDiagnostics
 import com.rubooks.app.data.torrents.DownloadIntegrationMode
 import com.rubooks.app.data.torrents.EmptyValueBehavior
+import com.rubooks.app.data.torrents.LocationDispatchMode
 import com.rubooks.app.data.torrents.ManagedServerProfile
 import com.rubooks.app.data.torrents.ManagedTaskStatus
 import com.rubooks.app.data.torrents.MetadataResolver
@@ -122,7 +126,7 @@ fun TorrentStorageSettingsScreen(
     onSaveTemplate: (PathTemplate) -> Unit,
     onDeleteTemplate: (String) -> Unit,
     onDefaultAudioTemplateChange: (String) -> Unit,
-    onDefaultEbookTemplateChange: (String) -> Unit,
+    onPhoneAudioTemplateChange: (String) -> Unit = {},
     onMissingPolicyChange: (MissingValuePolicyConfig) -> Unit,
     onLoadSampleBooks: suspend () -> List<CatalogBook>,
     onSearchCatalogBooks: suspend (String) -> List<CatalogBook>,
@@ -133,25 +137,41 @@ fun TorrentStorageSettingsScreen(
     onDeleteManagedServer: (String) -> Unit = {},
     onSelectActiveManagedServer: (String?) -> Unit = {},
     onTestManagedServer: suspend (ManagedServerProfile, String) -> Result<ClientDiagnostics> = { _, _ -> Result.failure(UnsupportedOperationException()) },
-    managedTasks: List<ManagedTorrentTaskRecord> = emptyList(),
-    isSyncingManagedTasks: Boolean = false,
-    onSyncManagedTasks: () -> Unit = {},
-    onRetryManagedTask: (String) -> Unit = {},
-    onPauseManagedTask: (String) -> Unit = {},
-    onResumeManagedTask: (String) -> Unit = {},
-    onPlayManagedTask: (String) -> Unit = {},
-    onCopyManagedTask: (String) -> Unit = {},
-    onGoToPhoneLibrary: () -> Unit = {},
-    onRemoveManagedTask: (String) -> Unit = {},
     onRunDiagnostics: suspend (ManagedServerProfile, CatalogBook) -> ServerDiagnosticsReport? = { _, _ -> null },
+    onToggleAutoSwitch: (Boolean) -> Unit = {},
+    onRunAutoSwitchNow: () -> Unit = {},
+    onOpenShelvesAndLegacy: () -> Unit = {},
 ) {
     var selectedSubTab by rememberSaveable { mutableIntStateOf(0) }
+    var editingProfile by remember { mutableStateOf<ManagedServerProfile?>(null) }
+    var editingApiPass by remember { mutableStateOf("") }
+    var editingSmbPass by remember { mutableStateOf("") }
+    var editingSetActive by remember { mutableStateOf(false) }
     val subTabs = listOf(
-        0 to "Общие",
+        0 to "Локации",
         1 to "Папки",
-        2 to "Серверы",
-        3 to "Задачи (${managedTasks.size})",
     )
+
+    val activeEditor = editingProfile
+    if (activeEditor != null) {
+        BackHandler { editingProfile = null }
+        ManagedServerEditorScreen(
+            initial = activeEditor,
+            initialApiPassword = editingApiPass,
+            initialSmbPassword = editingSmbPass,
+            initialSetActive = editingSetActive,
+            onTest = onTestManagedServer,
+            onDismiss = { editingProfile = null },
+            onSave = { prof, apiPwd, smbPwd, setActive ->
+                editingProfile = null
+                if (settings.integrationMode == DownloadIntegrationMode.DISABLED_REMOTE) {
+                    onIntegrationModeChange(DownloadIntegrationMode.MANAGED_TORRENT_CLIENT)
+                }
+                onSaveManagedServer(prof, apiPwd, smbPwd, setActive)
+            },
+        )
+        return
+    }
 
     Column(modifier = Modifier.fillMaxSize()) {
         Surface(
@@ -193,45 +213,43 @@ fun TorrentStorageSettingsScreen(
         }
 
         when (selectedSubTab) {
-            0 -> TorrentStorageGeneralTab(
+            0 -> ManagedServersTab(
                 settings = settings,
-                onIntegrationModeChange = onIntegrationModeChange,
-                onOpenConstructorTab = { selectedSubTab = 1 },
+                onOpenEditor = { prof, apiPwd, smbPwd, setAct ->
+                    editingProfile = prof
+                    editingApiPass = apiPwd
+                    editingSmbPass = smbPwd
+                    editingSetActive = setAct
+                },
+                onDeleteManagedServer = onDeleteManagedServer,
+                onGetManagedApiPassword = onGetManagedApiPassword,
+                onGetManagedSmbPassword = onGetManagedSmbPassword,
+                onSelectActiveManagedServer = { serverId ->
+                    if (serverId == null) {
+                        onIntegrationModeChange(DownloadIntegrationMode.DISABLED_REMOTE)
+                    } else {
+                        if (settings.integrationMode != DownloadIntegrationMode.MANAGED_TORRENT_CLIENT) {
+                            onIntegrationModeChange(DownloadIntegrationMode.MANAGED_TORRENT_CLIENT)
+                        }
+                        onSelectActiveManagedServer(serverId)
+                    }
+                },
+                onTestManagedServer = onTestManagedServer,
+                onRunDiagnostics = onRunDiagnostics,
+                onToggleAutoSwitch = onToggleAutoSwitch,
+                onRunAutoSwitchNow = onRunAutoSwitchNow,
+                onOpenShelvesAndLegacy = onOpenShelvesAndLegacy,
             )
-            1 -> PathTemplateConstructorTab(
+            else -> PathTemplateConstructorTab(
                 settings = settings,
                 onSaveTemplate = onSaveTemplate,
                 onDeleteTemplate = onDeleteTemplate,
                 onDefaultAudioTemplateChange = onDefaultAudioTemplateChange,
-                onDefaultEbookTemplateChange = onDefaultEbookTemplateChange,
+                onPhoneAudioTemplateChange = onPhoneAudioTemplateChange,
                 onMissingPolicyChange = onMissingPolicyChange,
                 onLoadSampleBooks = onLoadSampleBooks,
                 onSearchCatalogBooks = onSearchCatalogBooks,
                 onLoadRawFields = onLoadRawFields,
-            )
-            2 -> ManagedServersTab(
-                settings = settings,
-                onGetManagedApiPassword = onGetManagedApiPassword,
-                onGetManagedSmbPassword = onGetManagedSmbPassword,
-                onSaveManagedServer = onSaveManagedServer,
-                onDeleteManagedServer = onDeleteManagedServer,
-                onSelectActiveManagedServer = onSelectActiveManagedServer,
-                onTestManagedServer = onTestManagedServer,
-                onRunDiagnostics = onRunDiagnostics,
-            )
-            else -> ManagedTasksAndDiagnosticsTab(
-                settings = settings,
-                managedTasks = managedTasks,
-                isSyncing = isSyncingManagedTasks,
-                onSync = onSyncManagedTasks,
-                onRetry = onRetryManagedTask,
-                onPause = onPauseManagedTask,
-                onResume = onResumeManagedTask,
-                onPlay = onPlayManagedTask,
-                onCopy = onCopyManagedTask,
-                onGoToPhone = onGoToPhoneLibrary,
-                onRemove = onRemoveManagedTask,
-                onRunDiagnostics = onRunDiagnostics,
             )
         }
     }
@@ -246,12 +264,10 @@ private fun TorrentStorageGeneralTab(
     val audioTpl = PathTemplateEngine.findTemplate(
         settings.defaultAudioTemplateId,
         settings.pathTemplates,
-        BookMediaType.AUDIOBOOK,
     )
-    val ebookTpl = PathTemplateEngine.findTemplate(
-        settings.defaultEbookTemplateId,
+    val phoneTpl = PathTemplateEngine.findPhoneTemplate(
+        settings.phoneAudioTemplateId,
         settings.pathTemplates,
-        BookMediaType.EBOOK,
     )
 
     LazyColumn(
@@ -368,22 +384,17 @@ private fun TorrentStorageGeneralTab(
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Text(
-                        text = "Активные шаблоны по типам книг",
+                        text = "Активная схема папок аудиокниг",
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.SemiBold,
                     )
                     Text(
-                        text = "Аудиокниги: ${audioTpl.name}\n${audioTpl.pattern}",
+                        text = "На сервере: ${audioTpl.name}\n${audioTpl.pattern}",
                         style = MaterialTheme.typography.bodySmall,
                     )
                     Text(
-                        text = "Электронные книги: ${ebookTpl.name}\n${ebookTpl.pattern}",
+                        text = "На телефоне (копирование/загрузки): ${phoneTpl.name}\n${phoneTpl.pattern}",
                         style = MaterialTheme.typography.bodySmall,
-                    )
-                    Text(
-                        text = "Своих шаблонов: ${settings.pathTemplates.size} • Пресетов: ${PathTemplateEngine.BUILTIN_PRESETS.size}",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     Button(
                         onClick = onOpenConstructorTab,
@@ -391,7 +402,7 @@ private fun TorrentStorageGeneralTab(
                     ) {
                         Icon(Icons.Rounded.Folder, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text("Открыть конструктор каталогов")
+                        Text("Настроить схему папок")
                     }
                 }
             }
@@ -406,34 +417,38 @@ private fun PathTemplateConstructorTab(
     onSaveTemplate: (PathTemplate) -> Unit,
     onDeleteTemplate: (String) -> Unit,
     onDefaultAudioTemplateChange: (String) -> Unit,
-    onDefaultEbookTemplateChange: (String) -> Unit,
+    onPhoneAudioTemplateChange: (String) -> Unit = {},
     onMissingPolicyChange: (MissingValuePolicyConfig) -> Unit,
     onLoadSampleBooks: suspend () -> List<CatalogBook>,
     onSearchCatalogBooks: suspend (String) -> List<CatalogBook>,
     onLoadRawFields: suspend (String) -> CatalogRawFields?,
-    onGetManagedApiPassword: (String) -> String = { "" },
-    onGetManagedSmbPassword: (String) -> String = { "" },
-    onSaveManagedServer: (ManagedServerProfile, String, String, Boolean) -> Unit = { _, _, _, _ -> },
-    onDeleteManagedServer: (String) -> Unit = {},
-    onSelectActiveManagedServer: (String?) -> Unit = {},
-    onTestManagedServer: suspend (ManagedServerProfile, String) -> Result<ClientDiagnostics> = { _, _ -> Result.failure(UnsupportedOperationException()) },
 ) {
     val isDark = isSystemInDarkTheme()
     val scope = rememberCoroutineScope()
 
-    var editingTemplateId by rememberSaveable { mutableStateOf<String?>(null) }
-    var templateName by rememberSaveable { mutableStateOf("Мой шаблон") }
-    var patternText by rememberSaveable { mutableStateOf(PathTemplateEngine.BUILTIN_PRESETS.first().pattern) }
-    var previewWindowsRoot by rememberSaveable { mutableStateOf("D:\\Media") }
-    var previewSynologyRoot by rememberSaveable { mutableStateOf("library") }
+    val existingCustom = settings.pathTemplates.firstOrNull()
+    val customId = existingCustom?.id ?: PathTemplateEngine.DEFAULT_CUSTOM_TEMPLATE_ID
+    var customPatternText by rememberSaveable(existingCustom?.id, existingCustom?.pattern) {
+        mutableStateOf(existingCustom?.pattern ?: "{author}/{title}")
+    }
+
+    val isOptimalSelected = settings.defaultAudioTemplateId == PathTemplateEngine.PRESET_AUTHOR_ID
+    val isCustomSelected = existingCustom != null && settings.defaultAudioTemplateId == existingCustom.id
+    val isPhoneOptimalSelected = settings.phoneAudioTemplateId == PathTemplateEngine.PRESET_PHONE_AUTHOR_TITLE_READER_ID
+    val isPhoneCustomSelected = existingCustom != null && settings.phoneAudioTemplateId == existingCustom.id
+
+    val activePreviewPattern = if (isCustomSelected) {
+        customPatternText
+    } else {
+        PathTemplateEngine.BUILTIN_PRESETS.first().pattern
+    }
 
     var previewBook by remember { mutableStateOf(DEMO_PREVIEW_BOOK) }
     var previewRawFields by remember { mutableStateOf<CatalogRawFields?>(null) }
     var showBookPicker by remember { mutableStateOf(false) }
     var showFallbackEditor by rememberSaveable { mutableStateOf(false) }
-    var showPresetsExpanded by rememberSaveable { mutableStateOf(true) }
+    var showMissingSection by rememberSaveable { mutableStateOf(false) }
 
-    // Try picking a real catalog book once on initial load if database is populated
     LaunchedEffect(Unit) {
         val samples = runCatching { onLoadSampleBooks() }.getOrDefault(emptyList())
         val realFirst = samples.firstOrNull { it.genres.isNotBlank() || it.performer.isNotBlank() } ?: samples.firstOrNull()
@@ -451,13 +466,36 @@ private fun PathTemplateConstructorTab(
         )
     }
 
-    val renderResult = remember(patternText, metadata, settings.missingValuePolicy, previewWindowsRoot, previewSynologyRoot) {
+    val qbitRoot = remember(settings.managedServers) {
+        settings.managedServers.firstOrNull { it.clientType == TorrentClientType.QBITTORRENT }
+            ?.libraryRootPath
+            ?.ifBlank { null }
+            ?: "D:\\AudioBooks"
+    }
+    val synoRoot = remember(settings.managedServers) {
+        settings.managedServers.firstOrNull { it.clientType == TorrentClientType.SYNOLOGY_DOWNLOAD_STATION }
+            ?.libraryRootPath
+            ?.ifBlank { null }
+            ?: "install/Audiobook"
+    }
+
+    val renderResult = remember(activePreviewPattern, metadata, settings.missingValuePolicy, qbitRoot, synoRoot) {
         PathTemplateEngine.render(
-            pattern = patternText,
+            pattern = activePreviewPattern,
             metadata = metadata,
             missingPolicy = settings.missingValuePolicy,
-            windowsLibraryRoot = previewWindowsRoot,
-            synologySharedFolderRoot = previewSynologyRoot,
+            windowsLibraryRoot = qbitRoot,
+            synologySharedFolderRoot = synoRoot,
+        )
+    }
+
+    val customRenderResult = remember(customPatternText, metadata, settings.missingValuePolicy, qbitRoot, synoRoot) {
+        PathTemplateEngine.render(
+            pattern = customPatternText,
+            metadata = metadata,
+            missingPolicy = settings.missingValuePolicy,
+            windowsLibraryRoot = qbitRoot,
+            synologySharedFolderRoot = synoRoot,
         )
     }
 
@@ -466,7 +504,7 @@ private fun PathTemplateConstructorTab(
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        // 1. Visual Pattern Editor
+        // 1. Two clear schemas: Current Optimal vs 1 Custom
         item {
             Card(
                 shape = RoundedCornerShape(18.dp),
@@ -476,135 +514,234 @@ private fun PathTemplateConstructorTab(
                     modifier = Modifier.padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            text = if (editingTemplateId != null) "Редактор схемы" else "Конструктор шаблона пути",
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                        if (editingTemplateId != null) {
-                            TextButton(
-                                onClick = {
-                                    editingTemplateId = null
-                                    templateName = "Мой шаблон"
-                                },
-                            ) {
-                                Text("Новая схема")
-                            }
-                        }
-                    }
-
-                    OutlinedTextField(
-                        value = templateName,
-                        onValueChange = { templateName = it },
-                        label = { Text("Название шаблона") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(12.dp),
-                    )
-
-                    OutlinedTextField(
-                        value = patternText,
-                        onValueChange = { patternText = it },
-                        label = { Text("Шаблон пути (относительно корня библиотеки)") },
-                        placeholder = { Text("AudioBooks/{genre}/{author}/{title}") },
-                        trailingIcon = if (patternText.isNotEmpty()) {
-                            {
-                                IconButton(onClick = { patternText = "" }) {
-                                    Icon(Icons.Rounded.Clear, contentDescription = "Очистить")
-                                }
-                            }
-                        } else {
-                            null
-                        },
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(12.dp),
-                    )
-
                     Text(
-                        text = "Переменные (нажмите, чтобы добавить в шаблон):",
-                        style = MaterialTheme.typography.labelMedium,
+                        text = "Схема папок аудиокниг",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Text(
+                        text = "Выберите текущую оптимальную схему или настройте одну свою.",
+                        style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
 
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    // Option 1: Optimal default
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = if (isOptimalSelected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f) else MaterialTheme.colorScheme.surface,
+                        border = BorderStroke(
+                            width = if (isOptimalSelected) 1.5.dp else 1.dp,
+                            color = if (isOptimalSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                onDefaultAudioTemplateChange(PathTemplateEngine.PRESET_AUTHOR_ID)
+                            },
                     ) {
-                        PathVariable.entries.forEach { variable ->
-                            Surface(
-                                shape = RoundedCornerShape(8.dp),
-                                color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f),
-                                modifier = Modifier.clickable {
-                                    patternText = appendVariableToPattern(patternText, variable.token)
-                                },
+                        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
                             ) {
-                                Text(
-                                    text = "${variable.token} · ${variable.labelRu}",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSecondaryContainer,
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
-                                )
+                                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                                    RadioButton(
+                                        selected = isOptimalSelected,
+                                        onClick = { onDefaultAudioTemplateChange(PathTemplateEngine.PRESET_AUTHOR_ID) },
+                                    )
+                                    Column {
+                                        Text(
+                                            text = "Текущая оптимальная",
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            fontWeight = FontWeight.SemiBold,
+                                        )
+                                        Text(
+                                            text = "Сервер: {author}/{title}  •  Телефон: {author}/{title} [{reader}]",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontFamily = FontFamily.Monospace,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                }
+                            }
+                            if (!isPhoneOptimalSelected) {
+                                TextButton(
+                                    onClick = { onPhoneAudioTemplateChange(PathTemplateEngine.PRESET_PHONE_AUTHOR_TITLE_READER_ID) },
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                ) {
+                                    Text("Вернуть оптимальную схему и для телефона", style = MaterialTheme.typography.labelSmall)
+                                }
                             }
                         }
                     }
 
-                    Row(
+                    // Option 2: Single Custom Schema
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = if (isCustomSelected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f) else MaterialTheme.colorScheme.surface,
+                        border = BorderStroke(
+                            width = if (isCustomSelected) 1.5.dp else 1.dp,
+                            color = if (isCustomSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
+                        ),
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        if (editingTemplateId != null) {
-                            Button(
-                                onClick = {
-                                    val saved = PathTemplate(
-                                        id = editingTemplateId!!,
-                                        name = templateName.trim().ifEmpty { "Пользовательский шаблон" },
-                                        pattern = patternText.trim(),
-                                    )
-                                    onSaveTemplate(saved)
-                                },
-                                enabled = renderResult.isValid,
-                                modifier = Modifier.weight(1f),
+                        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        if (customRenderResult.isValid) {
+                                            val saved = PathTemplate(
+                                                id = customId,
+                                                name = "Кастомная схема",
+                                                pattern = customPatternText.trim(),
+                                            )
+                                            onSaveTemplate(saved)
+                                            onDefaultAudioTemplateChange(saved.id)
+                                        }
+                                    },
+                                verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                Icon(Icons.Rounded.Save, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(4.dp))
-                                Text("Обновить", maxLines = 1)
-                            }
-                        }
-                        OutlinedButton(
-                            onClick = {
-                                val saved = PathTemplate(
-                                    id = "",
-                                    name = templateName.trim().ifEmpty { "Мой шаблон" },
-                                    pattern = patternText.trim(),
+                                RadioButton(
+                                    selected = isCustomSelected,
+                                    onClick = {
+                                        if (customRenderResult.isValid) {
+                                            val saved = PathTemplate(
+                                                id = customId,
+                                                name = "Кастомная схема",
+                                                pattern = customPatternText.trim(),
+                                            )
+                                            onSaveTemplate(saved)
+                                            onDefaultAudioTemplateChange(saved.id)
+                                        }
+                                    },
                                 )
-                                onSaveTemplate(saved)
-                                editingTemplateId = null
-                            },
-                            enabled = renderResult.isValid,
-                            modifier = Modifier.weight(1f),
-                        ) {
-                            Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text(if (editingTemplateId != null) "Сохранить копию" else "Сохранить схему", maxLines = 1)
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Кастомная схема",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                    )
+                                    Text(
+                                        text = "Свой шаблон папок на основе переменных",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                if (existingCustom != null && !isCustomSelected) {
+                                    IconButton(
+                                        onClick = { onDeleteTemplate(existingCustom.id) },
+                                        modifier = Modifier.size(28.dp),
+                                    ) {
+                                        Icon(Icons.Rounded.Delete, contentDescription = "Сбросить", modifier = Modifier.size(16.dp))
+                                    }
+                                }
+                            }
+
+                            OutlinedTextField(
+                                value = customPatternText,
+                                onValueChange = { customPatternText = it },
+                                label = { Text("Шаблон пути (относительно корня библиотеки)") },
+                                placeholder = { Text("{author}/{title}") },
+                                trailingIcon = if (customPatternText.isNotEmpty()) {
+                                    {
+                                        IconButton(onClick = { customPatternText = "" }) {
+                                            Icon(Icons.Rounded.Clear, contentDescription = "Очистить")
+                                        }
+                                    }
+                                } else {
+                                    null
+                                },
+                                isError = !customRenderResult.isValid,
+                                supportingText = if (!customRenderResult.isValid) {
+                                    { Text(customRenderResult.validationError ?: "Некорректный шаблон") }
+                                } else {
+                                    null
+                                },
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(12.dp),
+                            )
+
+                            Text(
+                                text = "Переменные (нажмите, чтобы добавить):",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                PathVariable.uiEntries.forEach { variable ->
+                                    Surface(
+                                        shape = RoundedCornerShape(8.dp),
+                                        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f),
+                                        modifier = Modifier.clickable {
+                                            customPatternText = appendVariableToPattern(customPatternText, variable.token)
+                                        },
+                                    ) {
+                                        Text(
+                                            text = "${variable.token} · ${variable.labelRu}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                                        )
+                                    }
+                                }
+                            }
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Button(
+                                    onClick = {
+                                        val saved = PathTemplate(
+                                            id = customId,
+                                            name = "Кастомная схема",
+                                            pattern = customPatternText.trim(),
+                                        )
+                                        onSaveTemplate(saved)
+                                        onDefaultAudioTemplateChange(saved.id)
+                                    },
+                                    enabled = customRenderResult.isValid,
+                                    modifier = Modifier.weight(1f),
+                                ) {
+                                    Icon(Icons.Rounded.Save, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("Применить на сервере", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                                OutlinedButton(
+                                    onClick = {
+                                        val saved = PathTemplate(
+                                            id = customId,
+                                            name = "Кастомная схема",
+                                            pattern = customPatternText.trim(),
+                                        )
+                                        onSaveTemplate(saved)
+                                        onPhoneAudioTemplateChange(saved.id)
+                                    },
+                                    enabled = customRenderResult.isValid,
+                                ) {
+                                    Text(if (isPhoneCustomSelected) "✓ Телефон" else "И на телефон", maxLines = 1)
+                                }
+                            }
                         }
                     }
                 }
             }
         }
 
-        // 2. Live Preview Card with Real Book Picker
+        // 2. Live Preview Card
         item {
-            val previewBg = if (renderResult.isValid) {
+            val previewResult = if (isCustomSelected) customRenderResult else renderResult
+            val previewBg = if (previewResult.isValid) {
                 if (isDark) Color(0xFF13261E).copy(alpha = 0.75f) else Color(0xFFEAF7ED)
             } else {
                 MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.55f)
             }
-            val previewBorder = if (renderResult.isValid) {
+            val previewBorder = if (previewResult.isValid) {
                 BorderStroke(1.dp, if (isDark) Color(0xFF2E6F4E) else Color(0xFF81C784))
             } else {
                 BorderStroke(1.dp, MaterialTheme.colorScheme.error)
@@ -647,14 +784,14 @@ private fun PathTemplateConstructorTab(
                         overflow = TextOverflow.Ellipsis,
                     )
 
-                    if (!renderResult.isValid) {
+                    if (!previewResult.isValid) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
                             Icon(Icons.Rounded.ErrorOutline, contentDescription = null, tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(18.dp))
                             Text(
-                                text = renderResult.validationError ?: "Некорректный шаблон",
+                                text = previewResult.validationError ?: "Некорректный шаблон",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.error,
                                 fontWeight = FontWeight.SemiBold,
@@ -668,64 +805,31 @@ private fun PathTemplateConstructorTab(
                         ) {
                             Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                 Text(
-                                    text = "Итоговый путь:",
+                                    text = "Итоговый путь (${if (isCustomSelected) "Кастомная" else "Оптимальная"}):",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                                 Text(
-                                    text = renderResult.segments.joinToString("/\n"),
+                                    text = previewResult.relativePath,
                                     style = MaterialTheme.typography.bodyMedium,
                                     fontFamily = FontFamily.Monospace,
                                     fontWeight = FontWeight.SemiBold,
                                 )
                                 HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
                                 Text(
-                                    text = "Windows (qBittorrent): ${renderResult.windowsFullPath}",
+                                    text = "Windows (qBittorrent): ${previewResult.windowsFullPath}",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                                 Text(
-                                    text = "Synology (Download Station): ${renderResult.synologyDestination}",
+                                    text = "Synology (NAS): ${previewResult.synologyDestination}",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                             }
                         }
 
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            OutlinedTextField(
-                                value = previewWindowsRoot,
-                                onValueChange = { previewWindowsRoot = it },
-                                label = { Text("Корень Win (тест)") },
-                                singleLine = true,
-                                modifier = Modifier.weight(1f),
-                                shape = RoundedCornerShape(10.dp),
-                            )
-                            OutlinedTextField(
-                                value = previewSynologyRoot,
-                                onValueChange = { previewSynologyRoot = it },
-                                label = { Text("Шара NAS (тест)") },
-                                singleLine = true,
-                                modifier = Modifier.weight(1f),
-                                shape = RoundedCornerShape(10.dp),
-                            )
-                        }
-
-                        if (renderResult.missingVariables.isNotEmpty()) {
-                            Text(
-                                text = "Отсутствуют в карточке: ${renderResult.missingVariables.joinToString { it.token }}",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                        if (renderResult.usedFallbackVariables.isNotEmpty()) {
-                            Text(
-                                text = "Подставлено по умолчанию: ${renderResult.usedFallbackVariables.joinToString { it.token }}",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.primary,
-                            )
-                        }
-                        renderResult.warnings.forEach { warn ->
+                        previewResult.warnings.forEach { warn ->
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -740,7 +844,6 @@ private fun PathTemplateConstructorTab(
                         }
                     }
 
-                    // Compact breakdown of resolved book fields
                     Text(
                         text = buildMetadataBreakdown(metadata),
                         style = MaterialTheme.typography.labelSmall,
@@ -750,124 +853,7 @@ private fun PathTemplateConstructorTab(
             }
         }
 
-        // 3. Built-in Presets & Custom Saved Templates
-        item {
-            Card(
-                shape = RoundedCornerShape(18.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)),
-            ) {
-                Column(
-                    modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable { showPresetsExpanded = !showPresetsExpanded },
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            text = "Готовые пресеты и сохранённые схемы",
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                        Icon(
-                            imageVector = if (showPresetsExpanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
-                            contentDescription = null,
-                        )
-                    }
-
-                    AnimatedVisibility(visible = showPresetsExpanded) {
-                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            val allTemplates = settings.allPathTemplates
-                            allTemplates.forEach { tpl ->
-                                val isAudioDefault = settings.defaultAudioTemplateId == tpl.id
-                                val isEbookDefault = settings.defaultEbookTemplateId == tpl.id
-                                Surface(
-                                    shape = RoundedCornerShape(12.dp),
-                                    color = MaterialTheme.colorScheme.surface,
-                                    border = BorderStroke(
-                                        width = 1.dp,
-                                        color = if (isAudioDefault || isEbookDefault) {
-                                            MaterialTheme.colorScheme.primary
-                                        } else {
-                                            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
-                                        },
-                                    ),
-                                    modifier = Modifier.fillMaxWidth(),
-                                ) {
-                                    Column(
-                                        modifier = Modifier
-                                            .clickable {
-                                                editingTemplateId = if (tpl.isBuiltIn) null else tpl.id
-                                                templateName = if (tpl.isBuiltIn) "${tpl.name} (копия)" else tpl.name
-                                                patternText = tpl.pattern
-                                            }
-                                            .padding(12.dp),
-                                        verticalArrangement = Arrangement.spacedBy(4.dp),
-                                    ) {
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.SpaceBetween,
-                                        ) {
-                                            Text(
-                                                text = tpl.name,
-                                                style = MaterialTheme.typography.bodyMedium,
-                                                fontWeight = FontWeight.SemiBold,
-                                                modifier = Modifier.weight(1f),
-                                            )
-                                            if (!tpl.isBuiltIn) {
-                                                IconButton(
-                                                    onClick = {
-                                                        editingTemplateId = tpl.id
-                                                        templateName = tpl.name
-                                                        patternText = tpl.pattern
-                                                    },
-                                                    modifier = Modifier.size(28.dp),
-                                                ) {
-                                                    Icon(Icons.Rounded.Edit, contentDescription = "Редактировать", modifier = Modifier.size(16.dp))
-                                                }
-                                                IconButton(
-                                                    onClick = {
-                                                        if (editingTemplateId == tpl.id) editingTemplateId = null
-                                                        onDeleteTemplate(tpl.id)
-                                                    },
-                                                    modifier = Modifier.size(28.dp),
-                                                ) {
-                                                    Icon(Icons.Rounded.Delete, contentDescription = "Удалить", modifier = Modifier.size(16.dp))
-                                                }
-                                            }
-                                        }
-                                        Text(
-                                            text = tpl.pattern,
-                                            style = MaterialTheme.typography.labelSmall,
-                                            fontFamily = FontFamily.Monospace,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        )
-                                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                            FilterChip(
-                                                selected = isAudioDefault,
-                                                onClick = { onDefaultAudioTemplateChange(tpl.id) },
-                                                label = { Text(if (isAudioDefault) "✓ По умолчанию (Аудио)" else "Для аудиокниг", style = MaterialTheme.typography.labelSmall) },
-                                            )
-                                            FilterChip(
-                                                selected = isEbookDefault,
-                                                onClick = { onDefaultEbookTemplateChange(tpl.id) },
-                                                label = { Text(if (isEbookDefault) "✓ По умолчанию (EBooks)" else "Для электронных", style = MaterialTheme.typography.labelSmall) },
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        // 4. Missing metadata defaults & normalization rules
+        // 3. Missing metadata rules (collapsed by default)
         item {
             val policy = settings.missingValuePolicy
             Card(
@@ -878,96 +864,112 @@ private fun PathTemplateConstructorTab(
                     modifier = Modifier.padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    Text(
-                        text = "Обработка отсутствующих данных и названий",
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("Убирать префикс «Автор - » из {title}", style = MaterialTheme.typography.bodyMedium)
-                            Text(
-                                text = "Избегает дубля имени автора в подпапке книги",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                        Switch(
-                            checked = policy.stripAuthorPrefixFromTitle,
-                            onCheckedChange = { checked ->
-                                onMissingPolicyChange(policy.copy(stripAuthorPrefixFromTitle = checked))
-                            },
-                        )
-                    }
-
-                    HorizontalDivider()
-                    Text(
-                        text = "Если переменная пуста в каталоге:",
-                        style = MaterialTheme.typography.labelMedium,
-                    )
-                    EmptyValueBehavior.entries.forEach { behavior ->
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable { onMissingPolicyChange(policy.copy(emptyBehavior = behavior)) },
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            RadioButton(
-                                selected = policy.emptyBehavior == behavior,
-                                onClick = { onMissingPolicyChange(policy.copy(emptyBehavior = behavior)) },
-                            )
-                            Text(text = behavior.titleRu, style = MaterialTheme.typography.bodySmall)
-                        }
-                    }
-
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clickable { showFallbackEditor = !showFallbackEditor },
+                            .clickable { showMissingSection = !showMissingSection },
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(
-                            text = "Значения по умолчанию для полей",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = MaterialTheme.colorScheme.primary,
+                            text = "Обработка отсутствующих данных",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
                         )
                         Icon(
-                            imageVector = if (showFallbackEditor) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                            imageVector = if (showMissingSection) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
                             contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
                         )
                     }
+                    AnimatedVisibility(visible = showMissingSection) {
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text("Убирать префикс «Автор - » из {title}", style = MaterialTheme.typography.bodyMedium)
+                                    Text(
+                                        text = "Избегает дубля имени автора в подпапке книги",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                Switch(
+                                    checked = policy.stripAuthorPrefixFromTitle,
+                                    onCheckedChange = { checked ->
+                                        onMissingPolicyChange(policy.copy(stripAuthorPrefixFromTitle = checked))
+                                    },
+                                )
+                            }
 
-                    AnimatedVisibility(visible = showFallbackEditor) {
-                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            FallbackValueField("Автор по умолчанию", policy.defaultAuthor) {
-                                onMissingPolicyChange(policy.copy(defaultAuthor = it))
+                            HorizontalDivider()
+                            Text(
+                                text = "Если переменная пуста в каталоге:",
+                                style = MaterialTheme.typography.labelMedium,
+                            )
+                            EmptyValueBehavior.entries.forEach { behavior ->
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable { onMissingPolicyChange(policy.copy(emptyBehavior = behavior)) },
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    RadioButton(
+                                        selected = policy.emptyBehavior == behavior,
+                                        onClick = { onMissingPolicyChange(policy.copy(emptyBehavior = behavior)) },
+                                    )
+                                    Text(text = behavior.titleRu, style = MaterialTheme.typography.bodySmall)
+                                }
                             }
-                            FallbackValueField("Жанр по умолчанию", policy.defaultGenre) {
-                                onMissingPolicyChange(policy.copy(defaultGenre = it))
+
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { showFallbackEditor = !showFallbackEditor },
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = "Значения по умолчанию для полей",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = MaterialTheme.colorScheme.primary,
+                                )
+                                Icon(
+                                    imageVector = if (showFallbackEditor) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                )
                             }
-                            FallbackValueField("Год написания по умолчанию", policy.defaultYearWritten) {
-                                onMissingPolicyChange(policy.copy(defaultYearWritten = it))
-                            }
-                            FallbackValueField("Год издания по умолчанию", policy.defaultYearRelease) {
-                                onMissingPolicyChange(policy.copy(defaultYearRelease = it))
-                            }
-                            FallbackValueField("Чтец по умолчанию", policy.defaultReader) {
-                                onMissingPolicyChange(policy.copy(defaultReader = it))
-                            }
-                            FallbackValueField("Серия по умолчанию", policy.defaultSeries) {
-                                onMissingPolicyChange(policy.copy(defaultSeries = it))
-                            }
-                            FallbackValueField("Язык по умолчанию", policy.defaultLanguage) {
-                                onMissingPolicyChange(policy.copy(defaultLanguage = it))
-                            }
-                            FallbackValueField("Издательство по умолчанию", policy.defaultPublisher) {
-                                onMissingPolicyChange(policy.copy(defaultPublisher = it))
+
+                            AnimatedVisibility(visible = showFallbackEditor) {
+                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    FallbackValueField("Автор по умолчанию", policy.defaultAuthor) {
+                                        onMissingPolicyChange(policy.copy(defaultAuthor = it))
+                                    }
+                                    FallbackValueField("Жанр по умолчанию", policy.defaultGenre) {
+                                        onMissingPolicyChange(policy.copy(defaultGenre = it))
+                                    }
+                                    FallbackValueField("Год написания по умолчанию", policy.defaultYearWritten) {
+                                        onMissingPolicyChange(policy.copy(defaultYearWritten = it))
+                                    }
+                                    FallbackValueField("Год издания по умолчанию", policy.defaultYearRelease) {
+                                        onMissingPolicyChange(policy.copy(defaultYearRelease = it))
+                                    }
+                                    FallbackValueField("Чтец по умолчанию", policy.defaultReader) {
+                                        onMissingPolicyChange(policy.copy(defaultReader = it))
+                                    }
+                                    FallbackValueField("Серия по умолчанию", policy.defaultSeries) {
+                                        onMissingPolicyChange(policy.copy(defaultSeries = it))
+                                    }
+                                    FallbackValueField("Язык по умолчанию", policy.defaultLanguage) {
+                                        onMissingPolicyChange(policy.copy(defaultLanguage = it))
+                                    }
+                                    FallbackValueField("Издательство по умолчанию", policy.defaultPublisher) {
+                                        onMissingPolicyChange(policy.copy(defaultPublisher = it))
+                                    }
+                                }
                             }
                         }
                     }
@@ -1107,22 +1109,22 @@ private fun CatalogPreviewBookPickerDialog(
 @Composable
 private fun ManagedServersTab(
     settings: AppSettings,
+    onOpenEditor: (ManagedServerProfile, String, String, Boolean) -> Unit,
     onGetManagedApiPassword: (String) -> String,
     onGetManagedSmbPassword: (String) -> String,
-    onSaveManagedServer: (ManagedServerProfile, String, String, Boolean) -> Unit,
     onDeleteManagedServer: (String) -> Unit,
     onSelectActiveManagedServer: (String?) -> Unit,
     onTestManagedServer: suspend (ManagedServerProfile, String) -> Result<ClientDiagnostics>,
     onRunDiagnostics: suspend (ManagedServerProfile, CatalogBook) -> ServerDiagnosticsReport?,
+    onToggleAutoSwitch: (Boolean) -> Unit = {},
+    onRunAutoSwitchNow: () -> Unit = {},
+    onOpenShelvesAndLegacy: () -> Unit = {},
 ) {
     val isDark = isSystemInDarkTheme()
     val scope = rememberCoroutineScope()
-    var editingProfile by remember { mutableStateOf<ManagedServerProfile?>(null) }
-    var editingApiPass by remember { mutableStateOf("") }
-    var editingSmbPass by remember { mutableStateOf("") }
-    var editingSetActive by remember { mutableStateOf(false) }
     var testingServerId by remember { mutableStateOf<String?>(null) }
     var diagReport by remember { mutableStateOf<Pair<String, ServerDiagnosticsReport>?>(null) }
+    val isDisabledRemote = settings.integrationMode == DownloadIntegrationMode.DISABLED_REMOTE
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -1136,29 +1138,32 @@ private fun ManagedServersTab(
             ) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        text = "Профили торрент-клиентов",
+                        text = "Локации (Дом / Работа)",
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.SemiBold,
                     )
                     Text(
-                        text = "Независимые подключения для дома и работы. Серверы не обязаны быть доступны одновременно; пароли шифруются в Android Keystore.",
+                        text = "Внутри каждой локации выбирается способ отправки: просто горячая папка или торрент-клиент с раскладкой по папкам.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedButton(
                             onClick = {
-                                editingProfile = ManagedServerProfile(
-                                    id = "",
-                                    name = "Работа",
-                                    clientType = TorrentClientType.QBITTORRENT,
-                                    port = 8080,
-                                    libraryRootPath = "D:\\AudioBooks",
-                                    category = "RuBooks",
+                                onOpenEditor(
+                                    ManagedServerProfile(
+                                        id = "",
+                                        name = "Работа",
+                                        clientType = TorrentClientType.QBITTORRENT,
+                                        dispatchMode = LocationDispatchMode.CLIENT_API,
+                                        port = 8080,
+                                        libraryRootPath = "",
+                                        category = "RuBooks",
+                                    ),
+                                    "",
+                                    "",
+                                    settings.managedServers.isEmpty(),
                                 )
-                                editingApiPass = ""
-                                editingSmbPass = ""
-                                editingSetActive = settings.managedServers.isEmpty()
                             },
                             modifier = Modifier.weight(1f),
                             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
@@ -1169,17 +1174,20 @@ private fun ManagedServersTab(
                         }
                         OutlinedButton(
                             onClick = {
-                                editingProfile = ManagedServerProfile(
-                                    id = "",
-                                    name = "Дом",
-                                    clientType = TorrentClientType.SYNOLOGY_DOWNLOAD_STATION,
-                                    port = 5000,
-                                    libraryRootPath = "books",
-                                    sendAsTorrentFile = true,
+                                onOpenEditor(
+                                    ManagedServerProfile(
+                                        id = "",
+                                        name = "Дом",
+                                        clientType = TorrentClientType.SYNOLOGY_DOWNLOAD_STATION,
+                                        dispatchMode = LocationDispatchMode.CLIENT_API,
+                                        port = 5000,
+                                        libraryRootPath = "",
+                                        sendAsTorrentFile = true,
+                                    ),
+                                    "",
+                                    "",
+                                    settings.managedServers.isEmpty(),
                                 )
-                                editingApiPass = ""
-                                editingSmbPass = ""
-                                editingSetActive = settings.managedServers.isEmpty()
                             },
                             modifier = Modifier.weight(1f),
                             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
@@ -1193,11 +1201,48 @@ private fun ManagedServersTab(
             }
         }
 
+        if (settings.managedServers.size >= 2) {
+            item {
+                Card(
+                    shape = RoundedCornerShape(16.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)),
+                ) {
+                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Автопереключение (Дом / Работа)",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                                Text(
+                                    text = "При запуске проверять доступность локаций и автоматически выбирать домашний или рабочий сервер.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            Switch(
+                                checked = settings.autoSwitchServersByNetwork,
+                                onCheckedChange = onToggleAutoSwitch,
+                            )
+                        }
+                        OutlinedButton(onClick = onRunAutoSwitchNow) {
+                            Text("Определить сеть сейчас")
+                        }
+                    }
+                }
+            }
+        }
+
         if (settings.managedServers.isEmpty()) {
             item {
                 Card(shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()) {
                     Text(
-                        text = "Профили пока не добавлены. Нажмите «qBittorrent (Win)» или «Synology (DSM)» выше.",
+                        text = "Локации пока не добавлены. Нажмите «qBittorrent (Win)» или «Synology (DSM)» выше.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(16.dp),
@@ -1206,7 +1251,7 @@ private fun ManagedServersTab(
             }
         } else {
             items(settings.managedServers, key = { it.id }) { srv ->
-                val isActive = srv.id == (settings.activeManagedServer?.id)
+                val isActive = !isDisabledRemote && srv.id == (settings.activeManagedServer?.id)
                 val bg = if (isActive) {
                     if (isDark) Color(0xFF13261E).copy(alpha = 0.85f) else Color(0xFFEAF7ED)
                 } else {
@@ -1237,7 +1282,12 @@ private fun ManagedServersTab(
                                     fontWeight = FontWeight.Bold,
                                 )
                                 Text(
-                                    text = "${srv.clientType.titleRu} • ${srv.baseUrl()}",
+                                    text = "${srv.dispatchMode.shortRu} • ${srv.clientType.titleRu}" +
+                                        if (srv.dispatchMode == LocationDispatchMode.CLIENT_API && srv.host.isNotBlank()) {
+                                            " • ${srv.baseUrl()}"
+                                        } else {
+                                            ""
+                                        },
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     maxLines = 1,
@@ -1246,10 +1296,12 @@ private fun ManagedServersTab(
                             }
                             IconButton(
                                 onClick = {
-                                    editingProfile = srv
-                                    editingApiPass = onGetManagedApiPassword(srv.id)
-                                    editingSmbPass = onGetManagedSmbPassword(srv.id)
-                                    editingSetActive = isActive
+                                    onOpenEditor(
+                                        srv,
+                                        onGetManagedApiPassword(srv.id),
+                                        onGetManagedSmbPassword(srv.id),
+                                        isActive,
+                                    )
                                 },
                             ) {
                                 Icon(Icons.Rounded.Edit, contentDescription = "Редактировать")
@@ -1259,17 +1311,16 @@ private fun ManagedServersTab(
                             }
                         }
 
-                        Text(
-                            text = "Корень библиотеки: ${srv.libraryRootPath.ifBlank { "не задан" }}",
-                            style = MaterialTheme.typography.bodySmall,
-                        )
-                        if (srv.smbShareUnc.isNotBlank()) {
+                        if (srv.dispatchMode == LocationDispatchMode.WATCH_FOLDER) {
                             Text(
-                                text = "SMB доступ: ${srv.smbShareUnc}",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                text = "Горячая папка: ${srv.watchFolderUnc.ifBlank { "не задана" }}",
+                                style = MaterialTheme.typography.bodySmall,
                             )
                         }
+                        Text(
+                            text = "Библиотека: ${srv.smbShareUnc.ifBlank { srv.libraryRootPath.ifBlank { "не задана" } }}",
+                            style = MaterialTheme.typography.bodySmall,
+                        )
                         if (srv.lastStatusMessage.isNotBlank()) {
                             Text(
                                 text = srv.lastStatusMessage,
@@ -1301,7 +1352,7 @@ private fun ManagedServersTab(
                                     Spacer(Modifier.width(6.dp))
                                     Text("Проверка...", maxLines = 1)
                                 } else {
-                                    Text("Диагностика", maxLines = 1)
+                                    Text("Проверить", maxLines = 1)
                                 }
                             }
                             if (!isActive) {
@@ -1322,18 +1373,20 @@ private fun ManagedServersTab(
                             ) {
                                 Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                                     Text(
-                                        text = "API: ${if (shownDiag.apiOk) "✓" else "✕"} ${shownDiag.apiMessage}",
+                                        text = "${if (srv.dispatchMode == LocationDispatchMode.WATCH_FOLDER) "Горячая папка" else "API"}: ${if (shownDiag.apiOk) "✓" else "✕"} ${shownDiag.apiMessage}",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = if (shownDiag.apiOk) Color(0xFF2E7D32) else MaterialTheme.colorScheme.error,
                                     )
                                     Text(
-                                        text = "SMB: ${when (shownDiag.smbOk) { true -> "✓"; false -> "✕"; null -> "•" }} ${shownDiag.smbMessage}",
+                                        text = "Библиотека SMB: ${when (shownDiag.smbOk) { true -> "✓"; false -> "✕"; null -> "•" }} ${shownDiag.smbMessage}",
                                         style = MaterialTheme.typography.labelSmall,
                                     )
-                                    Text(
-                                        text = "Шаблон: ${if (shownDiag.templateOk) "✓" else "✕"} ${shownDiag.templatePreviewPath}",
-                                        style = MaterialTheme.typography.labelSmall,
-                                    )
+                                    if (srv.dispatchMode == LocationDispatchMode.CLIENT_API) {
+                                        Text(
+                                            text = "Шаблон: ${if (shownDiag.templateOk) "✓" else "✕"} ${shownDiag.templatePreviewPath}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -1341,26 +1394,74 @@ private fun ManagedServersTab(
                 }
             }
         }
-    }
 
-    editingProfile?.let { initial ->
-        ManagedServerEditorDialog(
-            initial = initial,
-            initialApiPassword = editingApiPass,
-            initialSmbPassword = editingSmbPass,
-            initialSetActive = editingSetActive,
-            onTest = onTestManagedServer,
-            onDismiss = { editingProfile = null },
-            onSave = { prof, apiPwd, smbPwd, setActive ->
-                editingProfile = null
-                onSaveManagedServer(prof, apiPwd, smbPwd, setActive)
-            },
-        )
+        item {
+            Card(
+                shape = RoundedCornerShape(16.dp),
+                border = if (isDisabledRemote) BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary) else null,
+                colors = CardDefaults.cardColors(
+                    containerColor = if (isDisabledRemote) {
+                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f)
+                    } else {
+                        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
+                    },
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { onSelectActiveManagedServer(null) },
+            ) {
+                Row(
+                    modifier = Modifier.padding(14.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = if (isDisabledRemote) "Только телефон (активно)" else "Только телефон (без отправки на сервер)",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Text(
+                            text = "Скрыть кнопки отправки в каталоге, не удаляя настройки локаций.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
+        }
+
+        item {
+            Card(
+                shape = RoundedCornerShape(16.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)),
+            ) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "Доп. сетевые полки (SMB только для чтения)",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Text(
+                        text = if (settings.libraryServers.isEmpty()) {
+                            "Отдельные архивы с аудиокнигами (без отправки торрентов)."
+                        } else {
+                            "Подключено полок: ${settings.libraryServers.size} (вкл.: ${settings.enabledLibraries.size})"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    OutlinedButton(onClick = onOpenShelvesAndLegacy) {
+                        Text("Настроить полки и SMB")
+                    }
+                }
+            }
+        }
     }
 }
 
 @Composable
-private fun ManagedServerEditorDialog(
+private fun ManagedServerEditorScreen(
     initial: ManagedServerProfile,
     initialApiPassword: String,
     initialSmbPassword: String,
@@ -1371,6 +1472,7 @@ private fun ManagedServerEditorDialog(
 ) {
     val scope = rememberCoroutineScope()
     var name by remember { mutableStateOf(initial.name) }
+    var dispatchMode by remember { mutableStateOf(initial.dispatchMode) }
     var clientType by remember { mutableStateOf(initial.clientType) }
     var host by remember { mutableStateOf(initial.host) }
     var portStr by remember { mutableStateOf(initial.port.toString()) }
@@ -1382,158 +1484,149 @@ private fun ManagedServerEditorDialog(
     var libraryRoot by remember { mutableStateOf(initial.libraryRootPath) }
     var category by remember { mutableStateOf(initial.category) }
     var sendAsTorrent by remember { mutableStateOf(initial.sendAsTorrentFile) }
+    var watchFolderUnc by remember { mutableStateOf(initial.watchFolderUnc) }
     var smbUnc by remember { mutableStateOf(initial.smbShareUnc) }
+    val hasDifferentSmbCreds = remember(initial.id) {
+        (initial.smbUsername.isNotBlank() && initial.smbUsername != initial.username) ||
+            (initialSmbPassword.isNotBlank() && initialSmbPassword != initialApiPassword)
+    }
+    var useSeparateSmbCreds by remember { mutableStateOf(hasDifferentSmbCreds) }
     var smbUser by remember { mutableStateOf(initial.smbUsername) }
     var smbPassword by remember { mutableStateOf(initialSmbPassword) }
     var setAsActive by remember { mutableStateOf(initialSetActive) }
     var showPassword by remember { mutableStateOf(false) }
+    var showAdvanced by remember { mutableStateOf(false) }
 
     var isTesting by remember { mutableStateOf(false) }
     var testResultText by remember { mutableStateOf<String?>(null) }
     var testResultOk by remember { mutableStateOf<Boolean?>(null) }
 
-    fun buildCurrentProfile(): ManagedServerProfile = initial.copy(
-        name = name.trim(),
-        clientType = clientType,
-        host = host.trim(),
-        port = portStr.toIntOrNull()?.coerceIn(1, 65535) ?: clientType.defaultPort,
-        basePath = basePath.trim(),
-        useHttps = useHttps,
-        trustSelfSignedCert = trustSelfSigned,
-        username = username.trim(),
-        libraryRootPath = libraryRoot.trim(),
-        category = category.trim(),
-        sendAsTorrentFile = sendAsTorrent,
-        smbShareUnc = smbUnc.trim(),
-        smbUsername = smbUser.trim(),
-    )
+    fun onLibraryUncChanged(newUnc: String) {
+        val oldParsed = SmbWatchConfig.parsePath(smbUnc)
+        smbUnc = newUnc
+        val parsed = SmbWatchConfig.parsePath(newUnc)
+        if (parsed != null) {
+            if (host.isBlank() || (oldParsed != null && host == oldParsed.first)) {
+                host = parsed.first
+            }
+            if (clientType == TorrentClientType.SYNOLOGY_DOWNLOAD_STATION) {
+                val oldAuto = oldParsed?.let { listOf(it.second, it.third.replace('\\', '/').trim('/')).filter { p -> p.isNotEmpty() }.joinToString("/") }
+                if (libraryRoot.isBlank() || libraryRoot == oldAuto || libraryRoot == "books") {
+                    libraryRoot = listOf(parsed.second, parsed.third.replace('\\', '/').trim('/'))
+                        .filter { it.isNotEmpty() }
+                        .joinToString("/")
+                }
+            }
+        }
+    }
 
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(if (initial.id.isBlank()) "Новый торрент-сервер" else "Настройка: ${initial.name}") },
-        text = {
-            LazyColumn(
+    fun onWatchUncChanged(newUnc: String) {
+        val oldParsed = SmbWatchConfig.parsePath(watchFolderUnc)
+        watchFolderUnc = newUnc
+        val parsed = SmbWatchConfig.parsePath(newUnc)
+        if (parsed != null && (host.isBlank() || (oldParsed != null && host == oldParsed.first))) {
+            host = parsed.first
+        }
+    }
+
+    fun buildCurrentProfile(): ManagedServerProfile {
+        val effSmbUser = if (useSeparateSmbCreds) smbUser.trim() else username.trim()
+        return initial.copy(
+            name = name.trim(),
+            dispatchMode = dispatchMode,
+            clientType = clientType,
+            host = host.trim(),
+            port = portStr.toIntOrNull()?.coerceIn(1, 65535) ?: clientType.defaultPort,
+            basePath = basePath.trim(),
+            useHttps = useHttps,
+            trustSelfSignedCert = trustSelfSigned,
+            username = username.trim(),
+            libraryRootPath = libraryRoot.trim(),
+            category = category.trim(),
+            sendAsTorrentFile = sendAsTorrent,
+            watchFolderUnc = watchFolderUnc.trim(),
+            smbShareUnc = smbUnc.trim(),
+            smbUsername = effSmbUser,
+        ).withInferredFields()
+    }
+
+    Column(modifier = Modifier.fillMaxSize()) {
+        Surface(
+            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(max = 430.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
+                IconButton(onClick = onDismiss) {
+                    Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Назад")
+                }
+                Text(
+                    text = if (initial.id.isBlank()) "Новая локация" else "Локация: ${initial.name}",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+        }
+
+        LazyColumn(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth(),
+            contentPadding = PaddingValues(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
                 item {
                     OutlinedTextField(
                         value = name,
                         onValueChange = { name = it },
-                        label = { Text("Название (напр. Работа / Дом)") },
+                        label = { Text("Название (напр. Дом / Работа)") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
                     )
-                }
-                item {
-                    Text("Тип клиента:", style = MaterialTheme.typography.labelMedium)
-                    TorrentClientType.entries.forEach { t ->
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable {
-                                    clientType = t
-                                    if (portStr.toIntOrNull() == initial.port || portStr.isBlank()) {
-                                        portStr = t.defaultPort.toString()
-                                    }
-                                },
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            RadioButton(
-                                selected = clientType == t,
-                                onClick = {
-                                    clientType = t
-                                    portStr = t.defaultPort.toString()
-                                },
-                            )
-                            Text(
-                                text = t.titleRu + if (!t.isImplemented) " (скоро)" else "",
-                                style = MaterialTheme.typography.bodySmall,
-                            )
-                        }
-                    }
                 }
                 item {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedTextField(
-                            value = host,
-                            onValueChange = { host = it },
-                            label = { Text("Адрес (IP / хост)") },
-                            singleLine = true,
-                            modifier = Modifier.weight(2f),
-                        )
-                        OutlinedTextField(
-                            value = portStr,
-                            onValueChange = { portStr = it.filter { ch -> ch.isDigit() } },
-                            label = { Text("Порт") },
+                            value = username,
+                            onValueChange = { username = it },
+                            label = { Text("Логин") },
                             singleLine = true,
                             modifier = Modifier.weight(1f),
                         )
-                    }
-                    OutlinedTextField(
-                        value = basePath,
-                        onValueChange = { basePath = it },
-                        label = { Text("Префикс пути прокси (опц., напр. /dsm)") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
-                    )
-                }
-                item {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text("HTTPS соединение", style = MaterialTheme.typography.bodySmall)
-                        Switch(checked = useHttps, onCheckedChange = { useHttps = it })
-                    }
-                    if (useHttps) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text("Доверять самоподписанному SSL", style = MaterialTheme.typography.bodySmall)
-                            Switch(checked = trustSelfSigned, onCheckedChange = { trustSelfSigned = it })
-                        }
+                        OutlinedTextField(
+                            value = apiPassword,
+                            onValueChange = { apiPassword = it },
+                            label = { Text("Пароль") },
+                            singleLine = true,
+                            visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
+                            trailingIcon = {
+                                TextButton(onClick = { showPassword = !showPassword }) {
+                                    Text(if (showPassword) "Скр." else "Пок.", style = MaterialTheme.typography.labelSmall)
+                                }
+                            },
+                            modifier = Modifier.weight(1f),
+                        )
                     }
                 }
                 item {
                     OutlinedTextField(
-                        value = username,
-                        onValueChange = { username = it },
-                        label = { Text("Логин API") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                }
-                item {
-                    OutlinedTextField(
-                        value = apiPassword,
-                        onValueChange = { apiPassword = it },
-                        label = { Text("Пароль API") },
-                        singleLine = true,
-                        visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
-                        trailingIcon = {
-                            TextButton(onClick = { showPassword = !showPassword }) {
-                                Text(if (showPassword) "Скрыть" else "Показ.", style = MaterialTheme.typography.labelSmall)
-                            }
-                        },
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                }
-                item {
-                    OutlinedTextField(
-                        value = libraryRoot,
-                        onValueChange = { libraryRoot = it },
-                        label = {
+                        value = smbUnc,
+                        onValueChange = ::onLibraryUncChanged,
+                        label = { Text("Папка с готовыми книгами (SMB)") },
+                        placeholder = {
                             Text(
-                                if (clientType == TorrentClientType.QBITTORRENT) {
-                                    "Корень библиотеки (напр. D:\\Media)"
+                                if (clientType == TorrentClientType.SYNOLOGY_DOWNLOAD_STATION) {
+                                    "\\\\192.168.1.30\\install\\Audiobook"
                                 } else {
-                                    "Общая папка NAS (напр. books)"
+                                    "\\\\192.168.0.3\\toorent_ready\\_AudioBook"
                                 },
                             )
                         },
@@ -1541,76 +1634,276 @@ private fun ManagedServerEditorDialog(
                         modifier = Modifier.fillMaxWidth(),
                     )
                 }
-                if (clientType == TorrentClientType.QBITTORRENT) {
+                item {
+                    Text("Способ отправки книги:", style = MaterialTheme.typography.labelMedium)
+                    LocationDispatchMode.entries.forEach { mode ->
+                        val isModeSelected = dispatchMode == mode
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = if (isModeSelected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f) else Color.Transparent,
+                            border = BorderStroke(
+                                width = 1.dp,
+                                color = if (isModeSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 2.dp)
+                                .clickable { dispatchMode = mode },
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                RadioButton(
+                                    selected = isModeSelected,
+                                    onClick = { dispatchMode = mode },
+                                )
+                                Text(
+                                    text = mode.titleRu,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontWeight = if (isModeSelected) FontWeight.SemiBold else FontWeight.Normal,
+                                )
+                            }
+                        }
+                    }
+                }
+                if (dispatchMode == LocationDispatchMode.WATCH_FOLDER) {
                     item {
                         OutlinedTextField(
-                            value = category,
-                            onValueChange = { category = it },
-                            label = { Text("Категория qBittorrent (напр. RuBooks)") },
+                            value = watchFolderUnc,
+                            onValueChange = ::onWatchUncChanged,
+                            label = { Text("Путь к горячей папке (SMB)") },
+                            placeholder = {
+                                Text(
+                                    if (clientType == TorrentClientType.SYNOLOGY_DOWNLOAD_STATION) {
+                                        "\\\\192.168.1.30\\torrent_2\\.torrent_inbox"
+                                    } else {
+                                        "\\\\server\\torrent_inbox"
+                                    },
+                                )
+                            },
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth(),
                         )
                     }
-                }
-                item {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("Передавать .torrent файл (вместо magnet)", style = MaterialTheme.typography.bodySmall)
-                            Text(
-                                text = "Рекомендуется для точного контроля hash и путей",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
+                } else {
+                    item {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Text("Торрент-клиент:", style = MaterialTheme.typography.labelMedium)
+                                TorrentClientType.entries.filter { it.isImplemented }.forEach { t ->
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clickable {
+                                                clientType = t
+                                                if (portStr.toIntOrNull() == initial.port || portStr.isBlank() || portStr == TorrentClientType.QBITTORRENT.defaultPort.toString() || portStr == TorrentClientType.SYNOLOGY_DOWNLOAD_STATION.defaultPort.toString()) {
+                                                    portStr = t.defaultPort.toString()
+                                                }
+                                                sendAsTorrent = (t == TorrentClientType.SYNOLOGY_DOWNLOAD_STATION)
+                                            },
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        RadioButton(
+                                            selected = clientType == t,
+                                            onClick = {
+                                                clientType = t
+                                                portStr = t.defaultPort.toString()
+                                                sendAsTorrent = (t == TorrentClientType.SYNOLOGY_DOWNLOAD_STATION)
+                                            },
+                                        )
+                                        Text(text = t.titleRu, style = MaterialTheme.typography.bodySmall)
+                                    }
+                                }
+                                if (clientType == TorrentClientType.QBITTORRENT) {
+                                    OutlinedTextField(
+                                        value = libraryRoot,
+                                        onValueChange = { libraryRoot = it },
+                                        label = { Text("Куда качает qBittorrent (локальный путь ПК)") },
+                                        placeholder = { Text("T:\\toorent_ready\\_AudioBook") },
+                                        singleLine = true,
+                                        modifier = Modifier.fillMaxWidth(),
+                                    )
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        OutlinedTextField(
+                                            value = host,
+                                            onValueChange = { host = it },
+                                            label = { Text("IP / хост") },
+                                            placeholder = { Text("192.168.0.3") },
+                                            singleLine = true,
+                                            modifier = Modifier.weight(2f),
+                                        )
+                                        OutlinedTextField(
+                                            value = portStr,
+                                            onValueChange = { portStr = it.filter { ch -> ch.isDigit() } },
+                                            label = { Text("Порт") },
+                                            singleLine = true,
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                    }
+                                } else {
+                                    val inferred = buildCurrentProfile()
+                                    Text(
+                                        text = "API: ${inferred.host.ifBlank { "из пути" }}:${inferred.port} • Папка NAS: ${inferred.libraryRootPath.ifBlank { "из пути" }}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            }
                         }
-                        Switch(checked = sendAsTorrent, onCheckedChange = { sendAsTorrent = it })
                     }
                 }
                 item {
-                    HorizontalDivider()
-                    Text("SMB доступ для чтения готовых книг (опц.)", style = MaterialTheme.typography.labelMedium)
-                    OutlinedTextField(
-                        value = smbUnc,
-                        onValueChange = { smbUnc = it },
-                        label = { Text("SMB путь (\\\\сервер\\шара)") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    OutlinedTextField(
-                        value = smbUser,
-                        onValueChange = { smbUser = it },
-                        label = { Text("SMB логин") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    OutlinedTextField(
-                        value = smbPassword,
-                        onValueChange = { smbPassword = it },
-                        label = { Text("SMB пароль") },
-                        singleLine = true,
-                        visualTransformation = PasswordVisualTransformation(),
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                }
-                item {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Text("Назначить основным сервером", style = MaterialTheme.typography.bodySmall)
+                        Text("Назначить основной локацией", style = MaterialTheme.typography.bodySmall)
                         Switch(checked = setAsActive, onCheckedChange = { setAsActive = it })
                     }
                 }
                 item {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { showAdvanced = !showAdvanced }
+                            .padding(vertical = 4.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "Дополнительные параметры",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                        Icon(
+                            imageVector = if (showAdvanced) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                        )
+                    }
+                    AnimatedVisibility(visible = showAdvanced) {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text("Отправлять .torrent файл (вместо magnet)", style = MaterialTheme.typography.bodySmall)
+                                Switch(checked = sendAsTorrent, onCheckedChange = { sendAsTorrent = it })
+                            }
+                            if (dispatchMode == LocationDispatchMode.CLIENT_API && clientType == TorrentClientType.SYNOLOGY_DOWNLOAD_STATION) {
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    OutlinedTextField(
+                                        value = host,
+                                        onValueChange = { host = it },
+                                        label = { Text("IP / хост NAS (авто из пути)") },
+                                        singleLine = true,
+                                        modifier = Modifier.weight(2f),
+                                    )
+                                    OutlinedTextField(
+                                        value = portStr,
+                                        onValueChange = { portStr = it.filter { ch -> ch.isDigit() } },
+                                        label = { Text("Порт") },
+                                        singleLine = true,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                }
+                                OutlinedTextField(
+                                    value = libraryRoot,
+                                    onValueChange = { libraryRoot = it },
+                                    label = { Text("Папка назначения на NAS (авто)") },
+                                    placeholder = { Text("install/Audiobook") },
+                                    singleLine = true,
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                            } else if (dispatchMode == LocationDispatchMode.CLIENT_API) {
+                                OutlinedTextField(
+                                    value = category,
+                                    onValueChange = { category = it },
+                                    label = { Text("Категория qBittorrent (напр. RuBooks)") },
+                                    singleLine = true,
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                            }
+                            if (dispatchMode == LocationDispatchMode.CLIENT_API) {
+                                OutlinedTextField(
+                                    value = basePath,
+                                    onValueChange = { basePath = it },
+                                    label = { Text("Префикс прокси (опц., напр. /dsm)") },
+                                    singleLine = true,
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text("HTTPS соединение", style = MaterialTheme.typography.bodySmall)
+                                    Switch(checked = useHttps, onCheckedChange = { useHttps = it })
+                                }
+                                if (useHttps) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Text("Доверять самоподписанному SSL", style = MaterialTheme.typography.bodySmall)
+                                        Switch(checked = trustSelfSigned, onCheckedChange = { trustSelfSigned = it })
+                                    }
+                                }
+                            } else {
+                                OutlinedTextField(
+                                    value = watchFolderUnc,
+                                    onValueChange = ::onWatchUncChanged,
+                                    label = { Text("Запасная горячая папка (опц.)") },
+                                    singleLine = true,
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text("Отдельный логин/пароль для SMB", style = MaterialTheme.typography.bodySmall)
+                                Switch(checked = useSeparateSmbCreds, onCheckedChange = { useSeparateSmbCreds = it })
+                            }
+                            if (useSeparateSmbCreds) {
+                                OutlinedTextField(
+                                    value = smbUser,
+                                    onValueChange = { smbUser = it },
+                                    label = { Text("SMB логин") },
+                                    singleLine = true,
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                                OutlinedTextField(
+                                    value = smbPassword,
+                                    onValueChange = { smbPassword = it },
+                                    label = { Text("SMB пароль") },
+                                    singleLine = true,
+                                    visualTransformation = PasswordVisualTransformation(),
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                            }
+                        }
+                    }
+                }
+                item {
+                    val current = buildCurrentProfile()
                     OutlinedButton(
                         onClick = {
                             scope.launch {
                                 isTesting = true
-                                val res = onTest(buildCurrentProfile(), apiPassword)
+                                val res = onTest(current, apiPassword)
                                 isTesting = false
                                 testResultOk = res.isSuccess
                                 testResultText = res.fold(
@@ -1619,7 +1912,7 @@ private fun ManagedServerEditorDialog(
                                 )
                             }
                         },
-                        enabled = !isTesting && host.isNotBlank(),
+                        enabled = !isTesting && current.isValid,
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         if (isTesting) {
@@ -1627,7 +1920,7 @@ private fun ManagedServerEditorDialog(
                             Spacer(Modifier.width(8.dp))
                             Text("Проверка...")
                         } else {
-                            Text("Проверить соединение к API")
+                            Text("Проверить подключение")
                         }
                     }
                     testResultText?.let { msg ->
@@ -1639,21 +1932,32 @@ private fun ManagedServerEditorDialog(
                     }
                 }
             }
-        },
-        confirmButton = {
+
+        HorizontalDivider()
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 10.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            OutlinedButton(
+                onClick = onDismiss,
+                modifier = Modifier.weight(1f),
+            ) {
+                Text("Отмена")
+            }
             Button(
-                onClick = { onSave(buildCurrentProfile(), apiPassword, smbPassword, setAsActive) },
+                onClick = {
+                    val finalSmbPass = if (useSeparateSmbCreds) smbPassword else apiPassword
+                    onSave(buildCurrentProfile(), apiPassword, finalSmbPass, setAsActive)
+                },
                 enabled = buildCurrentProfile().isValid,
+                modifier = Modifier.weight(1f),
             ) {
                 Text("Сохранить")
             }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text("Отмена")
-            }
-        },
-    )
+        }
+    }
 }
 
 @OptIn(ExperimentalLayoutApi::class)

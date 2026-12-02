@@ -12,8 +12,11 @@ import com.rubooks.app.data.model.CoversDbKey
 import okio.Buffer
 import okio.FileSystem
 
-class CoversDbKeyer : Keyer<CoversDbKey> {
-    override fun key(data: CoversDbKey, options: Options): String = "covers_db:${data.topicId}"
+class CoversDbKeyer(
+    private val catalogRepository: CatalogRepository,
+) : Keyer<CoversDbKey> {
+    override fun key(data: CoversDbKey, options: Options): String =
+        "covers_db:${catalogRepository.coversCacheVersion}:${data.topicId}"
 }
 
 class CoversDbFetcher(

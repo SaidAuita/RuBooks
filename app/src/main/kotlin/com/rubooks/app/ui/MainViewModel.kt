@@ -22,6 +22,9 @@ import com.rubooks.app.data.model.CatalogBook
 import com.rubooks.app.data.model.CatalogDownloadState
 import com.rubooks.app.data.model.CatalogSearchScope
 import com.rubooks.app.data.model.CatalogStats
+import com.rubooks.app.data.model.CatalogUpdateInterval
+import com.rubooks.app.data.model.CatalogUpdateScheduleHelper
+import com.rubooks.app.data.model.CoversQualityPreset
 import com.rubooks.app.data.model.HomeBookStatus
 import com.rubooks.app.data.model.HomeTrackedBook
 import com.rubooks.app.data.model.LiveSeedersResult
@@ -178,6 +181,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var searchJob: Job? = null
     private var loadMoreJob: Job? = null
     private var batchCheckJob: Job? = null
+    private var autoCheckAttemptedThisSession = false
 
     init {
         container.homeServerManager.setOnLibraryUpdatedListener { refreshLibrary() }
@@ -206,8 +210,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun refreshAll() {
         viewModelScope.launch {
+            val preferredQuality = container.settingsRepository.getSnapshot().preferredCoversQuality
+            container.catalogRepository.setPreferredCoversQuality(preferredQuality)
             container.catalogRepository.reload()
             _catalogStats.value = container.catalogRepository.getStats()
+            container.imageLoader.memoryCache?.clear()
             refreshCatalogLinkedUi()
         }
     }
@@ -257,14 +264,42 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun searchByPerformer(performer: String) {
-        val clean = performer.trim()
+        searchByCatalogScope(CatalogSearchScope.PERFORMER, performer)
+    }
+
+    fun searchByAuthor(author: String) {
+        val cleanAuthor = extractPrimaryAuthorQuery(author)
+        searchByCatalogScope(CatalogSearchScope.AUTHOR, cleanAuthor)
+    }
+
+    private fun searchByCatalogScope(scope: CatalogSearchScope, query: String) {
+        val clean = query.trim()
         if (clean.isEmpty()) return
-        _searchScope.value = CatalogSearchScope.PERFORMER
+        _searchScope.value = scope
         _searchQuery.value = clean
         _sortOrder.value = SortOrder.RECENT
         _sortAscending.value = false
         _selectedBook.value = null
         runSearch(immediate = true)
+    }
+
+    companion object {
+        internal fun extractPrimaryAuthorQuery(rawAuthor: String): String {
+            val firstPart = rawAuthor
+                .substringBefore(';')
+                .substringBefore(',')
+                .trim()
+            val cleanedTokens = firstPart
+                .replace('.', ' ')
+                .split(Regex("\\s+"))
+                .map { it.trim() }
+                .filter { tok -> tok.length >= 2 }
+            return if (cleanedTokens.isNotEmpty()) {
+                cleanedTokens.joinToString(" ")
+            } else {
+                firstPart.ifBlank { rawAuthor.trim() }
+            }
+        }
     }
 
     private fun runSearch(immediate: Boolean) {
@@ -524,7 +559,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun setServerSortOrder(order: ServerBookSortOrder) {
-        viewModelScope.launch { container.settingsRepository.setServerSortOrder(order) }
+        val snap = settings.value
+        val nextAsc = if (snap.serverSortOrder == order) !snap.serverSortAscending else false
+        viewModelScope.launch { container.settingsRepository.setServerSortOrder(order, nextAsc) }
     }
 
     fun setServerOnlyFolders(onlyFolders: Boolean) {
@@ -556,7 +593,43 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             if (!switched.isNullOrBlank()) {
                 _messages.tryEmit(switched)
             }
+            maybeAutoCheckCatalogUpdates()
         }
+    }
+
+    private suspend fun maybeAutoCheckCatalogUpdates() {
+        if (autoCheckAttemptedThisSession) return
+        val snap = container.settingsRepository.getSnapshot()
+        if (!snap.catalogAutoCheckEnabled) return
+        val currentStats = if (_catalogStats.value.dbPath != null) {
+            _catalogStats.value
+        } else {
+            container.catalogRepository.getStats().also { _catalogStats.value = it }
+        }
+        if (currentStats.dbPath == null) return
+        if (!CatalogUpdateScheduleHelper.isCheckDue(snap.catalogAutoCheckEnabled, snap.catalogUpdateInterval, snap.lastCatalogUpdateCheckMs)) {
+            return
+        }
+        autoCheckAttemptedThisSession = true
+        checkCatalogReleaseUpdate(isAutomatic = true)
+    }
+
+    fun setCatalogAutoCheckEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            container.settingsRepository.setCatalogAutoCheckEnabled(enabled)
+            if (enabled) {
+                autoCheckAttemptedThisSession = false
+                maybeAutoCheckCatalogUpdates()
+            }
+        }
+    }
+
+    fun setCatalogUpdateInterval(interval: CatalogUpdateInterval) {
+        viewModelScope.launch { container.settingsRepository.setCatalogUpdateInterval(interval) }
+    }
+
+    fun setCatalogAutoApplyUpdates(enabled: Boolean) {
+        viewModelScope.launch { container.settingsRepository.setCatalogAutoApplyUpdates(enabled) }
     }
 
     fun playRemoteServerBook(remote: RemoteServerBook) {
@@ -633,10 +706,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun refreshLibrary() {
         viewModelScope.launch {
             val snap = container.settingsRepository.getSnapshot()
-            _localBooks.value = container.libraryScanner.scanBooks(
+            val scanned = container.libraryScanner.scanBooks(
                 extraFolders = snap.extraLibraryFolders.toList(),
                 downloadFolderPath = snap.downloadFolderPath,
             )
+            _localBooks.value = scanned
+            container.playerController.refreshActiveBookFromLibrary(scanned)
         }
     }
 
@@ -679,15 +754,31 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private suspend fun applyCoversDbChange(stats: CatalogStats, qualityOverride: CoversQualityPreset? = null) {
+        _catalogStats.value = stats
+        container.settingsRepository.setShowCovers(true)
+        val detectedQuality = qualityOverride ?: when {
+            stats.coversMaxPx >= 360 -> CoversQualityPreset.HIGH_RES
+            stats.coversDbCount > 0 -> CoversQualityPreset.STANDARD
+            else -> null
+        }
+        if (detectedQuality != null) {
+            container.catalogRepository.setPreferredCoversQuality(detectedQuality)
+            container.settingsRepository.setPreferredCoversQuality(detectedQuality)
+        }
+        container.imageLoader.memoryCache?.clear()
+        refreshCatalogLinkedUi()
+    }
+
     fun importCoversDb(uri: Uri) {
         viewModelScope.launch {
-            _messages.tryEmit("Импортирую covers.db...")
+            _messages.tryEmit("Импортирую обложки...")
             val res = container.catalogRepository.importCoversDbFromUri(uri)
             if (res.isSuccess) {
-                _catalogStats.value = res.getOrThrow()
-                container.settingsRepository.setShowCovers(true)
-                refreshCatalogLinkedUi()
-                _messages.tryEmit("Обложки подключены: ${res.getOrThrow().coversDbCount} шт.")
+                val stats = res.getOrThrow()
+                applyCoversDbChange(stats)
+                val resTag = if (stats.coversMaxPx > 0) " (${stats.coversMaxPx} px)" else ""
+                _messages.tryEmit("Обложки подключены: ${stats.coversDbCount} шт.$resTag")
             } else {
                 _messages.tryEmit("Ошибка импорта обложек: ${res.exceptionOrNull()?.message}")
             }
@@ -698,55 +789,158 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch { container.settingsRepository.setShowCovers(enabled) }
     }
 
+    fun setPreferredCoversQuality(preset: CoversQualityPreset) {
+        viewModelScope.launch {
+            container.settingsRepository.setPreferredCoversQuality(preset)
+            container.catalogRepository.setPreferredCoversQuality(preset)
+            container.catalogRepository.reload()
+            _catalogStats.value = container.catalogRepository.getStats()
+            container.imageLoader.memoryCache?.clear()
+            refreshCatalogLinkedUi()
+        }
+    }
+
     fun deleteCoversDb() {
         viewModelScope.launch {
             _catalogStats.value = container.catalogRepository.deleteCoversDb()
+            container.imageLoader.memoryCache?.clear()
             refreshCatalogLinkedUi()
             _messages.tryEmit("Локальная база обложек удалена")
         }
     }
 
-    fun checkCatalogReleaseUpdate() {
+    fun checkCatalogReleaseUpdate(isAutomatic: Boolean = false) {
         if (_catalogDownloadState.value.isCheckingUpdate || _catalogDownloadState.value.isDownloading) return
         viewModelScope.launch {
             _catalogDownloadState.value = _catalogDownloadState.value.copy(
                 isCheckingUpdate = true,
                 errorMessage = null,
-                statusMessage = "Проверяю релизы GitHub...",
+                statusMessage = "Проверяю обновления (UPDATES)...",
             )
-            val res = container.catalogUpdater.fetchLatestDatabaseRelease()
+            val currentStats = _catalogStats.value
+            val res = container.catalogUpdater.fetchLatestDatabaseRelease(currentStats)
             if (res.isSuccess) {
                 val rel = res.getOrThrow()
-                val installedTag = settings.value.catalogReleaseTag
-                val hasDb = _catalogStats.value.dbPath != null
-                val hasCatalogUpdate = !hasDb || (rel.tagName.isNotBlank() && installedTag != rel.tagName)
-                val hasCoversUpdate = rel.coversUrl != null && (hasCatalogUpdate || _catalogStats.value.coversDbCount == 0)
+                val snap = settings.value
+                container.settingsRepository.setLastCatalogUpdateCheckMs(System.currentTimeMillis())
+                val hasDb = currentStats.dbPath != null
+                val hasIncrementalUpdates = hasDb && rel.hasPendingPatches
+                // When the base database is already installed, catalog update checks target UPDATES, not BASE re-downloads.
+                val hasFullBaseUpdate = !hasDb && rel.catalogUrl.isNotBlank()
+                val hasSelectedCovers = rel.coversAssetFor(snap.preferredCoversQuality) != null
+                val hasCoversUpdate = (hasSelectedCovers || rel.hasAnyCovers) && (!hasDb || currentStats.coversDbCount == 0)
                 val msg = when {
-                    !hasCatalogUpdate && !hasCoversUpdate -> "Установлена актуальная база (${rel.tagName})"
-                    hasCatalogUpdate && hasCoversUpdate -> "Доступно обновление базы и обложек: ${rel.tagName}"
-                    hasCoversUpdate -> "Доступны обложки covers.db: ${rel.tagName}"
-                    else -> "Доступно обновление базы: ${rel.tagName}"
+                    hasIncrementalUpdates -> {
+                        val ids = rel.pendingPatches.joinToString(", ") { it.entry.id }
+                        val booksPart = if (rel.pendingTopicsCount > 0) " (+${rel.pendingTopicsCount} кн.)" else ""
+                        "Доступно обновление (UPDATES): $ids$booksPart"
+                    }
+                    hasFullBaseUpdate -> "Доступна полная база (${rel.tagName})"
+                    hasCoversUpdate -> "Доступны обложки (${rel.tagName})"
+                    else -> {
+                        val label = currentStats.baseEpoch.ifBlank { rel.tagName }
+                        "Установлена актуальная база ($label)"
+                    }
                 }
                 _catalogDownloadState.value = _catalogDownloadState.value.copy(
                     isCheckingUpdate = false,
                     availableRelease = rel,
-                    hasCatalogUpdate = hasCatalogUpdate,
+                    hasCatalogUpdate = hasFullBaseUpdate,
                     hasCoversUpdate = hasCoversUpdate,
+                    hasIncrementalUpdates = hasIncrementalUpdates,
                     statusMessage = msg,
                 )
+                if (isAutomatic && hasIncrementalUpdates && snap.catalogAutoApplyUpdates) {
+                    applyIncrementalCatalogUpdates()
+                }
             } else {
                 _catalogDownloadState.value = _catalogDownloadState.value.copy(
                     isCheckingUpdate = false,
-                    errorMessage = res.exceptionOrNull()?.message ?: "Не удалось проверить GitHub",
-                    statusMessage = null,
+                    errorMessage = if (isAutomatic) null else (res.exceptionOrNull()?.message ?: "Не удалось проверить GitHub"),
+                    statusMessage = if (isAutomatic) null else _catalogDownloadState.value.statusMessage,
                 )
             }
         }
     }
 
-    fun downloadCatalogFromGitHub(includeCovers: Boolean) {
+    fun applyIncrementalCatalogUpdates() {
         if (_catalogDownloadState.value.isDownloading) return
         viewModelScope.launch {
+            val snap = settings.value
+            val currentStats = _catalogStats.value
+            _catalogDownloadState.value = _catalogDownloadState.value.copy(
+                isDownloading = true,
+                stageLabel = "Поиск обновлений каталога на GitHub...",
+                errorMessage = null,
+            )
+            val rel = _catalogDownloadState.value.availableRelease?.takeIf { it.hasPendingPatches }
+                ?: container.catalogUpdater.fetchLatestDatabaseRelease(currentStats).getOrElse { err ->
+                    _catalogDownloadState.value = _catalogDownloadState.value.copy(
+                        isDownloading = false,
+                        errorMessage = err.message ?: "Не удалось получить обновления с GitHub",
+                    )
+                    return@launch
+                }
+
+            if (!rel.hasPendingPatches) {
+                _catalogDownloadState.value = _catalogDownloadState.value.copy(
+                    isDownloading = false,
+                    availableRelease = rel,
+                    hasIncrementalUpdates = false,
+                    statusMessage = "Все актуальные обновления уже установлены",
+                )
+                return@launch
+            }
+
+            val includeCovers = currentStats.coversDbCount > 0 || snap.showCovers
+            val res = container.catalogUpdater.downloadAndApplyIncrementalUpdates(
+                release = rel,
+                includeCovers = includeCovers,
+                coversQuality = snap.preferredCoversQuality,
+            ) { stage, dl, total, speed ->
+                _catalogDownloadState.value = CatalogDownloadState(
+                    isDownloading = true,
+                    stageLabel = stage,
+                    downloadedBytes = dl,
+                    totalBytes = total,
+                    speedBytesPerSec = speed,
+                    availableRelease = rel,
+                )
+            }
+            if (res.isSuccess) {
+                val stats = res.getOrThrow()
+                _catalogStats.value = stats
+                container.imageLoader.memoryCache?.clear()
+                refreshCatalogLinkedUi()
+                val appliedLabel = rel.pendingPatches.joinToString(", ") { it.entry.id }
+                _catalogDownloadState.value = CatalogDownloadState(
+                    availableRelease = rel.copy(pendingPatches = emptyList()),
+                    hasCatalogUpdate = false,
+                    hasCoversUpdate = false,
+                    hasIncrementalUpdates = false,
+                    statusMessage = "Установлено обновление $appliedLabel • всего книг: ${stats.totalBooks}",
+                )
+                _messages.tryEmit("База обновлена ($appliedLabel): ${stats.totalBooks} книг")
+            } else {
+                _catalogDownloadState.value = CatalogDownloadState(
+                    availableRelease = rel,
+                    hasIncrementalUpdates = true,
+                    errorMessage = res.exceptionOrNull()?.message ?: "Ошибка применения обновления",
+                )
+            }
+        }
+    }
+
+    fun downloadCatalogFromGitHub(
+        includeCovers: Boolean,
+        coversQuality: CoversQualityPreset = settings.value.preferredCoversQuality,
+    ) {
+        if (_catalogDownloadState.value.isDownloading) return
+        viewModelScope.launch {
+            if (includeCovers) {
+                container.settingsRepository.setPreferredCoversQuality(coversQuality)
+                container.catalogRepository.setPreferredCoversQuality(coversQuality)
+            }
             _catalogDownloadState.value = CatalogDownloadState(
                 isDownloading = true,
                 stageLabel = "Поиск релиза базы на GitHub...",
@@ -760,7 +954,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     return@launch
                 }
 
-            val res = container.catalogUpdater.downloadAndInstallCatalog(rel, includeCovers) { stage, dl, total, speed ->
+            val res = container.catalogUpdater.downloadAndInstallCatalog(
+                release = rel,
+                includeCovers = includeCovers,
+                coversQuality = coversQuality,
+            ) { stage, dl, total, speed ->
                 _catalogDownloadState.value = CatalogDownloadState(
                     isDownloading = true,
                     stageLabel = stage,
@@ -772,14 +970,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
             if (res.isSuccess) {
                 val stats = res.getOrThrow()
-                _catalogStats.value = stats
                 container.settingsRepository.setCatalogReleaseTag(rel.tagName)
-                container.settingsRepository.setShowCovers(includeCovers)
-                refreshCatalogLinkedUi()
+                if (includeCovers) {
+                    applyCoversDbChange(stats, coversQuality)
+                } else {
+                    _catalogStats.value = stats
+                    container.settingsRepository.setShowCovers(false)
+                    refreshCatalogLinkedUi()
+                }
+                val refreshedRel = container.catalogUpdater.fetchLatestDatabaseRelease(stats).getOrDefault(rel)
                 _catalogDownloadState.value = CatalogDownloadState(
-                    availableRelease = rel,
+                    availableRelease = refreshedRel,
                     hasCatalogUpdate = false,
-                    hasCoversUpdate = !includeCovers && rel.coversUrl != null && stats.coversDbCount == 0,
+                    hasCoversUpdate = !includeCovers && refreshedRel.hasAnyCovers && stats.coversDbCount == 0,
+                    hasIncrementalUpdates = refreshedRel.hasPendingPatches,
                     statusMessage = "База ${rel.tagName} установлена: ${stats.totalBooks} книг",
                 )
                 _messages.tryEmit("База установлена: ${stats.totalBooks} книг")
@@ -792,9 +996,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun downloadCoversOnlyFromGitHub() {
+    fun downloadCoversOnlyFromGitHub(
+        coversQuality: CoversQualityPreset = settings.value.preferredCoversQuality,
+    ) {
         if (_catalogDownloadState.value.isDownloading) return
         viewModelScope.launch {
+            container.settingsRepository.setPreferredCoversQuality(coversQuality)
+            container.catalogRepository.setPreferredCoversQuality(coversQuality)
             _catalogDownloadState.value = _catalogDownloadState.value.copy(
                 isDownloading = true,
                 stageLabel = "Поиск обложек на GitHub...",
@@ -809,7 +1017,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     return@launch
                 }
 
-            val res = container.catalogUpdater.downloadAndInstallCoversOnly(rel) { stage, dl, total, speed ->
+            val res = container.catalogUpdater.downloadAndInstallCoversOnly(
+                release = rel,
+                coversQuality = coversQuality,
+            ) { stage, dl, total, speed ->
                 _catalogDownloadState.value = CatalogDownloadState(
                     isDownloading = true,
                     stageLabel = stage,
@@ -821,16 +1032,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
             if (res.isSuccess) {
                 val stats = res.getOrThrow()
-                _catalogStats.value = stats
-                container.settingsRepository.setShowCovers(true)
-                refreshCatalogLinkedUi()
+                applyCoversDbChange(stats, coversQuality)
+                val resTag = if (stats.coversMaxPx > 0) " (${stats.coversMaxPx} px)" else ""
                 _catalogDownloadState.value = CatalogDownloadState(
                     availableRelease = rel,
                     hasCatalogUpdate = false,
                     hasCoversUpdate = false,
-                    statusMessage = "Обложки установлены: ${stats.coversDbCount} шт.",
+                    statusMessage = "Обложки установлены: ${stats.coversDbCount} шт.$resTag",
                 )
-                _messages.tryEmit("Обложки подключены: ${stats.coversDbCount} шт.")
+                _messages.tryEmit("Обложки подключены: ${stats.coversDbCount} шт.$resTag")
             } else {
                 _catalogDownloadState.value = CatalogDownloadState(
                     availableRelease = rel,
@@ -1220,8 +1430,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch { container.settingsRepository.setDefaultAudioTemplateId(templateId) }
     }
 
-    fun setDefaultEbookTemplateId(templateId: String) {
-        viewModelScope.launch { container.settingsRepository.setDefaultEbookTemplateId(templateId) }
+    fun setPhoneAudioTemplateId(templateId: String) {
+        viewModelScope.launch { container.settingsRepository.setPhoneAudioTemplateId(templateId) }
     }
 
     fun setMissingValuePolicy(policy: MissingValuePolicyConfig) {
@@ -1255,13 +1465,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     ) {
         viewModelScope.launch {
             val saved = container.settingsRepository.saveManagedServer(profile, apiPassword, smbPassword, setAsActive)
-            _messages.tryEmit("Сервер «${saved.name}» сохранён")
+            if (setAsActive || settings.value.activeManagedServer?.id == saved.id) {
+                container.homeServerManager.onActiveServerChanged()
+            }
+            _messages.tryEmit("Локация «${saved.name}» сохранена")
         }
     }
 
     fun deleteManagedServer(serverId: String) {
         viewModelScope.launch {
             container.settingsRepository.deleteManagedServer(serverId)
+            container.homeServerManager.onActiveServerChanged()
             _messages.tryEmit("Сервер удалён")
         }
     }
@@ -1269,6 +1483,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun setActiveManagedServer(serverId: String?) {
         viewModelScope.launch {
             container.settingsRepository.setActiveManagedServer(serverId)
+            container.homeServerManager.onActiveServerChanged()
         }
     }
 
@@ -1276,11 +1491,41 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         profile: ManagedServerProfile,
         apiPassword: String,
     ): Result<ClientDiagnostics> {
-        val adapter = container.torrentClientAdapter(profile.clientType)
-            ?: return Result.failure(
-                IllegalStateException("Адаптер для ${profile.clientType.titleRu} будет подключён на следующем этапе"),
-            )
-        val res = adapter.testConnection(profile, apiPassword)
+        val res = if (profile.dispatchMode == com.rubooks.app.data.torrents.LocationDispatchMode.WATCH_FOLDER) {
+            val wfParsed = com.rubooks.app.data.settings.SmbWatchConfig.parsePath(profile.watchFolderUnc)
+            if (wfParsed == null) {
+                Result.failure(IllegalStateException("Укажите путь к горячей папке (\\\\сервер\\папка)"))
+            } else {
+                val smbPwd = if (profile.id.isNotBlank()) {
+                    container.settingsRepository.getManagedServerSmbPassword(profile.id).ifEmpty { apiPassword }
+                } else {
+                    apiPassword
+                }
+                val cfg = com.rubooks.app.data.settings.SmbWatchConfig(
+                    host = wfParsed.first,
+                    share = wfParsed.second,
+                    subPath = wfParsed.third,
+                    username = profile.smbUsername.ifBlank { profile.username }.trim(),
+                    password = smbPwd,
+                    domain = profile.smbDomain.trim(),
+                    anonymous = profile.smbAnonymous,
+                )
+                container.smbWatchClient.testConnection(cfg).map { msg ->
+                    ClientDiagnostics(
+                        ok = true,
+                        clientVersion = "Горячая папка (SMB)",
+                        apiVersion = if (profile.sendAsTorrentFile) ".torrent" else ".magnet",
+                        message = "Горячая папка доступна: $msg",
+                    )
+                }
+            }
+        } else {
+            val adapter = container.torrentClientAdapter(profile.clientType)
+                ?: return Result.failure(
+                    IllegalStateException("Адаптер для ${profile.clientType.titleRu} будет подключён на следующем этапе"),
+                )
+            adapter.testConnection(profile, apiPassword)
+        }
         if (profile.id.isNotBlank()) {
             val msg = res.fold(
                 onSuccess = { it.message },
@@ -1302,23 +1547,43 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _sendingErrorsByTopic.value = _sendingErrorsByTopic.value - book.topicId
             _sendingToHomeTopicIds.value = _sendingToHomeTopicIds.value + book.topicId
             try {
-                val res = container.torrentStorageManager.dispatchBook(
-                    book = book,
-                    serverId = serverId,
-                    templateIdOverride = templateId,
-                    allowIfAlreadyInLegacy = allowIfAlreadyInLegacy,
-                )
-                if (res.isSuccess) {
-                    val rec = res.getOrThrow()
-                    _messages.tryEmit("Отправлено в «${rec.relativePath}»")
+                val snap = container.settingsRepository.getSnapshot()
+                val targetProfile = if (serverId.isNullOrBlank()) {
+                    snap.activeManagedServer
                 } else {
-                    val err = res.exceptionOrNull()
-                    if (err is DuplicateInLegacyException) {
-                        onDuplicateLegacyNeedConfirm()
+                    snap.managedServers.firstOrNull { it.id == serverId } ?: snap.activeManagedServer
+                }
+                if (targetProfile?.dispatchMode == com.rubooks.app.data.torrents.LocationDispatchMode.WATCH_FOLDER) {
+                    val smbPwd = container.settingsRepository.getManagedServerSmbPassword(targetProfile.id)
+                        .ifEmpty { container.settingsRepository.getManagedServerApiPassword(targetProfile.id) }
+                    val res = container.watchFolderExporter.exportToWatchFolderForManaged(book, targetProfile, smbPwd)
+                    if (res.isSuccess) {
+                        container.homeServerManager.reloadTrackedFromDb()
+                        _messages.tryEmit("Отправлено в горячую папку (${targetProfile.name}): ${res.getOrNull()}")
                     } else {
-                        val msg = err?.message ?: "Ошибка отправки на сервер"
+                        val msg = res.exceptionOrNull()?.message ?: "Не удалось отправить в горячую папку"
                         _sendingErrorsByTopic.value = _sendingErrorsByTopic.value + (book.topicId to msg)
-                        _messages.tryEmit(msg)
+                        _messages.tryEmit("Ошибка: $msg")
+                    }
+                } else {
+                    val res = container.torrentStorageManager.dispatchBook(
+                        book = book,
+                        serverId = serverId,
+                        templateIdOverride = templateId,
+                        allowIfAlreadyInLegacy = allowIfAlreadyInLegacy,
+                    )
+                    if (res.isSuccess) {
+                        val rec = res.getOrThrow()
+                        _messages.tryEmit("Отправлено в «${rec.relativePath}»")
+                    } else {
+                        val err = res.exceptionOrNull()
+                        if (err is DuplicateInLegacyException) {
+                            onDuplicateLegacyNeedConfirm()
+                        } else {
+                            val msg = err?.message ?: "Ошибка отправки на сервер"
+                            _sendingErrorsByTopic.value = _sendingErrorsByTopic.value + (book.topicId to msg)
+                            _messages.tryEmit(msg)
+                        }
                     }
                 }
             } finally {
@@ -1367,15 +1632,51 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private val pendingManagedCopyJobs = java.util.concurrent.ConcurrentHashMap<String, kotlinx.coroutines.Job>()
+
     fun copyManagedTaskToPhone(taskUid: String) {
-        viewModelScope.launch {
-            _messages.tryEmit("Подготовка загрузки файлов по SMB...")
-            val res = container.torrentStorageManager.buildRemoteBookForTask(taskUid)
-            if (res.isSuccess) {
-                copyRemoteBookToPhone(res.getOrThrow())
-            } else {
-                _messages.tryEmit(res.exceptionOrNull()?.message ?: "Не удалось найти файлы книги на SMB")
+        val taskTopicId = container.torrentStorageManager.tasks.value
+            .firstOrNull { it.taskUid == taskUid }
+            ?.topicId
+            ?.takeIf { it.isNotBlank() }
+        val key = taskTopicId ?: taskUid
+        pendingManagedCopyJobs.remove(key)?.cancel()
+        lateinit var prepJob: kotlinx.coroutines.Job
+        prepJob = viewModelScope.launch {
+            if (taskTopicId != null) {
+                _sendingErrorsByTopic.value = _sendingErrorsByTopic.value - taskTopicId
+                _fetchingFromServerTopicIds.value = _fetchingFromServerTopicIds.value + taskTopicId
             }
+            try {
+                _messages.tryEmit("Подготовка загрузки файлов по SMB...")
+                val res = container.torrentStorageManager.buildRemoteBookForTask(taskUid)
+                if (res.isSuccess) {
+                    copyRemoteBookToPhone(res.getOrThrow())
+                } else {
+                    val err = res.exceptionOrNull()?.message ?: "Не удалось найти файлы книги на SMB"
+                    if (taskTopicId != null) {
+                        _sendingErrorsByTopic.value = _sendingErrorsByTopic.value + (taskTopicId to err)
+                    }
+                    _messages.tryEmit(err)
+                }
+            } finally {
+                if (taskTopicId != null) {
+                    _fetchingFromServerTopicIds.value = _fetchingFromServerTopicIds.value - taskTopicId
+                }
+                pendingManagedCopyJobs.remove(key, prepJob)
+            }
+        }
+        pendingManagedCopyJobs[key] = prepJob
+    }
+
+    fun cancelCopyBookToPhone(topicId: String? = null, jobKey: String? = null) {
+        if (!topicId.isNullOrBlank()) {
+            pendingManagedCopyJobs.remove(topicId)?.cancel()
+            _fetchingFromServerTopicIds.value = _fetchingFromServerTopicIds.value - topicId
+        }
+        val cancelled = container.homeServerManager.cancelCopyJob(jobKey = jobKey, topicId = topicId)
+        if (cancelled) {
+            _messages.tryEmit("Копирование отменено, загруженные файлы удалены")
         }
     }
 

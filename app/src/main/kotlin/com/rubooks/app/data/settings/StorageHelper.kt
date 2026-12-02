@@ -81,7 +81,7 @@ object StorageAccessHelper {
         relSubDir: String,
         fileName: String,
         writer: (OutputStream) -> Unit,
-    ) {
+    ): Uri {
         val cleanSub = relSubDir.trim('/').replace('\\', '/')
         val relativeDir = if (cleanSub.isEmpty()) {
             rootSpec.baseRelativePath
@@ -107,9 +107,56 @@ object StorageAccessHelper {
             values.clear()
             values.put(MediaStore.MediaColumns.IS_PENDING, 0)
             resolver.update(itemUri, values, null, null)
+            return itemUri
         } catch (t: Throwable) {
             runCatching { resolver.delete(itemUri, null, null) }
             throw t
+        }
+    }
+
+    /**
+     * Deletes partial files and MediaStore entries created by a cancelled copy operation,
+     * and prunes empty directories up to [stopAtRoot] (never deleting [stopAtRoot] itself).
+     */
+    fun cleanupCancelledCopy(
+        context: Context?,
+        destDir: File,
+        stopAtRoot: File? = null,
+        mediaUris: List<Uri> = emptyList(),
+        createdFiles: List<File> = emptyList(),
+    ) {
+        if (context != null && mediaUris.isNotEmpty()) {
+            val resolver = context.contentResolver
+            for (uri in mediaUris) {
+                runCatching { resolver.delete(uri, null, null) }
+            }
+        }
+        for (file in createdFiles) {
+            runCatching { if (file.exists()) file.delete() }
+        }
+        runCatching {
+            if (destDir.exists()) {
+                destDir.walkBottomUp().forEach { entry ->
+                    if (entry != destDir && (entry.name.endsWith(".rubooks.tmp") || entry.isFile && entry in createdFiles)) {
+                        entry.delete()
+                    }
+                }
+                destDir.deleteRecursively()
+            }
+        }
+        // Clean up empty intermediate folders (e.g. empty Author folder) without removing rootDir
+        var current = destDir.parentFile
+        val stopCanonical = stopAtRoot?.let { runCatching { it.canonicalFile }.getOrDefault(it) }
+        while (current != null) {
+            val curCanonical = runCatching { current.canonicalFile }.getOrDefault(current)
+            if (stopCanonical != null && curCanonical == stopCanonical) break
+            val children = current.listFiles()
+            if (children != null && children.isEmpty()) {
+                if (!current.delete()) break
+                current = current.parentFile
+            } else {
+                break
+            }
         }
     }
 

@@ -4,6 +4,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -365,20 +366,20 @@ fun FullPlayerSheet(
                 } // end top title/progress Column
 
                 // 3. Cover + Live Wi-Fi SMB Buffering Overlay
-                Column(
-                    modifier = Modifier.weight(1f, fill = false),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.Center,
+                BoxWithConstraints(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .padding(vertical = 12.dp),
+                    contentAlignment = Alignment.Center,
                 ) {
-                    Box(
-                        contentAlignment = Alignment.Center,
-                        modifier = Modifier.padding(vertical = 8.dp),
-                    ) {
+                    val coverSide = minOf(maxWidth * 0.94f, maxHeight * 0.94f).coerceIn(180.dp, 400.dp)
+                    Box(contentAlignment = Alignment.Center) {
                         BookCoverImage(
                             model = state.coverModel,
                             contentDescription = state.title,
-                            modifier = Modifier.size(220.dp),
-                            cornerRadius = 16.dp,
+                            modifier = Modifier.size(coverSide),
+                            cornerRadius = 20.dp,
                         )
                         if (state.isBuffering || state.smbTelemetry.isConnecting) {
                             Surface(

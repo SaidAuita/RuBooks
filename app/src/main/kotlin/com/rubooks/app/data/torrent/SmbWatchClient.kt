@@ -26,6 +26,8 @@ import com.rubooks.app.data.model.RemoteServerAudioFile
 import com.rubooks.app.data.model.RemoteServerBook
 import com.rubooks.app.data.settings.SmbWatchConfig
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -166,16 +168,22 @@ class SmbWatchClient {
         val auth = buildAuth(config)
         val shareName = config.share.trim().trim('\\', '/')
         val subDir = normalizeSubPath(config.subPath)
-        return buildClient().use { client ->
-            client.connect(resolvedHost).use { connection ->
-                connection.authenticate(auth).use { session ->
-                    val share = session.connectShare(shareName) as? DiskShare
-                        ?: error("Ресурс «$shareName» не является файловой SMB-шарой")
-                    share.use { disk ->
-                        block(disk, subDir, resolvedHost)
-                    }
-                }
-            }
+        val client = buildClient()
+        var connection: Connection? = null
+        var session: Session? = null
+        var share: DiskShare? = null
+        return try {
+            connection = client.connect(resolvedHost)
+            session = connection.authenticate(auth)
+            share = session.connectShare(shareName) as? DiskShare
+                ?: error("Ресурс «$shareName» не является файловой SMB-шарой")
+            block(share, subDir, resolvedHost)
+        } finally {
+            // Ignore SMB2_LOGOFF / socket teardown errors after the SMB operation has already finished
+            runCatching { share?.close() }
+            runCatching { session?.close() }
+            runCatching { connection?.close() }
+            runCatching { client.close() }
         }
     }
 
@@ -184,7 +192,7 @@ class SmbWatchClient {
             val clean = host.trim()
             if (clean.isEmpty()) return@withContext false
             runCatching {
-                val resolved = resolveHostAddress(clean)
+                val resolved = resolveHostAddress(clean, timeoutMs = timeoutMs.toLong().coerceIn(700L, 1800L))
                 Socket().use { socket ->
                     socket.connect(InetSocketAddress(resolved, port), timeoutMs)
                 }
@@ -193,6 +201,7 @@ class SmbWatchClient {
         }
 
     suspend fun testConnection(config: SmbWatchConfig): Result<String> = withContext(Dispatchers.IO) {
+        clearNegativeHostCache(config.host)
         runCatching {
             withDiskShare(config) { disk, subDir, resolvedHost ->
                 if (subDir.isNotEmpty()) {
@@ -337,8 +346,7 @@ class SmbWatchClient {
                             (it.fileAttributes and FileAttributes.FILE_ATTRIBUTE_DIRECTORY.value) != 0L &&
                                 !it.fileName.equals("@eaDir", ignoreCase = true)
                         }
-                        val partDirRegex = Regex("^(?:cd|disc|disk|part|диск|часть|том)\\s*[-_.]?\\s*\\d+|\\d{1,3}$", RegexOption.IGNORE_CASE)
-                        val looksLikeCollectionFolder = !directAudio && subDirs.size >= 2 && subDirs.none { partDirRegex.matches(it.fileName.trim()) }
+                        val looksLikeCollectionFolder = !directAudio && subDirs.size >= 2 && subDirs.none { PART_DIR_REGEX.matches(it.fileName.trim()) }
 
                         if (looksLikeCollectionFolder) {
                             for (child in subDirs) {
@@ -463,10 +471,7 @@ class SmbWatchClient {
                 if (rootSubDir.isNotEmpty() && !disk.folderExists(rootSubDir)) {
                     error("Папка «$rootSubDir» не найдена на ${config.host}")
                 }
-                val partDirRegex = Regex(
-                    "^(?:cd|disc|disk|part|диск|часть|том)\\s*[-_.]?\\s*\\d+|\\d{1,3}$",
-                    RegexOption.IGNORE_CASE,
-                )
+                val partDirRegex = PART_DIR_REGEX
                 val results = mutableListOf<RemoteServerBook>()
                 var foldersScanned = 0
                 val normalizedRoot = normalizeSubPath(rootSubDir)
@@ -640,6 +645,68 @@ class SmbWatchClient {
         )
     }
 
+    /**
+     * Собирает реальные аудиофайлы и обложку в целевой папке одной книги ([config.subPath]),
+     * корректно обходя вложенную корневую папку торрента (как при загрузке в Synology Download Station).
+     */
+    suspend fun resolveBookFolderFiles(
+        config: SmbWatchConfig,
+    ): Result<Pair<List<RemoteServerAudioFile>, String?>> = withContext(Dispatchers.IO) {
+        runCatching {
+            withDiskShare(config) { disk, rootSubDir, _ ->
+                val normalizedRoot = normalizeSubPath(rootSubDir)
+                if (normalizedRoot.isNotEmpty() && !disk.folderExists(normalizedRoot)) {
+                    error("Папка «$normalizedRoot» не найдена на ${config.host}")
+                }
+                val audioFiles = mutableListOf<RemoteServerAudioFile>()
+                var bestCover: String? = null
+                var bestCoverScore = Int.MAX_VALUE
+
+                fun collectDir(dirRel: String, depth: Int) {
+                    if (depth > 5) return
+                    val entries = runCatching {
+                        disk.list(dirRel).filter {
+                            it.fileName != "." && it.fileName != ".." &&
+                                !it.fileName.startsWith(".") &&
+                                !it.fileName.equals("@eaDir", ignoreCase = true)
+                        }
+                    }.getOrDefault(emptyList())
+                    val subDirs = mutableListOf<String>()
+                    for (e in entries) {
+                        val name = e.fileName
+                        val isDir = (e.fileAttributes and FileAttributes.FILE_ATTRIBUTE_DIRECTORY.value) != 0L
+                        val childRel = joinSmbPath(dirRel, name)
+                        if (isDir) {
+                            subDirs += childRel
+                        } else if (AudioFileFormats.isAudioFile(name) && e.endOfFile > 0L) {
+                            audioFiles += RemoteServerAudioFile(
+                                relativePath = childRel,
+                                name = name,
+                                sizeBytes = e.endOfFile,
+                            )
+                        } else if (AudioFileFormats.isImageFile(name) && e.endOfFile > 512L) {
+                            val score = AudioFileFormats.coverPriorityScore(name)
+                            if (score < bestCoverScore) {
+                                bestCoverScore = score
+                                bestCover = childRel
+                            }
+                        }
+                    }
+                    subDirs.sorted().forEach { collectDir(it, depth + 1) }
+                }
+
+                collectDir(normalizedRoot, depth = 0)
+                val sorted = audioFiles.sortedWith { a, b ->
+                    AudioFileFormats.naturalCompare(a.relativePath, b.relativePath)
+                }
+                sorted to bestCover
+            }
+        }.fold(
+            onSuccess = { Result.success(it) },
+            onFailure = { Result.failure(IllegalStateException(formatError(config, it), it)) },
+        )
+    }
+
     private fun closePooledLocked() {
         runCatching { pooledDisk?.close() }
         runCatching { pooledSession?.close() }
@@ -719,9 +786,13 @@ class SmbWatchClient {
         remoteBook: RemoteServerBook,
         destDir: File,
         context: Context? = null,
+        stopAtRoot: File? = null,
         onProgress: (copiedBytes: Long, totalBytes: Long, filesDone: Int, totalFiles: Int, speedBps: Long, readyAudioCount: Int) -> Unit,
     ): Result<File> = withContext(Dispatchers.IO) {
-        runCatching {
+        val createdFiles = mutableListOf<File>()
+        val createdMediaUris = mutableListOf<android.net.Uri>()
+        var activeTmp: File? = null
+        try {
             val canDirectWrite = StorageAccessHelper.isDirectoryActuallyWritable(destDir)
             val mediaStoreSpec = if (!canDirectWrite && context != null) {
                 StorageAccessHelper.resolveMediaStoreSpec(destDir)
@@ -744,7 +815,19 @@ class SmbWatchClient {
             }
             val files = remoteBook.files
             require(files.isNotEmpty()) { "В выбранной папке нет аудиофайлов" }
+            val unwrappedRelPaths = if (remoteBook.isDirectory) {
+                unwrapRedundantWrapperFolders(
+                    files.map { f ->
+                        f.relativePath
+                            .removePrefix(remoteBook.relativePath)
+                            .trimStart('\\', '/')
+                    },
+                )
+            } else {
+                files.map { it.name }
+            }
             val totalBytes = files.sumOf { it.sizeBytes }.coerceAtLeast(1L)
+            val parentJob = kotlin.coroutines.coroutineContext[Job]
 
             withDiskShare(config) { disk, _, _ ->
                 var copiedTotal = 0L
@@ -758,6 +841,7 @@ class SmbWatchClient {
 
                 fun streamWithProgress(input: java.io.InputStream, out: java.io.OutputStream) {
                     while (true) {
+                        parentJob?.ensureActive()
                         val read = input.read(buffer)
                         if (read <= 0) break
                         out.write(buffer, 0, read)
@@ -773,16 +857,13 @@ class SmbWatchClient {
                     out.flush()
                 }
 
-                for (remoteFile in files) {
-                    val relInsideBook = if (remoteBook.isDirectory) {
-                        remoteFile.relativePath
-                            .removePrefix(remoteBook.relativePath)
-                            .trimStart('\\', '/')
-                            .replace('\\', File.separatorChar)
-                    } else {
-                        remoteFile.name
-                    }
-                    val target = File(destDir, relInsideBook.ifBlank { remoteFile.name })
+                for ((index, remoteFile) in files.withIndex()) {
+                    parentJob?.ensureActive()
+                    val relInsideBook = unwrappedRelPaths.getOrElse(index) { remoteFile.name }
+                        .replace('/', File.separatorChar)
+                        .replace('\\', File.separatorChar)
+                        .ifBlank { remoteFile.name }
+                    val target = File(destDir, relInsideBook)
 
                     // Skip re-downloading identical already-copied chapter.
                     if (target.exists() && target.length() == remoteFile.sizeBytes && remoteFile.sizeBytes > 0L) {
@@ -805,19 +886,26 @@ class SmbWatchClient {
                             if (canDirectWrite) {
                                 target.parentFile?.mkdirs()
                                 val tmp = File(target.parentFile, "${target.name}.rubooks.tmp")
-                                FileOutputStream(tmp).use { out ->
-                                    streamWithProgress(input, out)
-                                }
-                                if (target.exists()) target.delete()
-                                if (!tmp.renameTo(target)) {
-                                    tmp.copyTo(target, overwrite = true)
-                                    tmp.delete()
+                                activeTmp = tmp
+                                try {
+                                    FileOutputStream(tmp).use { out ->
+                                        streamWithProgress(input, out)
+                                    }
+                                    if (target.exists()) target.delete()
+                                    if (!tmp.renameTo(target)) {
+                                        tmp.copyTo(target, overwrite = true)
+                                        tmp.delete()
+                                    }
+                                    createdFiles += target
+                                } finally {
+                                    if (tmp.exists()) tmp.delete()
+                                    activeTmp = null
                                 }
                             } else {
                                 val relParent = relInsideBook
                                     .replace('\\', '/')
                                     .substringBeforeLast('/', "")
-                                StorageAccessHelper.writeFileViaMediaStore(
+                                val createdUri = StorageAccessHelper.writeFileViaMediaStore(
                                     context = context!!,
                                     rootSpec = mediaStoreSpec!!,
                                     relSubDir = relParent,
@@ -825,6 +913,8 @@ class SmbWatchClient {
                                 ) { out ->
                                     streamWithProgress(input, out)
                                 }
+                                createdMediaUris += createdUri
+                                createdFiles += target
                             }
                         }
                     }
@@ -835,15 +925,23 @@ class SmbWatchClient {
                     onProgress(copiedTotal, totalBytes, filesDone, files.size, speed, readyAudio)
                 }
                 AppDebugLog.i(TAG, "copyRemoteBook completed: ${destDir.absolutePath}, files=$filesDone")
-                destDir
+                Result.success(destDir)
             }
-        }.fold(
-            onSuccess = { Result.success(it) },
-            onFailure = {
-                AppDebugLog.e(TAG, "copyRemoteBook failed for dest=${destDir.absolutePath}", it)
-                Result.failure(IllegalStateException(formatError(config, it), it))
-            },
-        )
+        } catch (ce: kotlinx.coroutines.CancellationException) {
+            AppDebugLog.i(TAG, "copyRemoteBook cancelled, cleaning up ${destDir.absolutePath} (uris=${createdMediaUris.size}, files=${createdFiles.size})")
+            activeTmp?.let { runCatching { if (it.exists()) it.delete() } }
+            StorageAccessHelper.cleanupCancelledCopy(
+                context = context,
+                destDir = destDir,
+                stopAtRoot = stopAtRoot,
+                mediaUris = createdMediaUris,
+                createdFiles = createdFiles,
+            )
+            throw ce
+        } catch (t: Throwable) {
+            AppDebugLog.e(TAG, "copyRemoteBook failed for dest=${destDir.absolutePath}", t)
+            Result.failure(IllegalStateException(formatError(config, t), t))
+        }
     }
 
     private fun extractEntryModifiedMs(entry: FileIdBothDirectoryInformation): Long {
@@ -991,24 +1089,61 @@ class SmbWatchClient {
     }
 
     companion object {
-        internal fun resolveHostAddress(host: String): String {
+        private const val NEGATIVE_HOST_CACHE_TTL_MS = 30_000L
+        private val negativeHostCache = java.util.concurrent.ConcurrentHashMap<String, Long>()
+        private val resolverExecutor = java.util.concurrent.Executors.newCachedThreadPool { r ->
+            Thread(r, "rubooks-host-resolve").apply { isDaemon = true }
+        }
+
+        internal fun clearNegativeHostCache(host: String = "") {
+            val key = host.trim().lowercase()
+            if (key.isEmpty()) negativeHostCache.clear() else negativeHostCache.remove(key)
+        }
+
+        internal fun resolveHostAddress(host: String, timeoutMs: Long = 1600L): String {
             val clean = host.trim()
             if (clean.isEmpty()) return clean
             if (isIpv4Literal(clean)) return clean
 
-            runCatching { InetAddress.getByName(clean).hostAddress }
-                .getOrNull()
-                ?.takeIf { it.isNotBlank() }
-                ?.let { return it }
-
-            if (!clean.contains('.')) {
-                runCatching { InetAddress.getByName("$clean.local").hostAddress }
-                    .getOrNull()
-                    ?.takeIf { it.isNotBlank() }
-                    ?.let { return it }
-
-                resolveViaNetBios(clean)?.let { return it }
+            val cacheKey = clean.lowercase()
+            val cachedFailAt = negativeHostCache[cacheKey]
+            if (cachedFailAt != null && (System.currentTimeMillis() - cachedFailAt) < NEGATIVE_HOST_CACHE_TTL_MS) {
+                return clean
             }
+
+            // Probe DNS, mDNS (.local) and NetBIOS concurrently with bounded wait so offline LAN hosts don't stall for 25s+
+            val winner = java.util.concurrent.atomic.AtomicReference<String?>(null)
+            val tasks = buildList<() -> String?> {
+                add { runCatching { InetAddress.getByName(clean).hostAddress }.getOrNull()?.takeIf { it.isNotBlank() } }
+                if (!clean.contains('.')) {
+                    add { runCatching { InetAddress.getByName("$clean.local").hostAddress }.getOrNull()?.takeIf { it.isNotBlank() } }
+                    add { resolveViaNetBios(clean)?.takeIf { it.isNotBlank() } }
+                }
+            }
+            val doneSignal = java.util.concurrent.CountDownLatch(1)
+            val remaining = java.util.concurrent.atomic.AtomicInteger(tasks.size)
+            val futures = tasks.map { probe ->
+                resolverExecutor.submit {
+                    try {
+                        val ip = probe()
+                        if (!ip.isNullOrBlank() && winner.compareAndSet(null, ip)) {
+                            doneSignal.countDown()
+                        }
+                    } finally {
+                        if (remaining.decrementAndGet() == 0) {
+                            doneSignal.countDown()
+                        }
+                    }
+                }
+            }
+            runCatching { doneSignal.await(timeoutMs, TimeUnit.MILLISECONDS) }
+            val resolved = winner.get()
+            if (!resolved.isNullOrBlank()) {
+                negativeHostCache.remove(cacheKey)
+                return resolved
+            }
+            futures.forEach { it.cancel(true) }
+            negativeHostCache[cacheKey] = System.currentTimeMillis()
             return clean
         }
 
@@ -1057,6 +1192,30 @@ class SmbWatchClient {
             pkt[tail + 2] = 0x00
             pkt[tail + 3] = 0x01 // QCLASS = IN (0x0001)
             return pkt
+        }
+
+        internal val PART_DIR_REGEX = Regex(
+            "^(?:cd|disc|disk|part|диск|часть|том)\\s*[-_.]?\\s*\\d+|\\d{1,3}$",
+            RegexOption.IGNORE_CASE,
+        )
+
+        /**
+         * Strips redundant top-level single-folder wrappers inside a remote release directory
+         * (e.g. `Author - Title/001.mp3` -> `001.mp3`), while preserving disc subfolders (`CD1`, `CD2`)
+         * and multi-subfolder hierarchies.
+         */
+        internal fun unwrapRedundantWrapperFolders(relativePaths: List<String>): List<String> {
+            if (relativePaths.isEmpty()) return emptyList()
+            var current = relativePaths.map { it.trimStart('\\', '/').replace('\\', '/') }
+            while (true) {
+                if (current.any { !it.contains('/') }) break
+                val firstSegs = current.mapTo(hashSetOf()) { it.substringBefore('/') }
+                if (firstSegs.size != 1) break
+                val wrapper = firstSegs.first()
+                if (wrapper.isBlank() || PART_DIR_REGEX.matches(wrapper.trim())) break
+                current = current.map { it.substringAfter('/') }
+            }
+            return current
         }
 
         private fun resolveViaNetBios(host: String): String? {

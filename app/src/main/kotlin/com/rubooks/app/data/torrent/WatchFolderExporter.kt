@@ -110,6 +110,63 @@ class WatchFolderExporter(
         exportRes
     }
 
+    /**
+     * Экспортирует `.torrent` или `.magnet` напрямую в горячую SMB-папку выбранной локации [profile].
+     */
+    suspend fun exportToWatchFolderForManaged(
+        book: CatalogBook,
+        profile: com.rubooks.app.data.torrents.ManagedServerProfile,
+        smbPassword: String,
+    ): Result<String> = withContext(Dispatchers.IO) {
+        val magnet = book.magnetUrl?.takeIf { it.isNotBlank() }
+            ?: return@withContext Result.failure(IllegalStateException("У этой книги нет magnet-ссылки"))
+
+        val parsed = com.rubooks.app.data.settings.SmbWatchConfig.parsePath(profile.watchFolderUnc)
+            ?: return@withContext Result.failure(
+                IllegalStateException("В локации «${profile.name}» не указана горячая папка SMB"),
+            )
+
+        val smbCfg = com.rubooks.app.data.settings.SmbWatchConfig(
+            host = parsed.first,
+            share = parsed.second,
+            subPath = parsed.third,
+            username = profile.smbUsername.ifBlank { profile.username }.trim(),
+            password = smbPassword,
+            domain = profile.smbDomain.trim(),
+            anonymous = profile.smbAnonymous,
+        )
+
+        val format = if (profile.sendAsTorrentFile) WatchExportFormat.TORRENT else WatchExportFormat.MAGNET
+        val fileName = buildExportFileName(book.topicId, book.title, format.ext)
+        val payloadBytes: ByteArray = if (format == WatchExportFormat.TORRENT) {
+            val res = torrentEngine.fetchTorrentFileBytes(magnet, timeoutSec = 25)
+            if (res.isFailure) {
+                return@withContext Result.failure(
+                    res.exceptionOrNull() ?: IllegalStateException("Не удалось преобразовать magnet в .torrent"),
+                )
+            }
+            res.getOrThrow()
+        } else {
+            (magnet.trim() + "\n").toByteArray(Charsets.UTF_8)
+        }
+
+        val exportRes = smbWatchClient.writeMagnetFile(
+            config = smbCfg,
+            fileName = fileName,
+            payload = payloadBytes,
+        )
+        if (exportRes.isSuccess) {
+            userDatabase.upsertHomeSent(
+                topicId = book.topicId,
+                title = book.title,
+                author = book.author,
+                coverUrl = book.coverUrl,
+                magnetFileName = fileName,
+            )
+        }
+        exportRes
+    }
+
     companion object {
         fun buildExportFileName(topicId: String, title: String, ext: String = "magnet"): String {
             val safeTitle = title

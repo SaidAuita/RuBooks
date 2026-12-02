@@ -10,9 +10,11 @@ import android.util.Log
 import com.rubooks.app.data.diagnostics.AppDebugLog
 import com.rubooks.app.data.library.AudioFileFormats
 import com.rubooks.app.data.model.CatalogBook
+import com.rubooks.app.data.model.CatalogPatchEntry
 import com.rubooks.app.data.model.CatalogSearchResult
 import com.rubooks.app.data.model.CatalogSearchScope
 import com.rubooks.app.data.model.CatalogStats
+import com.rubooks.app.data.model.CoversQualityPreset
 import com.rubooks.app.data.model.SortOrder
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
@@ -21,6 +23,7 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.lang.ref.SoftReference
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
 
 data class CatalogRawFields(
     val topicId: String,
@@ -46,6 +49,31 @@ class CatalogRepository(private val context: Context) {
     private var lastError: String? = null
     @Volatile
     private var coversDbIds: Set<String> = emptySet()
+    @Volatile
+    private var preferredCoversQuality: CoversQualityPreset = CoversQualityPreset.STANDARD
+    @Volatile
+    private var coversMaxPx: Int = 0
+    @Volatile
+    private var coversQuality: Int = 0
+    @Volatile
+    private var coversBuiltAt: String = ""
+    private val coversCacheSeq = AtomicLong(1L)
+
+    private fun resetCoversStateLocked() {
+        runCatching { coversDb?.close() }
+        coversDb = null
+        activeCoversDbFile = null
+        coversDbIds = emptySet()
+        coversMaxPx = 0
+        coversQuality = 0
+        coversBuiltAt = ""
+    }
+    val coversCacheVersion: Long
+        get() = coversCacheSeq.get()
+
+    fun setPreferredCoversQuality(preset: CoversQualityPreset) {
+        preferredCoversQuality = preset
+    }
     @Volatile
     private var folderMatchIndexRef: SoftReference<FolderMatchIndex>? = null
     private val folderMatchCache = ConcurrentHashMap<String, CachedFolderMatch>()
@@ -83,10 +111,22 @@ class CatalogRepository(private val context: Context) {
     }
 
     private fun discoverCoversDbFile(): File? {
+        val preferredNames = if (preferredCoversQuality == CoversQualityPreset.HIGH_RES) {
+            listOf(CoversQualityPreset.HIGH_RES.assetFileName, CoversQualityPreset.STANDARD.assetFileName)
+        } else {
+            listOf(CoversQualityPreset.STANDARD.assetFileName, CoversQualityPreset.HIGH_RES.assetFileName)
+        }
+        val baseDirs = buildList {
+            add(File(context.filesDir, "catalog"))
+            context.getExternalFilesDir(null)?.let { add(File(it, "catalog")) }
+            add(File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "RuBooks"))
+        }
         val candidates = buildList {
-            add(File(context.filesDir, "catalog/covers.db"))
-            context.getExternalFilesDir(null)?.let { add(File(it, "catalog/covers.db")) }
-            add(File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "RuBooks/covers.db"))
+            for (dir in baseDirs) {
+                for (name in preferredNames) {
+                    add(File(dir, name))
+                }
+            }
         }
         return candidates.firstOrNull { it.exists() && it.isFile && it.length() > 0 && it.canRead() }
     }
@@ -111,9 +151,36 @@ class CatalogRepository(private val context: Context) {
                     idSet.add(c.getString(0))
                 }
             }
+            var metaMaxPx = 0
+            var metaQuality = 0
+            var metaBuiltAt = ""
+            if (checkTableExists(opened, "covers_meta")) {
+                runCatching {
+                    opened.rawQuery(
+                        "SELECT key, value FROM covers_meta WHERE key IN ('max_px', 'quality', 'built_at')",
+                        null,
+                    ).use { c ->
+                        while (c.moveToNext()) {
+                            when (c.getString(0)) {
+                                "max_px" -> metaMaxPx = c.getString(1)?.toIntOrNull() ?: 0
+                                "quality" -> metaQuality = c.getString(1)?.toIntOrNull() ?: 0
+                                "built_at" -> metaBuiltAt = c.getString(1)?.trim().orEmpty()
+                            }
+                        }
+                    }
+                }
+            }
+            if (metaMaxPx <= 0 && file.name.contains("400q25", ignoreCase = true)) {
+                metaMaxPx = 400
+                if (metaQuality <= 0) metaQuality = 25
+            }
+            coversMaxPx = metaMaxPx
+            coversQuality = metaQuality
+            coversBuiltAt = metaBuiltAt
             coversDbIds = idSet
             activeCoversDbFile = file
             coversDb = opened
+            coversCacheSeq.incrementAndGet()
             opened
         } catch (e: Exception) {
             Log.e("RuBooksCatalog", "Failed to open covers DB at ${file.absolutePath}", e)
@@ -220,10 +287,8 @@ class CatalogRepository(private val context: Context) {
             db = null
             activeDbFile = null
             synchronized(coversMutex) {
-                runCatching { coversDb?.close() }
-                coversDb = null
-                activeCoversDbFile = null
-                coversDbIds = emptySet()
+                resetCoversStateLocked()
+                coversCacheSeq.incrementAndGet()
             }
             ensureOpenLocked()
         }
@@ -299,11 +364,11 @@ class CatalogRepository(private val context: Context) {
             require(valid) { "В файле нет таблицы covers" }
 
             val destFile = File(catalogDir(), "covers.db")
+            val altInternal = File(catalogDir(), CoversQualityPreset.HIGH_RES.assetFileName)
             synchronized(coversMutex) {
-                runCatching { coversDb?.close() }
-                coversDb = null
-                coversDbIds = emptySet()
+                resetCoversStateLocked()
                 if (destFile.exists()) destFile.delete()
+                if (altInternal.exists()) altInternal.delete()
                 check(tempFile.renameTo(destFile)) { "Не удалось сохранить covers.db" }
                 ensureCoversOpenLocked()
             }
@@ -313,15 +378,245 @@ class CatalogRepository(private val context: Context) {
 
     suspend fun deleteCoversDb(): CatalogStats = withContext(Dispatchers.IO) {
         synchronized(coversMutex) {
-            runCatching { coversDb?.close() }
-            coversDb = null
-            coversDbIds = emptySet()
-            activeCoversDbFile?.let { runCatching { it.delete() } }
+            val prevFile = activeCoversDbFile
+            resetCoversStateLocked()
+            prevFile?.let { runCatching { it.delete() } }
             val internal = File(catalogDir(), "covers.db")
             if (internal.exists()) runCatching { internal.delete() }
-            activeCoversDbFile = null
+            val internalHiRes = File(catalogDir(), CoversQualityPreset.HIGH_RES.assetFileName)
+            if (internalHiRes.exists()) runCatching { internalHiRes.delete() }
+            coversCacheSeq.incrementAndGet()
         }
         getStats()
+    }
+
+    suspend fun applyCatalogDeltaDbFile(
+        deltaFile: File,
+        patch: CatalogPatchEntry,
+    ): Result<CatalogStats> = withContext(Dispatchers.IO) {
+        runCatching {
+            val valid = SQLiteDatabase.openDatabase(
+                deltaFile.absolutePath,
+                null,
+                SQLiteDatabase.OPEN_READONLY or SQLiteDatabase.NO_LOCALIZED_COLLATORS,
+            ).use { checkTableExists(it, "cached_topics") }
+            require(valid) { "В патче каталога нет таблицы cached_topics" }
+
+            invalidateFolderMatchCache()
+            dbMutex.withLock {
+                val current = ensureOpenLocked()
+                val sourceFile = activeDbFile ?: error("База каталога не найдена для применения патча")
+                val internalDest = File(catalogDir(), "rubooks_catalog.db")
+                runCatching { current?.close() }
+                db = null
+
+                if (sourceFile.absolutePath != internalDest.absolutePath) {
+                    val tmpCopy = File(catalogDir(), "rubooks_catalog.copy.tmp")
+                    if (tmpCopy.exists()) tmpCopy.delete()
+                    sourceFile.copyTo(tmpCopy, overwrite = true)
+                    if (internalDest.exists()) internalDest.delete()
+                    check(tmpCopy.renameTo(internalDest)) { "Не удалось перенести базу во внутреннее хранилище" }
+                }
+
+                val rw = SQLiteDatabase.openDatabase(
+                    internalDest.absolutePath,
+                    null,
+                    SQLiteDatabase.OPEN_READWRITE or SQLiteDatabase.NO_LOCALIZED_COLLATORS,
+                )
+                try {
+                    rw.execSQL("ATTACH DATABASE ? AS delta_cat", arrayOf(deltaFile.absolutePath))
+                    rw.beginTransaction()
+                    try {
+                        rw.execSQL(
+                            """
+                            INSERT OR REPLACE INTO main.cached_topics (
+                                topic_id, title, author, category, size, seeders, leechers,
+                                magnet_url, torrent_url, cover_url, timestamp, last_updated, index_version
+                            )
+                            SELECT
+                                topic_id, title, author, category, size, seeders, leechers,
+                                magnet_url, torrent_url, cover_url, timestamp, last_updated, index_version
+                            FROM delta_cat.cached_topics
+                            """.trimIndent(),
+                        )
+                        val mainHasDetails = checkTableExists(rw, "topic_details")
+                        val deltaHasDetails = rw.rawQuery(
+                            "SELECT name FROM delta_cat.sqlite_master WHERE type='table' AND name='topic_details'",
+                            null,
+                        ).use { it.moveToFirst() }
+                        if (mainHasDetails && deltaHasDetails) {
+                            rw.execSQL(
+                                """
+                                INSERT OR REPLACE INTO main.topic_details (
+                                    topic_id, forum_id, forum_name, raw_title, topic_url, uploader,
+                                    performer, series, genres, duration, bitrate, audio_codec,
+                                    size_bytes, downloads, registered, description, cover_url,
+                                    cover_file, cover_status, details_status, details_error, details_updated_at
+                                )
+                                SELECT
+                                    topic_id, forum_id, forum_name, raw_title, topic_url, uploader,
+                                    performer, series, genres, duration, bitrate, audio_codec,
+                                    size_bytes, downloads, registered, description, cover_url,
+                                    cover_file, cover_status, details_status, details_error, details_updated_at
+                                FROM delta_cat.topic_details
+                                """.trimIndent(),
+                            )
+                        }
+
+                        rw.execSQL(
+                            "CREATE TABLE IF NOT EXISTS main.catalog_meta (key TEXT PRIMARY KEY NOT NULL, value TEXT NOT NULL)",
+                        )
+                        val existingApplied = rw.rawQuery(
+                            "SELECT value FROM main.catalog_meta WHERE key='applied_patches' LIMIT 1",
+                            null,
+                        ).use { c -> if (c.moveToFirst()) c.getString(0).orEmpty() else "" }
+                            .split(',', ';', ' ')
+                            .map { it.trim() }
+                            .filter { it.isNotEmpty() }
+                            .toMutableSet()
+                        existingApplied.add(patch.id)
+                        existingApplied.addAll(patch.supersedes.filter { it.isNotBlank() })
+
+                        val existingEpoch = rw.rawQuery(
+                            "SELECT value FROM main.catalog_meta WHERE key='base_epoch' LIMIT 1",
+                            null,
+                        ).use { c -> if (c.moveToFirst()) c.getString(0).orEmpty() else "" }.trim()
+                        val effectiveEpoch = existingEpoch.ifEmpty { patch.baseEpoch.trim() }
+
+                        val total = rw.rawQuery("SELECT COUNT(*) FROM main.cached_topics", null)
+                            .use { c -> if (c.moveToFirst()) c.getInt(0) else 0 }
+                        val withMagnet = rw.rawQuery(
+                            "SELECT COUNT(*) FROM main.cached_topics WHERE magnet_url IS NOT NULL AND magnet_url != ''",
+                            null,
+                        ).use { c -> if (c.moveToFirst()) c.getInt(0) else 0 }
+                        val enriched = if (mainHasDetails) {
+                            rw.rawQuery("SELECT COUNT(*) FROM main.topic_details", null)
+                                .use { c -> if (c.moveToFirst()) c.getInt(0) else 0 }
+                        } else {
+                            0
+                        }
+
+                        rw.execSQL(
+                            "INSERT OR REPLACE INTO main.catalog_meta(key, value) VALUES ('total_books', ?)",
+                            arrayOf(total.toString()),
+                        )
+                        rw.execSQL(
+                            "INSERT OR REPLACE INTO main.catalog_meta(key, value) VALUES ('enriched_books', ?)",
+                            arrayOf(enriched.toString()),
+                        )
+                        rw.execSQL(
+                            "INSERT OR REPLACE INTO main.catalog_meta(key, value) VALUES ('with_magnet', ?)",
+                            arrayOf(withMagnet.toString()),
+                        )
+                        if (patch.createdAt.isNotBlank()) {
+                            rw.execSQL(
+                                "INSERT OR REPLACE INTO main.catalog_meta(key, value) VALUES ('built_at', ?)",
+                                arrayOf(patch.createdAt),
+                            )
+                        }
+                        if (effectiveEpoch.isNotEmpty()) {
+                            rw.execSQL(
+                                "INSERT OR REPLACE INTO main.catalog_meta(key, value) VALUES ('base_epoch', ?)",
+                                arrayOf(effectiveEpoch),
+                            )
+                        }
+                        rw.execSQL(
+                            "INSERT OR REPLACE INTO main.catalog_meta(key, value) VALUES ('applied_patches', ?)",
+                            arrayOf(existingApplied.sorted().joinToString(",")),
+                        )
+                        rw.setTransactionSuccessful()
+                    } finally {
+                        rw.endTransaction()
+                        runCatching { rw.execSQL("DETACH DATABASE delta_cat") }
+                    }
+                } finally {
+                    rw.close()
+                    runCatching { deltaFile.delete() }
+                }
+                ensureOpenLocked()
+            }
+            getStats()
+        }.onFailure { runCatching { deltaFile.delete() } }
+    }
+
+    suspend fun applyCoversDeltaDbFile(
+        deltaFile: File,
+        createdAt: String,
+    ): Result<CatalogStats> = withContext(Dispatchers.IO) {
+        runCatching {
+            val valid = SQLiteDatabase.openDatabase(
+                deltaFile.absolutePath,
+                null,
+                SQLiteDatabase.OPEN_READONLY or SQLiteDatabase.NO_LOCALIZED_COLLATORS,
+            ).use { checkTableExists(it, "covers") }
+            require(valid) { "В патче обложек нет таблицы covers" }
+
+            synchronized(coversMutex) {
+                val existing = ensureCoversOpenLocked()
+                val sourceFile = activeCoversDbFile
+                if (existing == null || sourceFile == null) {
+                    resetCoversStateLocked()
+                    val destFile = File(catalogDir(), "covers.db")
+                    if (destFile.exists()) destFile.delete()
+                    check(deltaFile.renameTo(destFile)) { "Не удалось сохранить covers.db из патча" }
+                    ensureCoversOpenLocked()
+                    return@synchronized
+                }
+
+                val internalDest = File(catalogDir(), "covers.db")
+                resetCoversStateLocked()
+                if (sourceFile.absolutePath != internalDest.absolutePath) {
+                    val tmpCopy = File(catalogDir(), "covers.copy.tmp")
+                    if (tmpCopy.exists()) tmpCopy.delete()
+                    sourceFile.copyTo(tmpCopy, overwrite = true)
+                    if (internalDest.exists()) internalDest.delete()
+                    check(tmpCopy.renameTo(internalDest)) { "Не удалось перенести базу обложек во внутреннее хранилище" }
+                    val altInternal = File(catalogDir(), CoversQualityPreset.HIGH_RES.assetFileName)
+                    if (altInternal.exists() && sourceFile.absolutePath != altInternal.absolutePath) {
+                        altInternal.delete()
+                    }
+                }
+
+                val rw = SQLiteDatabase.openDatabase(
+                    internalDest.absolutePath,
+                    null,
+                    SQLiteDatabase.OPEN_READWRITE or SQLiteDatabase.NO_LOCALIZED_COLLATORS,
+                )
+                try {
+                    rw.execSQL("ATTACH DATABASE ? AS delta_cov", arrayOf(deltaFile.absolutePath))
+                    rw.beginTransaction()
+                    try {
+                        rw.execSQL(
+                            "INSERT OR REPLACE INTO main.covers(topic_id, webp) SELECT topic_id, webp FROM delta_cov.covers",
+                        )
+                        rw.execSQL(
+                            "CREATE TABLE IF NOT EXISTS main.covers_meta (key TEXT PRIMARY KEY NOT NULL, value TEXT NOT NULL)",
+                        )
+                        val count = rw.rawQuery("SELECT COUNT(*) FROM main.covers", null)
+                            .use { c -> if (c.moveToFirst()) c.getInt(0) else 0 }
+                        rw.execSQL(
+                            "INSERT OR REPLACE INTO main.covers_meta(key, value) VALUES ('count', ?)",
+                            arrayOf(count.toString()),
+                        )
+                        if (createdAt.isNotBlank()) {
+                            rw.execSQL(
+                                "INSERT OR REPLACE INTO main.covers_meta(key, value) VALUES ('built_at', ?)",
+                                arrayOf(createdAt),
+                            )
+                        }
+                        rw.setTransactionSuccessful()
+                    } finally {
+                        rw.endTransaction()
+                        runCatching { rw.execSQL("DETACH DATABASE delta_cov") }
+                    }
+                } finally {
+                    rw.close()
+                    runCatching { deltaFile.delete() }
+                }
+                ensureCoversOpenLocked()
+            }
+            getStats()
+        }.onFailure { runCatching { deltaFile.delete() } }
     }
 
     suspend fun getStats(): CatalogStats = withContext(Dispatchers.IO) {
@@ -330,12 +625,17 @@ class CatalogRepository(private val context: Context) {
             val coverDirs = findCoverDirs()
             val localCovers = coverDirs.firstOrNull()?.listFiles()?.count { it.isFile } ?: 0
             val coversInDb = coversDbIds.size
+            val coversSize = activeCoversDbFile?.takeIf { it.exists() }?.length() ?: 0L
             if (database == null) {
                 return@withContext CatalogStats(
                     coversDirPath = coverDirs.firstOrNull()?.absolutePath,
                     coversDbPath = activeCoversDbFile?.absolutePath,
                     localCoversCount = localCovers,
                     coversDbCount = coversInDb,
+                    coversMaxPx = coversMaxPx,
+                    coversQuality = coversQuality,
+                    coversFileSizeBytes = coversSize,
+                    coversBuiltAt = coversBuiltAt,
                     lastError = lastError,
                 )
             }
@@ -350,15 +650,29 @@ class CatalogRepository(private val context: Context) {
                 "SELECT COUNT(*) FROM cached_topics WHERE cover_url IS NOT NULL AND cover_url != ''",
                 null,
             ).use { c -> if (c.moveToFirst()) c.getInt(0) else 0 }
-            val builtAt = if (hasMetaTable) {
+            val metaMap = if (hasMetaTable) {
                 runCatching {
-                    database.rawQuery("SELECT value FROM catalog_meta WHERE key='built_at' LIMIT 1", null).use { c ->
-                        if (c.moveToFirst()) c.getString(0) else ""
+                    val out = mutableMapOf<String, String>()
+                    database.rawQuery(
+                        "SELECT key, value FROM catalog_meta WHERE key IN ('built_at', 'base_epoch', 'applied_patches')",
+                        null,
+                    ).use { c ->
+                        while (c.moveToNext()) {
+                            out[c.getString(0)] = c.getString(1).orEmpty()
+                        }
                     }
-                }.getOrDefault("")
+                    out
+                }.getOrDefault(emptyMap())
             } else {
-                ""
+                emptyMap()
             }
+            val builtAt = metaMap["built_at"].orEmpty()
+            val baseEpoch = metaMap["base_epoch"].orEmpty().trim()
+            val appliedPatches = metaMap["applied_patches"].orEmpty()
+                .split(',', ';', ' ')
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+                .distinct()
             val categories = mutableListOf<String>()
             database.rawQuery(
                 "SELECT DISTINCT category FROM cached_topics WHERE category != '' ORDER BY category ASC",
@@ -378,7 +692,13 @@ class CatalogRepository(private val context: Context) {
                 withCoverUrl = withCoverUrl,
                 localCoversCount = localCovers,
                 coversDbCount = coversInDb,
+                coversMaxPx = coversMaxPx,
+                coversQuality = coversQuality,
+                coversFileSizeBytes = coversSize,
                 builtAt = builtAt,
+                coversBuiltAt = coversBuiltAt,
+                baseEpoch = baseEpoch,
+                appliedPatches = appliedPatches,
                 categories = categories,
             )
         }
@@ -415,7 +735,8 @@ class CatalogRepository(private val context: Context) {
                             args.add(pattern)
                         }
                         CatalogSearchScope.AUTHOR -> {
-                            whereClauses.add("c.author GLOB ?")
+                            whereClauses.add("(c.author GLOB ? OR c.title GLOB ?)")
+                            args.add(pattern)
                             args.add(pattern)
                         }
                         CatalogSearchScope.TITLE -> {
@@ -426,7 +747,8 @@ class CatalogRepository(private val context: Context) {
                 } else {
                     when (searchScope) {
                         CatalogSearchScope.AUTHOR -> {
-                            whereClauses.add("c.author GLOB ?")
+                            whereClauses.add("(c.author GLOB ? OR c.title GLOB ?)")
+                            args.add(pattern)
                             args.add(pattern)
                         }
                         CatalogSearchScope.TITLE -> {
@@ -766,7 +1088,7 @@ class CatalogRepository(private val context: Context) {
             .map { it.key }
 
         var bestRow: FolderIndexRow? = null
-        var bestScore = 0.0
+        var bestRank = -1.0
         for (rowIdx in candidateIndices) {
             val row = index.rows[rowIdx]
             val score = com.rubooks.app.data.torrent.BookFolderMatcher.scoreBookAgainstFolder(
@@ -775,19 +1097,51 @@ class CatalogRepository(private val context: Context) {
                 folderName = folderName,
                 fullHint = combined,
             )
-            if (score > bestScore) {
-                bestScore = score
-                bestRow = row
+            if (score >= 0.55) {
+                val coverBonus = if (hasCoversDbEntry(row.topicId) || resolveLocalCover(row.topicId) != null) 0.08 else 0.0
+                val seedBonus = minOf(0.03, kotlin.math.log10((row.seeders + 1).toDouble()) * 0.01)
+                val rank = score + coverBonus + seedBonus
+                if (rank > bestRank) {
+                    bestRank = rank
+                    bestRow = row
+                }
             }
         }
-        val matched = if (bestRow != null && bestScore >= 0.55) {
-            getBookById(bestRow.topicId)
-        } else {
-            null
-        }
+        val matched = bestRow?.let { getBookById(it.topicId) }
         if (folderMatchCache.size >= 4000) folderMatchCache.clear()
         folderMatchCache[cacheKey] = CachedFolderMatch(matched)
         matched
+    }
+
+    suspend fun findBestMatchForLocalBook(
+        title: String,
+        author: String = "",
+        folderPath: String = "",
+    ): CatalogBook? {
+        val ignoredSegments = setOf(
+            "storage", "emulated", "0", "sdcard",
+            "download", "downloads", "rubooks", "books",
+            "audiobooks", "jabookaudio", "music",
+            "отдельные произведения",
+        )
+        val pathSegments = folderPath
+            .replace('\\', '/')
+            .split('/')
+            .map { it.trim() }
+            .filter { it.isNotBlank() && it.lowercase() !in ignoredSegments }
+        val folderName = pathSegments.lastOrNull().orEmpty()
+        val parentHint = pathSegments.dropLast(1).takeLast(2).joinToString(" ")
+
+        if (folderName.isNotBlank()) {
+            findBestMatchByFolderName(folderName = folderName, relativePath = parentHint)?.let { return it }
+        }
+        val cleanTitle = title.trim()
+        val cleanAuthor = author.trim()
+        val explicitQuery = listOf(cleanAuthor, cleanTitle).filter { it.isNotBlank() }.joinToString(" ").trim()
+        if (explicitQuery.isNotBlank() && explicitQuery != folderName) {
+            findBestMatchByFolderName(folderName = explicitQuery, relativePath = parentHint)?.let { return it }
+        }
+        return null
     }
 
     /**
@@ -836,6 +1190,47 @@ class CatalogRepository(private val context: Context) {
                     "CASE WHEN c.magnet_url IS NOT NULL AND c.magnet_url != '' THEN 0 ELSE 1 END ASC, c.seeders $dir, CAST(c.topic_id AS INTEGER) $dir"
                 SortOrder.TITLE -> "c.title COLLATE NOCASE $dir"
                 SortOrder.RECENT -> "CAST(c.topic_id AS INTEGER) $dir"
+                SortOrder.SIZE -> {
+                    val textBytesExpr = """
+                        CASE
+                          WHEN UPPER(c.size) LIKE '%GB%' OR UPPER(c.size) LIKE '%ГБ%' THEN CAST(c.size AS REAL) * 1073741824.0
+                          WHEN UPPER(c.size) LIKE '%MB%' OR UPPER(c.size) LIKE '%МБ%' THEN CAST(c.size AS REAL) * 1048576.0
+                          WHEN UPPER(c.size) LIKE '%KB%' OR UPPER(c.size) LIKE '%КБ%' THEN CAST(c.size AS REAL) * 1024.0
+                          ELSE CAST(c.size AS REAL)
+                        END
+                    """.trimIndent()
+                    val sizeExpr = if (hasDetailsTable) {
+                        "COALESCE(NULLIF(d.size_bytes, 0), $textBytesExpr)"
+                    } else {
+                        textBytesExpr
+                    }
+                    "CASE WHEN ($sizeExpr) > 0 THEN 0 ELSE 1 END ASC, ($sizeExpr) $dir, c.seeders DESC"
+                }
+                SortOrder.BITRATE -> if (hasDetailsTable) {
+                    val brExpr = """
+                        CASE
+                          WHEN CAST(COALESCE(d.bitrate, '') AS INTEGER) BETWEEN 8 AND 1500 THEN CAST(COALESCE(d.bitrate, '') AS INTEGER)
+                          WHEN d.bitrate LIKE '%320%' THEN 320
+                          WHEN d.bitrate LIKE '%256%' THEN 256
+                          WHEN d.bitrate LIKE '%224%' THEN 224
+                          WHEN d.bitrate LIKE '%192%' THEN 192
+                          WHEN d.bitrate LIKE '%160%' THEN 160
+                          WHEN d.bitrate LIKE '%144%' THEN 144
+                          WHEN d.bitrate LIKE '%128%' THEN 128
+                          WHEN d.bitrate LIKE '%112%' THEN 112
+                          WHEN d.bitrate LIKE '%96%' THEN 96
+                          WHEN d.bitrate LIKE '%80%' THEN 80
+                          WHEN d.bitrate LIKE '%64%' THEN 64
+                          WHEN d.bitrate LIKE '%56%' THEN 56
+                          WHEN d.bitrate LIKE '%48%' THEN 48
+                          WHEN d.bitrate LIKE '%32%' THEN 32
+                          ELSE 0
+                        END
+                    """.trimIndent()
+                    "CASE WHEN ($brExpr) > 0 THEN 0 ELSE 1 END ASC, ($brExpr) $dir, c.seeders DESC"
+                } else {
+                    "c.title COLLATE NOCASE $dir, CAST(c.topic_id AS INTEGER) DESC"
+                }
                 SortOrder.PERFORMER -> if (hasDetailsTable) {
                     "CASE WHEN COALESCE(d.performer, '') = '' THEN 1 ELSE 0 END ASC, COALESCE(d.performer, '') COLLATE NOCASE $dir, CAST(c.topic_id AS INTEGER) DESC"
                 } else {

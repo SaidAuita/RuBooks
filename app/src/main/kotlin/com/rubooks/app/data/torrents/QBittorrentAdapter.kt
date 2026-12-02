@@ -32,8 +32,8 @@ object TorrentHttpClientFactory {
         clients.getOrPut(trustSelfSigned) {
             val builder = OkHttpClient.Builder()
                 .connectTimeout(12, TimeUnit.SECONDS)
-                .readTimeout(20, TimeUnit.SECONDS)
-                .writeTimeout(20, TimeUnit.SECONDS)
+                .readTimeout(35, TimeUnit.SECONDS)
+                .writeTimeout(30, TimeUnit.SECONDS)
                 .followRedirects(true)
 
             if (trustSelfSigned) {

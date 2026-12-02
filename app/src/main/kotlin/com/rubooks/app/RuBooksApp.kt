@@ -32,7 +32,7 @@ class AppContainer(application: Application) {
     val smbWatchClient = SmbWatchClient()
     val imageLoader = ImageLoader.Builder(application)
         .components {
-            add(CoversDbKeyer())
+            add(CoversDbKeyer(catalogRepository))
             add(CoversDbFetcher.Factory(catalogRepository))
             add(SmbCoverKeyer())
             add(SmbCoverFetcher.Factory(application, settingsRepository, smbWatchClient))
@@ -59,6 +59,25 @@ class AppContainer(application: Application) {
                 com.rubooks.app.data.model.SmbCoverKey(it, sourceId)
             }
         },
+        catalogBookLookup = { localBook ->
+            catalogRepository.findBestMatchForLocalBook(
+                title = localBook.title,
+                author = localBook.author,
+                folderPath = localBook.folderPath,
+            ) ?: run {
+                val firstAudio = localBook.chapters.firstOrNull()?.filePath
+                val (tagAuthor, tagAlbum) = com.rubooks.app.data.library.EmbeddedCoverExtractor.readAudioMetadataHint(firstAudio)
+                if (tagAuthor.isNotBlank() || tagAlbum.isNotBlank()) {
+                    catalogRepository.findBestMatchForLocalBook(
+                        title = tagAlbum.ifBlank { localBook.title },
+                        author = tagAuthor.ifBlank { localBook.author },
+                        folderPath = localBook.folderPath,
+                    )
+                } else {
+                    null
+                }
+            }
+        },
     )
 
     val qBittorrentAdapter = QBittorrentAdapter()
@@ -74,7 +93,15 @@ class AppContainer(application: Application) {
             domain = profile.smbDomain,
             anonymous = profile.smbAnonymous,
         )
-        val subRel = destination.trim().trim('/').substringAfter(parsed.second, "").trim('/')
+        val baseSub = listOf(parsed.second, parsed.third.replace('\\', '/').trim('/'))
+            .filter { it.isNotEmpty() }
+            .joinToString("/")
+        val cleanDest = destination.trim().replace('\\', '/').trim('/')
+        val subRel = when {
+            cleanDest.equals(baseSub, ignoreCase = true) -> ""
+            cleanDest.startsWith("$baseSub/", ignoreCase = true) -> cleanDest.substring(baseSub.length + 1)
+            else -> cleanDest.substringAfter(parsed.second, "").trim('/')
+        }
         smbWatchClient.ensureDirectory(cfg, subRel)
     }
 

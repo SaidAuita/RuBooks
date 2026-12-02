@@ -1,5 +1,6 @@
 param(
     [switch]$Publish,
+    [switch]$PublishBase,
     [switch]$PackageDatabases,
     [switch]$IncludeDatabases,
     [string]$Notes = ""
@@ -12,8 +13,33 @@ Set-Location $root
 
 if ($PackageDatabases) {
     Write-Host "Packaging latest catalog & covers databases into releases\..."
-    python (Join-Path $root "scripts\package_catalog_release.py")
+    python (Join-Path $root "scripts\package_catalog_release.py") --with-400q25
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+}
+
+if ($PublishBase) {
+    $ghCmd = Get-Command gh -ErrorAction SilentlyContinue
+    $ghExe = if ($ghCmd) { $ghCmd.Source } elseif (Test-Path "C:\Program Files\GitHub CLI\gh.exe") { "C:\Program Files\GitHub CLI\gh.exe" } else { throw "GitHub CLI (gh) not found" }
+    $releasesDir = Join-Path $root "releases"
+    $catDb = Join-Path $releasesDir "rubooks_catalog.db"
+    $covDb = Join-Path $releasesDir "covers.db"
+    $hiCovDb = Join-Path $releasesDir "covers_400q25.db"
+    if (-not (Test-Path $catDb) -or -not (Test-Path $covDb)) {
+        throw "Expected BASE databases not found in $releasesDir. Run with -PackageDatabases first."
+    }
+    $baseAssets = @("$catDb#rubooks_catalog.db", "$covDb#covers.db")
+    if (Test-Path $hiCovDb) {
+        $baseAssets += "$hiCovDb#covers_400q25.db"
+    }
+    $baseNotes = if ($Notes) { $Notes } else { "Постоянный релиз основной базы каталога и обложек (240px + HiRes 400px)." }
+    & $ghExe release view BASE --repo SaidAuita/RuBooks *> $null
+    if ($LASTEXITCODE -ne 0) {
+        & $ghExe release create BASE @baseAssets --repo SaidAuita/RuBooks --title "RuBooks База каталога (BASE)" --notes $baseNotes
+    } else {
+        & $ghExe release upload BASE @baseAssets --repo SaidAuita/RuBooks --clobber
+    }
+    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+    if (-not $Publish) { exit 0 }
 }
 
 $gradleText = Get-Content (Join-Path $root "app\build.gradle.kts") -Raw
@@ -50,11 +76,15 @@ if ($Publish) {
     if ($IncludeDatabases -or $PackageDatabases) {
         $catDb = Join-Path $releasesDir "rubooks_catalog.db"
         $covDb = Join-Path $releasesDir "covers.db"
+        $hiCovDb = Join-Path $releasesDir "covers_400q25.db"
         if (-not (Test-Path $catDb) -or -not (Test-Path $covDb)) {
             throw "Expected databases not found in $releasesDir. Run with -PackageDatabases first."
         }
         $assets += "$catDb#rubooks_catalog.db"
         $assets += "$covDb#covers.db"
+        if (Test-Path $hiCovDb) {
+            $assets += "$hiCovDb#covers_400q25.db"
+        }
     }
     & $ghExe release create $tag @assets --title "RuBooks $tag" --notes $relNotes
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

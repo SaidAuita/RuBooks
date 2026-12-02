@@ -67,8 +67,8 @@ class SynologyDownloadStationAdapter(
                 "Пакет Download Station не найден или API недоступен в DSM"
             }
 
-            // Probe task list to confirm Download Station privileges
-            val tasks = listTasksInternal(profile, session, apiPassword).getOrThrow()
+            // Lightweight task count probe to avoid slow metadata fetches during Diagnostics
+            val taskCount = probeTaskCountInternal(profile, session, apiPassword).getOrThrow()
 
             // Verify shared folder visibility via FileStation if available
             val cleanRoot = normalizeSynologyDestination(profile.libraryRootPath)
@@ -91,7 +91,7 @@ class SynologyDownloadStationAdapter(
                 ok = true,
                 clientVersion = "Synology Download Station",
                 apiVersion = apiLabel,
-                message = "Подключено ($apiLabel) • задач в клиенте: ${tasks.size}$fsNote",
+                message = "Подключено ($apiLabel) • задач в клиенте: $taskCount$fsNote",
             )
         }
     }
@@ -138,20 +138,7 @@ class SynologyDownloadStationAdapter(
                 val beforeIds = beforeTasks.mapTo(hashSetOf()) { it.remoteTaskId }
                 val startedAtSec = (System.currentTimeMillis() / 1000L) - 5L
 
-                val created = if (session.apis.containsKey(API_DS2_TASK)) {
-                    runCatching {
-                        createTaskV2(profile, session, request, destination)
-                    }.recoverCatching { err ->
-                        if (session.apis.containsKey(API_DS1_TASK)) {
-                            AppDebugLog.w(TAG, "DS2 create failed (${err.message}), trying DS1 fallback")
-                            createTaskV1(profile, session, request, destination)
-                        } else {
-                            throw err
-                        }
-                    }.getOrThrow()
-                } else {
-                    createTaskV1(profile, session, request, destination)
-                }
+                val created = createTaskWithFallbacks(profile, session, request, destination)
 
                 // 4. Match newly created task_id (since DSM Task.create typically returns data: {})
                 var matched: ManagedRemoteTaskInfo? = null
@@ -283,6 +270,53 @@ class SynologyDownloadStationAdapter(
         }
     }
 
+    private fun probeTaskCountInternal(
+        profile: ManagedServerProfile,
+        session: SynoSession,
+        apiPassword: String,
+    ): Result<Int> = runCatching {
+        val ds2 = session.apis[API_DS2_TASK]
+        if (ds2 != null) {
+            val res = runCatching {
+                val root = callSynoGet(
+                    profile = profile,
+                    session = session,
+                    apiPassword = apiPassword,
+                    cgiPath = ds2.path,
+                    params = mapOf(
+                        "api" to ds2.name,
+                        "version" to ds2.maxVersion.coerceIn(1, 2).toString(),
+                        "method" to "list",
+                        "offset" to "0",
+                        "limit" to "1",
+                    ),
+                )
+                val dataObj = root["data"]?.asObjectOrNull()
+                dataObj?.int("total")?.takeIf { it >= 0 }
+                    ?: dataObj?.get("task")?.asArrayOrNull()?.size
+            }.getOrNull()
+            if (res != null) return@runCatching res
+        }
+
+        val ep = session.apis[API_DS1_TASK]
+            ?: SynoApiEndpointInfo(API_DS1_TASK, "DownloadStation/task.cgi", 1, 3)
+        val root = callSynoGet(
+            profile = profile,
+            session = session,
+            apiPassword = apiPassword,
+            cgiPath = ep.path,
+            params = mapOf(
+                "api" to ep.name,
+                "version" to ep.maxVersion.coerceIn(1, 3).toString(),
+                "method" to "list",
+            ),
+        )
+        val dataObj = root["data"]?.asObjectOrNull()
+        dataObj?.get("tasks")?.asArrayOrNull()?.size
+            ?: dataObj?.int("total")?.takeIf { it >= 0 }
+            ?: 0
+    }
+
     private fun listTasksInternal(
         profile: ManagedServerProfile,
         session: SynoSession,
@@ -308,25 +342,62 @@ class SynologyDownloadStationAdapter(
         tasksArr.mapNotNull { parseTaskObject(it.asObjectOrNull()) }
     }
 
-    private fun createTaskV2(
+    private fun createTaskWithFallbacks(
         profile: ManagedServerProfile,
         session: SynoSession,
         request: AddTorrentRequest,
         destination: String,
     ): String {
+        val attempts = buildList<Pair<String, () -> String>> {
+            val hasDs2 = session.apis.containsKey(API_DS2_TASK)
+            val hasDs1 = session.apis.containsKey(API_DS1_TASK)
+            if (hasDs2) {
+                add("DS2" to { createTaskV2(profile, session, request, destination, forceUrl = false) })
+            }
+            if (hasDs1) {
+                add("DS1" to { createTaskV1(profile, session, request, destination, forceUrl = false) })
+            }
+            if (request.torrentBytes != null && !request.magnetUrl.isNullOrBlank()) {
+                if (hasDs2) {
+                    add("DS2-magnet" to { createTaskV2(profile, session, request, destination, forceUrl = true) })
+                }
+                if (hasDs1) {
+                    add("DS1-magnet" to { createTaskV1(profile, session, request, destination, forceUrl = true) })
+                }
+            }
+        }
+        var lastError: Throwable? = null
+        for ((label, call) in attempts) {
+            val res = runCatching { call() }
+            if (res.isSuccess) return res.getOrThrow()
+            lastError = res.exceptionOrNull()
+            AppDebugLog.w(TAG, "Synology $label create failed: ${lastError?.message}")
+        }
+        throw (lastError ?: IllegalStateException("Не удалось создать задачу в Synology Download Station"))
+    }
+
+    private fun createTaskV2(
+        profile: ManagedServerProfile,
+        session: SynoSession,
+        request: AddTorrentRequest,
+        destination: String,
+        forceUrl: Boolean = false,
+    ): String {
         val ep = session.apis[API_DS2_TASK] ?: SynoApiEndpointInfo(API_DS2_TASK, "entry.cgi", 2, 2)
         val version = ep.maxVersion.coerceIn(1, 2)
+        val quotedDestination = "\"${escapeJsonString(destination)}\""
         val mb = MultipartBody.Builder().setType(MultipartBody.FORM)
             .addFormDataPart("api", ep.name)
             .addFormDataPart("version", version.toString())
             .addFormDataPart("method", "create")
-            .addFormDataPart("destination", destination)
+            .addFormDataPart("destination", quotedDestination)
             .addFormDataPart("create_list", "false")
 
-        if (request.torrentBytes != null) {
+        if (!forceUrl && request.torrentBytes != null) {
             val fileName = request.torrentFileName.ifBlank { "book.torrent" }
             mb.addFormDataPart("type", "\"file\"")
             mb.addFormDataPart("file", "[\"torrent\"]")
+            mb.addFormDataPart("mtime", System.currentTimeMillis().toString())
             mb.addFormDataPart("size", request.torrentBytes.size.toString())
             mb.addFormDataPart(
                 "torrent",
@@ -334,7 +405,7 @@ class SynologyDownloadStationAdapter(
                 request.torrentBytes.toRequestBody("application/x-bittorrent".toMediaType()),
             )
         } else {
-            val escapedMagnet = request.magnetUrl!!.trim().replace("\"", "\\\"")
+            val escapedMagnet = escapeJsonString(request.magnetUrl!!.trim())
             mb.addFormDataPart("type", "\"url\"")
             mb.addFormDataPart("url", "[\"$escapedMagnet\"]")
         }
@@ -353,33 +424,43 @@ class SynologyDownloadStationAdapter(
         session: SynoSession,
         request: AddTorrentRequest,
         destination: String,
+        forceUrl: Boolean = false,
     ): String {
         val ep = session.apis[API_DS1_TASK] ?: SynoApiEndpointInfo(API_DS1_TASK, "DownloadStation/task.cgi", 1, 3)
-        val version = ep.maxVersion.coerceIn(1, 3)
-        val mb = MultipartBody.Builder().setType(MultipartBody.FORM)
-            .addFormDataPart("api", ep.name)
-            .addFormDataPart("version", version.toString())
-            .addFormDataPart("method", "create")
-            .addFormDataPart("destination", destination)
-
-        if (request.torrentBytes != null) {
+        // SYNO.DownloadStation.Task `create` method uses version 1 on DSM 6/7
+        val version = 1
+        val root = if (!forceUrl && request.torrentBytes != null) {
             val fileName = request.torrentFileName.ifBlank { "book.torrent" }
-            mb.addFormDataPart(
-                "file",
-                fileName,
-                request.torrentBytes.toRequestBody("application/x-bittorrent".toMediaType()),
-            )
+            val mb = MultipartBody.Builder().setType(MultipartBody.FORM)
+                .addFormDataPart("api", ep.name)
+                .addFormDataPart("version", version.toString())
+                .addFormDataPart("method", "create")
+                .addFormDataPart("_sid", session.sid)
+                .addFormDataPart("destination", destination)
+                .addFormDataPart(
+                    "file",
+                    fileName,
+                    request.torrentBytes.toRequestBody("application/x-bittorrent".toMediaType()),
+                )
+            callSynoPostMultipart(profile, session, request.apiPassword, ep.path, mb.build())
         } else {
-            mb.addFormDataPart("uri", request.magnetUrl!!.trim())
+            val form = FormBody.Builder()
+                .add("api", ep.name)
+                .add("version", version.toString())
+                .add("method", "create")
+                .add("_sid", session.sid)
+                .add("destination", destination)
+                .add("uri", request.magnetUrl!!.trim())
+                .build()
+            callSynoPostFormWithRetry(profile, session, request.apiPassword, ep.path, form)
         }
-
-        val root = callSynoPostMultipart(profile, session, request.apiPassword, ep.path, mb.build())
         val dataObj = root["data"]?.asObjectOrNull()
         return dataObj?.str("id").orEmpty()
     }
 
     /**
-     * Предварительно создаёт недостающие вложенные каталоги через `SYNO.FileStation.CreateFolder` (`force_parent=true`).
+     * Предварительно создаёт недостающие вложенные каталоги через `SYNO.FileStation.CreateFolder` (`force_parent=true`),
+     * а при необходимости создаёт сегменты пошагово.
      */
     private fun ensureDestinationFolder(
         profile: ManagedServerProfile,
@@ -395,7 +476,7 @@ class SynologyDownloadStationAdapter(
         val leafName = segments.last()
         val version = ep.maxVersion.coerceIn(1, 2)
 
-        return runCatching {
+        val directOk = runCatching {
             val form = FormBody.Builder()
                 .add("api", ep.name)
                 .add("version", version.toString())
@@ -407,10 +488,34 @@ class SynologyDownloadStationAdapter(
             val root = callSynoPostForm(profile, session, ep.path, form)
             root["success"]?.jsonPrimitive?.booleanOrNull == true
         }.getOrElse { err ->
-            // Error 1100 or 408 typically means target folder already exists -> safe to proceed
             val msg = err.message.orEmpty()
             msg.contains("1100") || msg.contains("408")
         }
+        if (directOk) return true
+
+        // Fallback: create nested subdirectories segment by segment from the shared folder root
+        var curParent = "/${segments.first()}"
+        for (idx in 1 until segments.size) {
+            val seg = segments[idx]
+            val stepOk = runCatching {
+                val form = FormBody.Builder()
+                    .add("api", ep.name)
+                    .add("version", version.toString())
+                    .add("method", "create")
+                    .add("folder_path", "[\"${escapeJsonString(curParent)}\"]")
+                    .add("name", "[\"${escapeJsonString(seg)}\"]")
+                    .add("force_parent", "true")
+                    .build()
+                val root = callSynoPostForm(profile, session, ep.path, form)
+                root["success"]?.jsonPrimitive?.booleanOrNull == true
+            }.getOrElse { err ->
+                val msg = err.message.orEmpty()
+                msg.contains("1100") || msg.contains("408")
+            }
+            if (!stepOk) return false
+            curParent = "$curParent/$seg"
+        }
+        return true
     }
 
     private fun checkFileStationPathExists(
@@ -603,6 +708,43 @@ class SynologyDownloadStationAdapter(
         return root
     }
 
+    private fun callSynoPostFormWithRetry(
+        profile: ManagedServerProfile,
+        session: SynoSession,
+        apiPassword: String,
+        cgiPath: String,
+        form: FormBody,
+    ): JsonObject {
+        var curSession = session
+        repeat(2) { attempt ->
+            val url = "${profile.baseUrl()}/webapi/${cgiPath.trimStart('/')}?_sid=${URLEncoder.encode(curSession.sid, "UTF-8")}"
+            val reqBuilder = Request.Builder()
+                .url(url)
+                .post(form)
+                .header("Cookie", "id=${curSession.sid}")
+            if (curSession.synoToken.isNotEmpty()) {
+                reqBuilder.header("X-SYNO-TOKEN", curSession.synoToken)
+            }
+            val client = TorrentHttpClientFactory.getClient(profile.trustSelfSignedCert)
+            val root = client.newCall(reqBuilder.build()).execute().use { resp ->
+                val text = resp.body.string()
+                if (!resp.isSuccessful) error("Synology HTTP ${resp.code}: ${text.take(120)}")
+                json.parseToJsonElement(text).jsonObject
+            }
+            if (root["success"]?.jsonPrimitive?.booleanOrNull == true) {
+                return root
+            }
+            val code = root["error"]?.asObjectOrNull()?.int("code") ?: -1
+            if (code in SESSION_EXPIRED_CODES && attempt == 0) {
+                sessionCache.remove(profile.id.ifBlank { profile.baseUrl() })
+                curSession = ensureSession(profile, apiPassword, forceRefresh = true)
+                return@repeat
+            }
+            error(formatSynoTaskError(code))
+        }
+        error("Не удалось создать задачу в Synology Download Station")
+    }
+
     private fun callSynoPostMultipart(
         profile: ManagedServerProfile,
         session: SynoSession,
@@ -688,11 +830,32 @@ class SynologyDownloadStationAdapter(
             addedAtMs = if (createTime > 0L) createTime * 1000L else 0L,
             completedAtMs = if (completedTime > 0L) completedTime * 1000L else 0L,
             errorMessage = if (mappedStatus == ManagedTaskStatus.ERROR) {
-                detail?.str("status_extra")?.ifBlank { null } ?: "Ошибка Synology Download Station ($rawStatus)"
+                extractStatusExtraMessage(obj, detail, rawStatus)
             } else {
                 null
             },
         )
+    }
+
+    private fun extractStatusExtraMessage(
+        obj: JsonObject,
+        detail: JsonObject?,
+        rawStatus: String,
+    ): String {
+        val statusExtra = obj["status_extra"]?.asObjectOrNull()
+            ?: detail?.get("status_extra")?.asObjectOrNull()
+        val errorDetail = statusExtra?.str("error_detail").orEmpty().ifBlank {
+            obj.str("status_extra").ifBlank { detail?.str("status_extra").orEmpty() }
+        }.trim()
+        return when (errorDetail.lowercase()) {
+            "" -> "Ошибка Synology Download Station ($rawStatus)"
+            "torrent_duplicate" -> "Торрент уже есть в Synology Download Station (дубликат)"
+            "broken_link" -> "Битая ссылка или повреждённый торрент на Synology"
+            "file_not_found", "destination_not_found" -> "Папка назначения не найдена на Synology NAS"
+            "permission_denied" -> "Нет прав на запись в папку на Synology NAS"
+            "disk_full" -> "Недостаточно места на диске Synology NAS"
+            else -> "Ошибка Synology: $errorDetail"
+        }
     }
 
     private fun escapeJsonString(raw: String): String =

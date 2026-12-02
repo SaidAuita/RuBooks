@@ -5,6 +5,7 @@ import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -20,6 +21,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.ArrowDownward
+import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.MenuBook
@@ -51,6 +54,8 @@ import coil3.compose.SubcomposeAsyncImage
 import com.rubooks.app.RuBooksApp
 import com.rubooks.app.data.catalog.DescriptionSpanStyle
 import com.rubooks.app.data.catalog.RichDescriptionParser
+import com.rubooks.app.data.model.CoversQualityPreset
+import com.rubooks.app.data.model.RemoteCatalogReleaseInfo
 import com.rubooks.app.data.model.ServerBookSortOrder
 import com.rubooks.app.data.model.SmbCopyProgress
 
@@ -258,6 +263,7 @@ fun formatSmbCopyStatus(job: SmbCopyProgress): String {
 fun ServerBooksFilterBar(
     onlyFolders: Boolean,
     sortOrder: ServerBookSortOrder,
+    sortAscending: Boolean = false,
     onOnlyFoldersChange: (Boolean) -> Unit,
     onSortOrderChange: (ServerBookSortOrder) -> Unit,
     modifier: Modifier = Modifier,
@@ -298,29 +304,131 @@ fun ServerBooksFilterBar(
         )
         ServerBookSortOrder.entries.forEach { order ->
             val isSelected = sortOrder == order
+            val labelText = if (order == ServerBookSortOrder.RECENT && isSelected && sortAscending) {
+                "Сначала старые"
+            } else {
+                order.label
+            }
             FilterChip(
-                selected = isSelected,
+                selected = false,
                 onClick = { onSortOrderChange(order) },
-                colors = greenChipColors,
-                border = FilterChipDefaults.filterChipBorder(
-                    enabled = true,
-                    selected = isSelected,
-                    selectedBorderColor = activeGreenBorder,
-                    selectedBorderWidth = 1.dp,
+                colors = FilterChipDefaults.filterChipColors(
+                    labelColor = if (isSelected) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+                    iconColor = if (isSelected) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+                ),
+                border = BorderStroke(
+                    width = 1.dp,
+                    color = if (isSelected) {
+                        MaterialTheme.colorScheme.outline
+                    } else {
+                        MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)
+                    },
                 ),
                 leadingIcon = if (isSelected) {
                     {
                         Icon(
-                            imageVector = Icons.Rounded.Check,
-                            contentDescription = null,
+                            imageVector = if (sortAscending) Icons.Rounded.ArrowUpward else Icons.Rounded.ArrowDownward,
+                            contentDescription = if (sortAscending) "По возрастанию" else "По убыванию",
                             modifier = Modifier.size(16.dp),
                         )
                     }
                 } else {
                     null
                 },
-                label = { Text(order.label, maxLines = 1) },
+                label = {
+                    Text(
+                        text = labelText,
+                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                        maxLines = 1,
+                    )
+                },
             )
+        }
+    }
+}
+
+@Composable
+fun CoversQualitySelector(
+    selected: CoversQualityPreset,
+    release: RemoteCatalogReleaseInfo? = null,
+    onSelect: (CoversQualityPreset) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Row(
+        modifier = modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        CoversQualityPreset.entries.forEach { preset ->
+            val isSelected = selected == preset
+            val titleShort = if (preset == CoversQualityPreset.STANDARD) "Стандарт" else "HiRes"
+            val pxShort = if (preset == CoversQualityPreset.STANDARD) "240 px" else "400 px"
+            val sizeLabel = when (val asset = release?.coversAssetFor(preset)) {
+                null -> if (release != null && preset == CoversQualityPreset.HIGH_RES) {
+                    "локально"
+                } else {
+                    preset.approxSizeLabel
+                }
+                else -> if (asset.second > 0L) formatBytes(asset.second) else preset.approxSizeLabel
+            }
+            val shape = RoundedCornerShape(12.dp)
+            Surface(
+                shape = shape,
+                color = if (isSelected) {
+                    MaterialTheme.colorScheme.secondaryContainer
+                } else {
+                    Color.Transparent
+                },
+                border = androidx.compose.foundation.BorderStroke(
+                    width = 1.dp,
+                    color = if (isSelected) {
+                        MaterialTheme.colorScheme.secondary
+                    } else {
+                        MaterialTheme.colorScheme.outline.copy(alpha = 0.6f)
+                    },
+                ),
+                modifier = Modifier
+                    .weight(1f)
+                    .clip(shape)
+                    .clickable { onSelect(preset) },
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    if (isSelected) {
+                        Icon(
+                            imageVector = Icons.Rounded.Check,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    }
+                    androidx.compose.foundation.layout.Column {
+                        Text(
+                            text = titleShort,
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (isSelected) {
+                                MaterialTheme.colorScheme.onSecondaryContainer
+                            } else {
+                                MaterialTheme.colorScheme.onSurface
+                            },
+                            maxLines = 1,
+                        )
+                        Text(
+                            text = "$pxShort • $sizeLabel",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (isSelected) {
+                                MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.85f)
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                            maxLines = 1,
+                        )
+                    }
+                }
+            }
         }
     }
 }

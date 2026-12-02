@@ -30,6 +30,7 @@ import com.rubooks.app.data.settings.SettingsRepository
 import com.rubooks.app.data.settings.SmbWatchConfig
 import com.rubooks.app.data.settings.StorageAccessHelper
 import com.rubooks.app.data.settings.WatchTargetMode
+import com.rubooks.app.data.torrents.PhoneBookPathHelper
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -68,19 +69,36 @@ object BookFolderMatcher {
             .toSet()
     }
 
+    internal fun extractVolumeNumbers(raw: String): Set<String> {
+        val noBrackets = raw.replace(Regex("\\[[^\\]]*]"), " ")
+        return Regex("\\b(\\d{1,3})\\b")
+            .findAll(noBrackets)
+            .map { it.groupValues[1].trimStart('0').ifEmpty { "0" } }
+            .filter { it != "0" }
+            .toSet()
+    }
+
     internal fun scoreBookAgainstFolder(
         bookTitle: String,
         bookAuthor: String,
         folderName: String,
         fullHint: String = folderName,
     ): Double {
+        val titleNums = extractVolumeNumbers(bookTitle)
+        val folderNums = extractVolumeNumbers(folderName)
+        if (titleNums.isNotEmpty() && folderNums.isNotEmpty() && titleNums.none { it in folderNums }) {
+            return 0.0
+        }
+
         val cleanTitleSub = bookTitle
             .replace(Regex("\\[[^\\]]*]"), "")
+            .replace(Regex("\\([^)]*\\)"), "")
             .replace(Regex("[^a-zа-яё0-9]+", RegexOption.IGNORE_CASE), "")
             .lowercase()
             .replace('ё', 'е')
         val cleanRemoteSub = fullHint
             .replace(Regex("\\[[^\\]]*]"), "")
+            .replace(Regex("\\([^)]*\\)"), "")
             .replace(Regex("[^a-zа-яё0-9]+", RegexOption.IGNORE_CASE), "")
             .lowercase()
             .replace('ё', 'е')
@@ -102,7 +120,17 @@ object BookFolderMatcher {
         if (matchedTitle < minRequired) return 0.0
 
         val matchedAll = expectedTokens.count { it in remoteTokens }
-        return matchedAll.toDouble() / expectedTokens.size.toDouble()
+        val catalogCoverage = matchedAll.toDouble() / expectedTokens.size.toDouble()
+
+        val folderSignificant = tokenize(folderName).filter { it.length >= 3 }
+        if (folderSignificant.size >= 2 && matchedTitle >= 2 && catalogCoverage >= 0.30) {
+            val matchedFolder = folderSignificant.count { it in expectedTokens }
+            val folderCoverage = matchedFolder.toDouble() / folderSignificant.size.toDouble()
+            if (folderCoverage >= 0.85) {
+                return maxOf(catalogCoverage, 0.50 + 0.35 * folderCoverage + 0.10 * catalogCoverage)
+            }
+        }
+        return catalogCoverage
     }
 
     fun findMatch(tracked: HomeTrackedBook, remotes: List<RemoteServerBook>): RemoteServerBook? {
@@ -176,6 +204,7 @@ class HomeServerManager(
     private val checkMutex = Mutex()
     private val autoSwitchMutex = Mutex()
     private val libraryScanMutexes = mutableMapOf<String, Mutex>()
+    private val activeCopyCoroutines = java.util.concurrent.ConcurrentHashMap<String, Job>()
     private var onLibraryUpdated: (() -> Unit)? = null
     @Volatile
     private var lastAutoSwitchCheckAtMs: Long = 0L
@@ -228,7 +257,7 @@ class HomeServerManager(
 
     suspend fun loadCachedRemoteBooks() {
         runCatching {
-            val cfg = settingsRepository.getSnapshot().toCompletedSmbConfig() ?: return
+            val cfg = settingsRepository.resolveEffectiveCompletedSmbConfig() ?: return
             val cached = userDatabase.getRemoteServerCache(cacheKeyFor(cfg)) ?: return
             if (cached.books.isEmpty()) return
             val tracked = userDatabase.getHomeBooks()
@@ -319,8 +348,7 @@ class HomeServerManager(
         waitIfRunning: Boolean = false,
         forceFullScan: Boolean = false,
     ): Result<Int> {
-        val settings = settingsRepository.getSnapshot()
-        val smbCfg = settings.toCompletedSmbConfig()
+        val smbCfg = settingsRepository.resolveEffectiveCompletedSmbConfig()
             ?: return Result.failure(IllegalStateException("Папка готовых книг SMB не настроена"))
 
         if (!waitIfRunning && checkMutex.isLocked) {
@@ -398,125 +426,78 @@ class HomeServerManager(
         }
     }
 
+    fun cancelCopyJob(jobKey: String? = null, topicId: String? = null): Boolean {
+        var cancelled = false
+        val targetJobs = _copyJobs.value.filter { job ->
+            !job.isFinished && (
+                (!jobKey.isNullOrBlank() && job.key == jobKey) ||
+                    (!topicId.isNullOrBlank() && job.topicId == topicId)
+                )
+        }
+        val keysToCancel = buildSet {
+            if (!jobKey.isNullOrBlank()) add(jobKey)
+            targetJobs.forEach { add(it.key) }
+        }
+        for (k in keysToCancel) {
+            val running = activeCopyCoroutines.remove(k)
+            if (running != null) {
+                running.cancel()
+                cancelled = true
+            }
+            removeCopyJob(k)
+        }
+        return cancelled
+    }
+
     fun copyRemoteBookToPhone(
         remoteBook: RemoteServerBook,
         onComplete: (Result<File>) -> Unit = {},
     ) {
-        scope.launch {
-            val settings = settingsRepository.getSnapshot()
-            val smbCfg = settingsRepository.resolveSmbConfigBySourceId(remoteBook.sourceId)
-            if (smbCfg == null) {
-                onComplete(Result.failure(IllegalStateException("SMB-сервер или библиотека не настроены")))
-                return@launch
-            }
-
+        val jobKey = RemoteServerBooksHelper.copyJobKey(remoteBook)
+        activeCopyCoroutines.remove(jobKey)?.cancel()
+        lateinit var copyJob: Job
+        copyJob = scope.launch {
             val topicId = remoteBook.matchedTopicId
-            val configuredDir = settings.downloadFolderPath.trim().takeIf { it.isNotEmpty() }?.let { File(it) }
-            val rootDir = when {
-                configuredDir != null && StorageAccessHelper.isDirectoryActuallyWritable(configuredDir) -> configuredDir
-                configuredDir != null && StorageAccessHelper.canWriteViaMediaStore(configuredDir) -> configuredDir
-                configuredDir != null -> configuredDir
-                else -> settingsRepository.defaultDownloadDir()
-            }
-            val baseName = (remoteBook.matchedTitle ?: remoteBook.name)
-                .replace(Regex("[<>:\"/\\\\|?*]"), "_")
-                .replace(Regex("\\s+"), "_")
-                .take(70)
-                .trim('_')
-                .ifEmpty { "book" }
-            val folderName = if (topicId != null) "${topicId}_$baseName" else baseName
-            val destDir = File(rootDir, folderName)
-            AppDebugLog.i(
-                "RuBooksHomeServer",
-                "Preparing copy '${remoteBook.name}' -> ${destDir.absolutePath} " +
-                    "(direct=${StorageAccessHelper.isDirectoryActuallyWritable(rootDir)}, mediaStore=${StorageAccessHelper.canWriteViaMediaStore(rootDir)})",
-            )
-
-            if (topicId != null) {
-                userDatabase.updateHomeBookState(topicId, HomeBookStatus.COPYING)
-                reloadTrackedFromDb()
-            }
-
-            val jobKey = RemoteServerBooksHelper.copyJobKey(remoteBook)
-            updateCopyJob(
-                SmbCopyProgress(
-                    key = jobKey,
-                    topicId = topicId,
-                    title = remoteBook.matchedTitle ?: remoteBook.name,
-                    coverModel = remoteBook.coverModel,
-                    destPath = destDir.absolutePath,
-                    copiedBytes = 0L,
-                    totalBytes = remoteBook.totalSizeBytes,
-                    filesDone = 0,
-                    totalFiles = remoteBook.files.size,
-                ),
-            )
-
-            val res = smbWatchClient.copyRemoteBook(
-                config = smbCfg,
-                remoteBook = remoteBook,
-                destDir = destDir,
-                context = context,
-            ) { copied, total, done, count, speed, readyAudio ->
-                updateCopyJob(
-                    SmbCopyProgress(
-                        key = jobKey,
-                        topicId = topicId,
-                        title = remoteBook.matchedTitle ?: remoteBook.name,
-                        coverModel = remoteBook.coverModel,
-                        destPath = destDir.absolutePath,
-                        copiedBytes = copied,
-                        totalBytes = total,
-                        filesDone = done,
-                        totalFiles = count,
-                        speedBytesPerSec = speed,
-                        readyAudioCount = readyAudio,
-                    ),
-                )
-            }
-
-            if (res.isSuccess) {
-                // Save cover.jpg into the downloaded book folder for third-party players
-                runCatching {
-                    val hasFolderCover = com.rubooks.app.data.library.AudioFileFormats.findFolderCover(destDir) != null
-                    if (!hasFolderCover) {
-                        val savedFromDb = catalogRepository.saveCoverJpgToBookFolder(topicId, destDir)
-                        if (savedFromDb == null && !remoteBook.coverRelativePath.isNullOrBlank()) {
-                            smbWatchClient.readSmallFileBytes(smbCfg, remoteBook.coverRelativePath)?.let { imgBytes ->
-                                CatalogRepository.writeCoverJpgBytesToFolder(imgBytes, destDir)
-                            }
-                        }
-                    }
+            try {
+                val settings = settingsRepository.getSnapshot()
+                val smbCfg = settingsRepository.resolveSmbConfigBySourceId(remoteBook.sourceId)
+                if (smbCfg == null) {
+                    onComplete(Result.failure(IllegalStateException("SMB-сервер или библиотека не настроены")))
+                    return@launch
                 }
+
+                val configuredDir = settings.downloadFolderPath.trim().takeIf { it.isNotEmpty() }?.let { File(it) }
+                val rootDir = when {
+                    configuredDir != null && StorageAccessHelper.isDirectoryActuallyWritable(configuredDir) -> configuredDir
+                    configuredDir != null && StorageAccessHelper.canWriteViaMediaStore(configuredDir) -> configuredDir
+                    configuredDir != null -> configuredDir
+                    else -> settingsRepository.defaultDownloadDir()
+                }
+                val catalogBook = topicId?.let { runCatching { catalogRepository.getBookById(it) }.getOrNull() }
+                val rawFields = topicId?.let { runCatching { catalogRepository.getRawFieldsById(it) }.getOrNull() }
+                val destDir = PhoneBookPathHelper.resolveDirectory(
+                    rootDir = rootDir,
+                    phoneTemplateId = settings.phoneAudioTemplateId,
+                    customTemplates = settings.pathTemplates,
+                    missingPolicy = settings.missingValuePolicy,
+                    catalogBook = catalogBook,
+                    rawFields = rawFields,
+                    fallbackTopicId = topicId,
+                    fallbackTitle = remoteBook.matchedTitle ?: remoteBook.name,
+                    fallbackAuthor = remoteBook.matchedAuthor,
+                    fallbackPerformer = remoteBook.matchedPerformer,
+                )
+                AppDebugLog.i(
+                    "RuBooksHomeServer",
+                    "Preparing copy '${remoteBook.name}' -> ${destDir.absolutePath} " +
+                        "(direct=${StorageAccessHelper.isDirectoryActuallyWritable(rootDir)}, mediaStore=${StorageAccessHelper.canWriteViaMediaStore(rootDir)})",
+                )
+
                 if (topicId != null) {
-                    userDatabase.updateHomeBookState(
-                        topicId = topicId,
-                        status = HomeBookStatus.COPIED_TO_PHONE,
-                        localPath = destDir.absolutePath,
-                    )
+                    userDatabase.updateHomeBookState(topicId, HomeBookStatus.COPYING)
                     reloadTrackedFromDb()
                 }
-                updateCopyJob(
-                    SmbCopyProgress(
-                        key = jobKey,
-                        topicId = topicId,
-                        title = remoteBook.matchedTitle ?: remoteBook.name,
-                        coverModel = remoteBook.coverModel,
-                        destPath = destDir.absolutePath,
-                        copiedBytes = remoteBook.totalSizeBytes,
-                        totalBytes = remoteBook.totalSizeBytes,
-                        filesDone = remoteBook.files.size,
-                        totalFiles = remoteBook.files.size,
-                        readyAudioCount = remoteBook.files.size,
-                        isFinished = true,
-                    ),
-                )
-                onLibraryUpdated?.invoke()
-            } else {
-                if (topicId != null) {
-                    userDatabase.updateHomeBookState(topicId, HomeBookStatus.READY_ON_SERVER)
-                    reloadTrackedFromDb()
-                }
+
                 updateCopyJob(
                     SmbCopyProgress(
                         key = jobKey,
@@ -528,12 +509,117 @@ class HomeServerManager(
                         totalBytes = remoteBook.totalSizeBytes,
                         filesDone = 0,
                         totalFiles = remoteBook.files.size,
-                        errorMessage = res.exceptionOrNull()?.message ?: "Ошибка копирования",
                     ),
                 )
+
+                val res = smbWatchClient.copyRemoteBook(
+                    config = smbCfg,
+                    remoteBook = remoteBook,
+                    destDir = destDir,
+                    context = context,
+                    stopAtRoot = rootDir,
+                ) { copied, total, done, count, speed, readyAudio ->
+                    updateCopyJob(
+                        SmbCopyProgress(
+                            key = jobKey,
+                            topicId = topicId,
+                            title = remoteBook.matchedTitle ?: remoteBook.name,
+                            coverModel = remoteBook.coverModel,
+                            destPath = destDir.absolutePath,
+                            copiedBytes = copied,
+                            totalBytes = total,
+                            filesDone = done,
+                            totalFiles = count,
+                            speedBytesPerSec = speed,
+                            readyAudioCount = readyAudio,
+                        ),
+                    )
+                }
+
+                if (res.isSuccess) {
+                    // Save cover.jpg into the downloaded book folder when direct file writes are allowed
+                    runCatching {
+                        if (StorageAccessHelper.isDirectoryActuallyWritable(destDir)) {
+                            val hasFolderCover = com.rubooks.app.data.library.AudioFileFormats.findFolderCover(destDir) != null
+                            if (!hasFolderCover) {
+                                val savedFromDb = catalogRepository.saveCoverJpgToBookFolder(topicId, destDir)
+                                if (savedFromDb == null && !remoteBook.coverRelativePath.isNullOrBlank()) {
+                                    smbWatchClient.readSmallFileBytes(smbCfg, remoteBook.coverRelativePath)?.let { imgBytes ->
+                                        CatalogRepository.writeCoverJpgBytesToFolder(imgBytes, destDir)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if (topicId != null) {
+                        userDatabase.updateHomeBookState(
+                            topicId = topicId,
+                            status = HomeBookStatus.COPIED_TO_PHONE,
+                            localPath = destDir.absolutePath,
+                        )
+                        userDatabase.updateManagedTaskLocalPath(
+                            topicId = topicId,
+                            localPath = destDir.absolutePath,
+                        )
+                        reloadTrackedFromDb()
+                    }
+                    updateCopyJob(
+                        SmbCopyProgress(
+                            key = jobKey,
+                            topicId = topicId,
+                            title = remoteBook.matchedTitle ?: remoteBook.name,
+                            coverModel = remoteBook.coverModel,
+                            destPath = destDir.absolutePath,
+                            copiedBytes = remoteBook.totalSizeBytes,
+                            totalBytes = remoteBook.totalSizeBytes,
+                            filesDone = remoteBook.files.size,
+                            totalFiles = remoteBook.files.size,
+                            readyAudioCount = remoteBook.files.size,
+                            isFinished = true,
+                        ),
+                    )
+                    onLibraryUpdated?.invoke()
+                } else {
+                    if (topicId != null) {
+                        userDatabase.updateHomeBookState(topicId, HomeBookStatus.READY_ON_SERVER)
+                        reloadTrackedFromDb()
+                    }
+                    updateCopyJob(
+                        SmbCopyProgress(
+                            key = jobKey,
+                            topicId = topicId,
+                            title = remoteBook.matchedTitle ?: remoteBook.name,
+                            coverModel = remoteBook.coverModel,
+                            destPath = destDir.absolutePath,
+                            copiedBytes = 0L,
+                            totalBytes = remoteBook.totalSizeBytes,
+                            filesDone = 0,
+                            totalFiles = remoteBook.files.size,
+                            errorMessage = res.exceptionOrNull()?.message ?: "Ошибка копирования",
+                        ),
+                    )
+                }
+                onComplete(res)
+            } catch (ce: kotlinx.coroutines.CancellationException) {
+                kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+                    removeCopyJob(jobKey)
+                    if (topicId != null) {
+                        userDatabase.updateHomeBookState(topicId, HomeBookStatus.READY_ON_SERVER)
+                        userDatabase.updateManagedTaskLocalPath(topicId, "")
+                        reloadTrackedFromDb()
+                    }
+                    onLibraryUpdated?.invoke()
+                }
+                throw ce
+            } finally {
+                activeCopyCoroutines.remove(jobKey, copyJob)
             }
-            onComplete(res)
         }
+        activeCopyCoroutines[jobKey] = copyJob
+    }
+
+    private fun removeCopyJob(jobKey: String) {
+        _copyJobs.value = _copyJobs.value.filterNot { it.key == jobKey }
     }
 
     suspend fun removeTrackedBook(topicId: String) {
@@ -548,8 +634,7 @@ class HomeServerManager(
         _isFromCache.value = false
         scope.launch {
             loadCachedRemoteBooks()
-            val settings = settingsRepository.getSnapshot()
-            if (settings.toCompletedSmbConfig() != null) {
+            if (settingsRepository.resolveEffectiveCompletedSmbConfig() != null) {
                 checkCompletedFolder(notifyNewReady = false)
             } else {
                 syncBackgroundWorker(false)
@@ -756,7 +841,7 @@ class HomeServerManager(
     suspend fun autoSwitchServersIfNeeded(force: Boolean = false): String? {
         val snap = settingsRepository.getSnapshot()
         if (!snap.autoSwitchServersByNetwork && !force) return null
-        if (snap.servers.isEmpty() && snap.libraryServers.isEmpty()) return null
+        if (snap.servers.isEmpty() && snap.libraryServers.isEmpty() && snap.managedServers.isEmpty()) return null
 
         val now = System.currentTimeMillis()
         if (!force && (now - lastAutoSwitchCheckAtMs) < 15_000L) return null
@@ -768,29 +853,49 @@ class HomeServerManager(
             if (!force && (currentMs - lastAutoSwitchCheckAtMs) < 15_000L) return@withLock null
             lastAutoSwitchCheckAtMs = currentMs
 
-            val hosts = linkedSetOf<String>()
+            val smbHosts = linkedSetOf<String>()
             latest.servers.forEach { srv ->
                 val h = srv.host.trim()
-                if (h.isNotEmpty()) hosts += h
+                if (h.isNotEmpty()) smbHosts += h
             }
             latest.libraryServers.forEach { lib ->
                 val h = lib.displayHost().trim()
-                if (h.isNotEmpty()) hosts += h
+                if (h.isNotEmpty()) smbHosts += h
             }
-            if (hosts.isEmpty()) return@withLock null
+            val managedTargets = latest.managedServers.map { ms ->
+                val apiHost = ms.host.trim()
+                val smbHost = SmbWatchConfig.parsePath(ms.smbShareUnc)?.first.orEmpty().trim()
+                ms to Pair(apiHost to ms.port, smbHost)
+            }
+            managedTargets.forEach { (_, pair) ->
+                val (_, smbHost) = pair
+                if (smbHost.isNotEmpty()) smbHosts += smbHost
+            }
+
+            if (smbHosts.isEmpty() && managedTargets.isEmpty()) return@withLock null
 
             val reachableMap = coroutineScope {
-                hosts.map { host ->
-                    async { host to smbWatchClient.isHostReachable(host, timeoutMs = 750) }
-                }.awaitAll().toMap()
+                val smbJobs = smbHosts.map { host ->
+                    async { "smb:$host" to smbWatchClient.isHostReachable(host, port = 445, timeoutMs = 750) }
+                }
+                val apiJobs = managedTargets.mapNotNull { (_, pair) ->
+                    val (apiPair, _) = pair
+                    val (apiHost, apiPort) = apiPair
+                    if (apiHost.isNotEmpty()) {
+                        async { "api:$apiHost:$apiPort" to smbWatchClient.isHostReachable(apiHost, port = apiPort, timeoutMs = 750) }
+                    } else {
+                        null
+                    }
+                }
+                (smbJobs + apiJobs).awaitAll().toMap()
             }
 
             if (reachableMap.values.none { it }) {
                 return@withLock null
             }
 
-            val reachableServers = latest.servers.filter { reachableMap[it.host.trim()] == true }
-            val currentActiveReachable = latest.activeServer?.let { reachableMap[it.host.trim()] == true } == true
+            val reachableServers = latest.servers.filter { reachableMap["smb:${it.host.trim()}"] == true }
+            val currentActiveReachable = latest.activeServer?.let { reachableMap["smb:${it.host.trim()}"] == true } == true
             val targetServerId: String? = when {
                 latest.servers.isEmpty() -> null
                 currentActiveReachable && latest.watchTargetMode == WatchTargetMode.SMB -> latest.activeServerId
@@ -801,9 +906,26 @@ class HomeServerManager(
                 targetServerId != latest.activeServerId || latest.watchTargetMode != WatchTargetMode.SMB
             )
 
+            fun isManagedReachable(ms: com.rubooks.app.data.torrents.ManagedServerProfile): Boolean {
+                val apiOk = ms.host.trim().isNotEmpty() && reachableMap["api:${ms.host.trim()}:${ms.port}"] == true
+                val smbH = SmbWatchConfig.parsePath(ms.smbShareUnc)?.first.orEmpty().trim()
+                val smbOk = smbH.isNotEmpty() && reachableMap["smb:$smbH"] == true
+                return apiOk || smbOk
+            }
+
+            val reachableManaged = latest.managedServers.filter { isManagedReachable(it) }
+            val currentManagedReachable = latest.activeManagedServer?.let { isManagedReachable(it) } == true
+            val targetManagedId: String? = when {
+                latest.managedServers.isEmpty() -> null
+                currentManagedReachable -> latest.activeManagedServer?.id
+                reachableManaged.isNotEmpty() -> reachableManaged.first().id
+                else -> null
+            }
+            val managedChanged = targetManagedId != null && targetManagedId != latest.activeManagedServerId
+
             val targetLibIds = if (latest.libraryServers.isNotEmpty()) {
                 latest.libraryServers
-                    .filter { reachableMap[it.displayHost().trim()] == true }
+                    .filter { reachableMap["smb:${it.displayHost().trim()}"] == true }
                     .map { it.id }
                     .toSet()
             } else {
@@ -812,19 +934,24 @@ class HomeServerManager(
             val currentEnabledLibIds = latest.enabledLibraries.map { it.id }.toSet()
             val libsChanged = targetLibIds != null && targetLibIds != currentEnabledLibIds
 
-            if (!serverChanged && !libsChanged) {
+            if (!serverChanged && !libsChanged && !managedChanged) {
                 return@withLock null
             }
 
             settingsRepository.applyNetworkAutoSwitch(
                 newActiveServerId = if (serverChanged) targetServerId else null,
                 newEnabledLibraryIds = if (libsChanged) targetLibIds else null,
+                newActiveManagedServerId = if (managedChanged) targetManagedId else null,
             )
-            if (serverChanged) {
+            if (serverChanged || managedChanged) {
                 onActiveServerChanged()
             }
 
             val parts = mutableListOf<String>()
+            if (managedChanged) {
+                val msName = latest.managedServers.firstOrNull { it.id == targetManagedId }?.name ?: "сервер"
+                parts += "торрент-клиент: $msName"
+            }
             if (serverChanged) {
                 val srvName = latest.servers.firstOrNull { it.id == targetServerId }?.name ?: "сервер"
                 parts += "сервер: $srvName"

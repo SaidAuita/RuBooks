@@ -1,6 +1,7 @@
 package com.rubooks.app.data.model
 
 import com.rubooks.app.data.library.SavedSeederCheck
+import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.Transient
 import java.io.File
@@ -12,6 +13,8 @@ import java.util.TimeZone
 enum class SortOrder(val label: String) {
     SEEDERS("По сидам"),
     RECENT("По дате раздачи"),
+    SIZE("По размеру"),
+    BITRATE("По битрейту"),
     PERFORMER("По чтецу"),
     TITLE("По названию"),
 }
@@ -68,6 +71,67 @@ data class CatalogBook(
         get() = !magnetUrl.isNullOrBlank()
 }
 
+enum class CoversQualityPreset(
+    val id: String,
+    val titleRu: String,
+    val shortTitleRu: String,
+    val approxSizeLabel: String,
+    val assetFileName: String,
+) {
+    STANDARD(
+        id = "standard",
+        titleRu = "Стандарт (240 px, q=10)",
+        shortTitleRu = "Стандарт (240 px)",
+        approxSizeLabel = "~300 МБ",
+        assetFileName = "covers.db",
+    ),
+    HIGH_RES(
+        id = "hires",
+        titleRu = "HiRes (400 px, q=25)",
+        shortTitleRu = "HiRes (400 px)",
+        approxSizeLabel = "~823 МБ",
+        assetFileName = "covers_400q25.db",
+    );
+
+    companion object {
+        fun fromId(raw: String?): CoversQualityPreset =
+            entries.firstOrNull { it.id.equals(raw, ignoreCase = true) || it.name.equals(raw, ignoreCase = true) }
+                ?: STANDARD
+    }
+}
+
+enum class CatalogUpdateInterval(
+    val id: String,
+    val labelRu: String,
+    val shortLabelRu: String,
+    val intervalMs: Long,
+) {
+    DAILY("daily", "Раз в день", "День", 24L * 60L * 60L * 1000L),
+    WEEKLY("weekly", "Раз в неделю", "Неделя", 7L * 24L * 60L * 60L * 1000L),
+    MONTHLY("monthly", "Раз в месяц", "Месяц", 30L * 24L * 60L * 60L * 1000L),
+    QUARTERLY("quarterly", "Раз в 3 месяца", "3 мес.", 90L * 24L * 60L * 60L * 1000L),
+    SEMIANNUAL("semiannual", "Раз в 6 месяцев", "6 мес.", 180L * 24L * 60L * 60L * 1000L);
+
+    companion object {
+        fun fromId(raw: String?): CatalogUpdateInterval =
+            entries.firstOrNull { it.id.equals(raw, ignoreCase = true) || it.name.equals(raw, ignoreCase = true) }
+                ?: MONTHLY
+    }
+}
+
+object CatalogUpdateScheduleHelper {
+    fun isCheckDue(
+        enabled: Boolean,
+        interval: CatalogUpdateInterval,
+        lastCheckedAtMs: Long,
+        nowMs: Long = System.currentTimeMillis(),
+    ): Boolean {
+        if (!enabled) return false
+        if (lastCheckedAtMs <= 0L) return true
+        return (nowMs - lastCheckedAtMs) >= interval.intervalMs
+    }
+}
+
 data class CatalogStats(
     val dbPath: String? = null,
     val coversDirPath: String? = null,
@@ -77,10 +141,118 @@ data class CatalogStats(
     val withCoverUrl: Int = 0,
     val localCoversCount: Int = 0,
     val coversDbCount: Int = 0,
+    val coversMaxPx: Int = 0,
+    val coversQuality: Int = 0,
+    val coversFileSizeBytes: Long = 0L,
     val builtAt: String = "",
+    val coversBuiltAt: String = "",
+    val baseEpoch: String = "",
+    val appliedPatches: List<String> = emptyList(),
     val categories: List<String> = emptyList(),
     val lastError: String? = null,
 )
+
+@Serializable
+data class CatalogPatchManifest(
+    val schema: Int = 1,
+    @SerialName("base_epoch")
+    val baseEpoch: String = "",
+    @SerialName("base_built_at")
+    val baseBuiltAt: String = "",
+    @SerialName("updated_at")
+    val updatedAt: String = "",
+    val patches: List<CatalogPatchEntry> = emptyList(),
+)
+
+@Serializable
+data class CatalogPatchEntry(
+    val id: String,
+    val kind: String = "monthly",
+    val title: String = "",
+    @SerialName("base_epoch")
+    val baseEpoch: String = "",
+    @SerialName("created_at")
+    val createdAt: String = "",
+    val supersedes: List<String> = emptyList(),
+    @SerialName("topics_count")
+    val topicsCount: Int = 0,
+    @SerialName("details_count")
+    val detailsCount: Int = 0,
+    @SerialName("covers_count")
+    val coversCount: Int = 0,
+    @SerialName("hires_covers_count")
+    val hiResCoversCount: Int = 0,
+    @SerialName("catalog_asset")
+    val catalogAsset: String = "",
+    @SerialName("covers_asset")
+    val coversAsset: String = "",
+    @SerialName("covers_hires_asset")
+    val coversHiResAsset: String = "",
+) {
+    val isCumulative: Boolean
+        get() = kind.equals("cumulative", ignoreCase = true)
+}
+
+data class PendingCatalogPatch(
+    val entry: CatalogPatchEntry,
+    val catalogUrl: String,
+    val catalogSizeBytes: Long,
+    val coversUrl: String? = null,
+    val coversSizeBytes: Long = 0L,
+    val hiResCoversUrl: String? = null,
+    val hiResCoversSizeBytes: Long = 0L,
+) {
+    fun coversAssetFor(preset: CoversQualityPreset): Pair<String, Long>? = when (preset) {
+        CoversQualityPreset.STANDARD -> coversUrl?.takeIf { it.isNotBlank() }?.let { it to coversSizeBytes }
+        CoversQualityPreset.HIGH_RES -> hiResCoversUrl?.takeIf { it.isNotBlank() }?.let { it to hiResCoversSizeBytes }
+    }
+}
+
+object CatalogPatchPlanner {
+    fun planPendingPatches(
+        manifest: CatalogPatchManifest,
+        localBaseEpoch: String,
+        appliedPatchIds: Set<String>,
+        assetMap: Map<String, Pair<String, Long>>,
+    ): List<PendingCatalogPatch> {
+        val cleanLocalEpoch = localBaseEpoch.trim()
+        val eligible = manifest.patches.filter { patch ->
+            if (patch.id.isBlank() || patch.id in appliedPatchIds) return@filter false
+            val targetEpoch = patch.baseEpoch.ifBlank { manifest.baseEpoch }.trim()
+            if (cleanLocalEpoch.isNotEmpty() && targetEpoch.isNotEmpty() && !cleanLocalEpoch.equals(targetEpoch, ignoreCase = true)) {
+                return@filter false
+            }
+            val catAsset = assetMap[patch.catalogAsset]
+            catAsset != null && catAsset.first.isNotBlank()
+        }
+        if (eligible.isEmpty()) return emptyList()
+
+        // Cumulative patches replace the monthly patches they supersede if any superseded month wasn't applied yet.
+        val activeCumulative = eligible.filter { cum ->
+            cum.isCumulative && (cum.supersedes.isEmpty() || cum.supersedes.any { it !in appliedPatchIds })
+        }
+        val supersededIds = activeCumulative.flatMap { it.supersedes }.toSet()
+
+        return eligible.mapNotNull { patch ->
+            if (!patch.isCumulative && patch.id in supersededIds) return@mapNotNull null
+            if (patch.isCumulative && patch.supersedes.isNotEmpty() && patch.supersedes.all { it in appliedPatchIds }) {
+                return@mapNotNull null
+            }
+            val (catUrl, catSz) = assetMap[patch.catalogAsset] ?: return@mapNotNull null
+            val stdAsset = patch.coversAsset.takeIf { it.isNotBlank() }?.let { assetMap[it] }
+            val hiAsset = patch.coversHiResAsset.takeIf { it.isNotBlank() }?.let { assetMap[it] }
+            PendingCatalogPatch(
+                entry = patch,
+                catalogUrl = catUrl,
+                catalogSizeBytes = catSz,
+                coversUrl = stdAsset?.first,
+                coversSizeBytes = stdAsset?.second ?: 0L,
+                hiResCoversUrl = hiAsset?.first,
+                hiResCoversSizeBytes = hiAsset?.second ?: 0L,
+            )
+        }
+    }
+}
 
 data class RemoteCatalogReleaseInfo(
     val tagName: String,
@@ -88,7 +260,32 @@ data class RemoteCatalogReleaseInfo(
     val catalogSizeBytes: Long,
     val coversUrl: String?,
     val coversSizeBytes: Long,
-)
+    val hiResCoversUrl: String? = null,
+    val hiResCoversSizeBytes: Long = 0L,
+    val baseEpoch: String = "",
+    val updatesTagName: String = "",
+    val pendingPatches: List<PendingCatalogPatch> = emptyList(),
+) {
+    val hasAnyCovers: Boolean
+        get() = !coversUrl.isNullOrBlank() || !hiResCoversUrl.isNullOrBlank()
+
+    val hasPendingPatches: Boolean
+        get() = pendingPatches.isNotEmpty()
+
+    val pendingTopicsCount: Int
+        get() = pendingPatches.sumOf { it.entry.topicsCount }
+
+    fun coversAssetFor(preset: CoversQualityPreset): Pair<String, Long>? = when (preset) {
+        CoversQualityPreset.STANDARD -> coversUrl?.takeIf { it.isNotBlank() }?.let { it to coversSizeBytes }
+        CoversQualityPreset.HIGH_RES -> hiResCoversUrl?.takeIf { it.isNotBlank() }?.let { it to hiResCoversSizeBytes }
+    }
+
+    fun pendingDownloadBytes(includeCovers: Boolean, preset: CoversQualityPreset): Long =
+        pendingPatches.sumOf { p ->
+            val covBytes = if (includeCovers) p.coversAssetFor(preset)?.second ?: 0L else 0L
+            p.catalogSizeBytes + covBytes
+        }
+}
 
 data class CatalogDownloadState(
     val isDownloading: Boolean = false,
@@ -100,6 +297,7 @@ data class CatalogDownloadState(
     val availableRelease: RemoteCatalogReleaseInfo? = null,
     val hasCatalogUpdate: Boolean = false,
     val hasCoversUpdate: Boolean = false,
+    val hasIncrementalUpdates: Boolean = false,
     val statusMessage: String? = null,
     val errorMessage: String? = null,
 ) {
@@ -226,6 +424,7 @@ data class LocalBook(
     val lastPositionMs: Long = 0L,
     val updatedAtMs: Long = 0L,
     val isIncompleteTorrent: Boolean = false,
+    val matchedTopicId: String? = null,
 ) {
     val totalChapters: Int
         get() = chapters.size
@@ -332,6 +531,7 @@ object RemoteFolderBrowser {
         rootSubPath: String,
         currentPath: String,
         sortOrder: ServerBookSortOrder,
+        sortAscending: Boolean = false,
     ): RemoteFolderLevel {
         val cleanCur = normalizeRel(currentPath)
         val curParts = if (cleanCur.isEmpty()) emptyList() else cleanCur.split('\\').filter { it.isNotEmpty() }
@@ -367,19 +567,36 @@ object RemoteFolderBrowser {
         }
 
         val sortedFolders = when (sortOrder) {
-            ServerBookSortOrder.RECENT -> unsortedFolders.sortedWith(
-                compareByDescending<RemoteFolderNode> { it.modifiedAtMs }.thenBy { it.name.lowercase() },
-            )
-            ServerBookSortOrder.NAME -> unsortedFolders.sortedBy { it.name.lowercase() }
-            ServerBookSortOrder.SIZE -> unsortedFolders.sortedWith(
-                compareByDescending<RemoteFolderNode> { it.totalSizeBytes }.thenBy { it.name.lowercase() },
-            )
+            ServerBookSortOrder.RECENT -> if (sortAscending) {
+                unsortedFolders.sortedWith(
+                    compareBy<RemoteFolderNode> { it.modifiedAtMs }.thenBy { it.name.lowercase() },
+                )
+            } else {
+                unsortedFolders.sortedWith(
+                    compareByDescending<RemoteFolderNode> { it.modifiedAtMs }.thenBy { it.name.lowercase() },
+                )
+            }
+            ServerBookSortOrder.NAME -> if (sortAscending) {
+                unsortedFolders.sortedByDescending { it.name.lowercase() }
+            } else {
+                unsortedFolders.sortedBy { it.name.lowercase() }
+            }
+            ServerBookSortOrder.SIZE -> if (sortAscending) {
+                unsortedFolders.sortedWith(
+                    compareBy<RemoteFolderNode> { it.totalSizeBytes }.thenBy { it.name.lowercase() },
+                )
+            } else {
+                unsortedFolders.sortedWith(
+                    compareByDescending<RemoteFolderNode> { it.totalSizeBytes }.thenBy { it.name.lowercase() },
+                )
+            }
         }
 
         val sortedBooks = RemoteServerBooksHelper.filterAndSort(
             books = directBooks,
             onlyFolders = false,
             sortOrder = sortOrder,
+            sortAscending = sortAscending,
         )
 
         val crumbs = buildList {
@@ -399,6 +616,141 @@ object RemoteFolderBrowser {
     }
 }
 
+data class LocalFolderLevel(
+    val currentPath: String,
+    val breadcrumbs: List<Pair<String, String>>,
+    val folders: List<RemoteFolderNode>,
+    val books: List<LocalBook>,
+)
+
+object LocalFolderBrowser {
+    fun relativeSegments(folderPath: String): List<String> {
+        val norm = folderPath.trim().replace('\\', '/').trim('/')
+        if (norm.isEmpty()) return emptyList()
+        val parts = norm.split('/').filter { it.isNotEmpty() }
+        val trimmed = when {
+            parts.size >= 4 && parts[0].equals("storage", ignoreCase = true) &&
+                parts[1].equals("emulated", ignoreCase = true) -> parts.drop(3)
+            parts.size >= 3 && parts[0].equals("storage", ignoreCase = true) -> parts.drop(2)
+            parts.indexOfFirst { it.equals("files", ignoreCase = true) } >= 0 ->
+                parts.drop(parts.indexOfFirst { it.equals("files", ignoreCase = true) } + 1)
+            else -> parts
+        }
+        return trimmed.ifEmpty { parts }
+    }
+
+    private fun parentSegmentsForBook(folderPath: String): List<String> {
+        val segs = relativeSegments(folderPath)
+        return if (segs.size > 1) segs.dropLast(1) else emptyList()
+    }
+
+    private fun collapseSingleChildPath(
+        booksWithSegs: List<Pair<LocalBook, List<String>>>,
+        baseParts: List<String>,
+    ): Pair<String, List<String>> {
+        var curParts = baseParts
+        val displayParts = mutableListOf(baseParts.last())
+        while (true) {
+            val matching = booksWithSegs.filter { (_, segs) ->
+                segs.size >= curParts.size &&
+                    curParts.indices.all { i -> segs[i].equals(curParts[i], ignoreCase = true) }
+            }
+            val directHere = matching.any { (_, segs) -> segs.size == curParts.size }
+            if (directHere) break
+            val childDirs = matching
+                .mapNotNull { (_, segs) -> segs.getOrNull(curParts.size) }
+                .distinctBy { it.lowercase() }
+            if (childDirs.size != 1) break
+            val onlyChild = childDirs.first()
+            curParts = curParts + onlyChild
+            displayParts += onlyChild
+        }
+        return displayParts.joinToString("/") to curParts
+    }
+
+    fun buildLevel(
+        books: List<LocalBook>,
+        currentPath: String,
+    ): LocalFolderLevel {
+        val cleanCur = RemoteFolderBrowser.normalizeRel(currentPath)
+        val curParts = if (cleanCur.isEmpty()) emptyList() else cleanCur.split('\\').filter { it.isNotEmpty() }
+        val booksWithSegs = books.map { it to parentSegmentsForBook(it.folderPath) }
+
+        // Auto-skip root chains only at root if every single book shares the same top branch
+        val effectiveParts = if (curParts.isEmpty() && booksWithSegs.isNotEmpty()) {
+            val (_, skipped) = collapseSingleChildPath(booksWithSegs, emptyListOrNull(booksWithSegs)).let {
+                "" to (if (hasSingleRoot(booksWithSegs)) {
+                    var p = emptyList<String>()
+                    while (true) {
+                        val directHere = booksWithSegs.any { (_, segs) -> segs.size == p.size }
+                        if (directHere) break
+                        val kids = booksWithSegs.mapNotNull { (_, s) -> s.getOrNull(p.size) }.distinctBy { it.lowercase() }
+                        if (kids.size != 1) break
+                        p = p + kids.first()
+                    }
+                    p
+                } else emptyList())
+            }
+            skipped
+        } else {
+            curParts
+        }
+
+        val folderBuckets = linkedMapOf<String, MutableList<LocalBook>>()
+        val directBooks = mutableListOf<LocalBook>()
+
+        for ((book, segs) in booksWithSegs) {
+            if (segs.size < effectiveParts.size) continue
+            val matches = effectiveParts.indices.all { i -> segs[i].equals(effectiveParts[i], ignoreCase = true) }
+            if (!matches) continue
+            val rem = segs.drop(effectiveParts.size)
+            if (rem.isEmpty()) {
+                directBooks += book
+            } else {
+                folderBuckets.getOrPut(rem.first()) { mutableListOf() }.add(book)
+            }
+        }
+
+        val folders = folderBuckets.map { (folderName, _) ->
+            val (displayName, resolvedParts) = collapseSingleChildPath(booksWithSegs, effectiveParts + folderName)
+            val resolvedBooks = booksWithSegs.filter { (_, segs) ->
+                segs.size >= resolvedParts.size &&
+                    resolvedParts.indices.all { i -> segs[i].equals(resolvedParts[i], ignoreCase = true) }
+            }.map { it.first }
+            RemoteFolderNode(
+                name = displayName,
+                path = resolvedParts.joinToString("\\"),
+                bookCount = resolvedBooks.size,
+                totalSizeBytes = resolvedBooks.sumOf { b -> b.chapters.sumOf { it.sizeBytes } },
+                modifiedAtMs = resolvedBooks.maxOfOrNull { it.updatedAtMs } ?: 0L,
+            )
+        }.sortedBy { it.name.lowercase() }
+
+        val crumbs = buildList {
+            var acc = ""
+            val shown = effectiveParts
+            for (seg in shown) {
+                acc = if (acc.isEmpty()) seg else "$acc\\$seg"
+                add(seg to acc)
+            }
+        }
+
+        return LocalFolderLevel(
+            currentPath = effectiveParts.joinToString("\\"),
+            breadcrumbs = crumbs,
+            folders = folders,
+            books = directBooks.sortedByDescending { it.updatedAtMs },
+        )
+    }
+
+    private fun hasSingleRoot(booksWithSegs: List<Pair<LocalBook, List<String>>>): Boolean =
+        booksWithSegs.none { it.second.isEmpty() } &&
+            booksWithSegs.mapNotNull { it.second.firstOrNull() }.distinctBy { it.lowercase() }.size == 1
+
+    private fun emptyListOrNull(booksWithSegs: List<Pair<LocalBook, List<String>>>): List<String> =
+        booksWithSegs.firstOrNull()?.second?.take(1).orEmpty()
+}
+
 object RemoteServerBooksHelper {
     fun copyJobKey(remote: RemoteServerBook): String =
         if (remote.sourceId.isNullOrBlank()) remote.relativePath else "${remote.sourceId}|${remote.relativePath}"
@@ -408,6 +760,7 @@ object RemoteServerBooksHelper {
         onlyFolders: Boolean,
         sortOrder: ServerBookSortOrder,
         query: String = "",
+        sortAscending: Boolean = false,
     ): List<RemoteServerBook> {
         val afterFolders = if (onlyFolders) books.filter { it.isDirectory } else books
         val qTokens = query.trim().lowercase().split(Regex("\\s+")).filter { it.isNotEmpty() }
@@ -427,15 +780,33 @@ object RemoteServerBooksHelper {
             }
         }
         return when (sortOrder) {
-            ServerBookSortOrder.RECENT -> filtered.sortedWith(
-                compareByDescending<RemoteServerBook> { it.modifiedAtMs }
-                    .thenBy { it.name.lowercase() },
-            )
-            ServerBookSortOrder.NAME -> filtered.sortedBy { it.name.lowercase() }
-            ServerBookSortOrder.SIZE -> filtered.sortedWith(
-                compareByDescending<RemoteServerBook> { it.totalSizeBytes }
-                    .thenBy { it.name.lowercase() },
-            )
+            ServerBookSortOrder.RECENT -> if (sortAscending) {
+                filtered.sortedWith(
+                    compareBy<RemoteServerBook> { it.modifiedAtMs }
+                        .thenBy { it.name.lowercase() },
+                )
+            } else {
+                filtered.sortedWith(
+                    compareByDescending<RemoteServerBook> { it.modifiedAtMs }
+                        .thenBy { it.name.lowercase() },
+                )
+            }
+            ServerBookSortOrder.NAME -> if (sortAscending) {
+                filtered.sortedByDescending { it.name.lowercase() }
+            } else {
+                filtered.sortedBy { it.name.lowercase() }
+            }
+            ServerBookSortOrder.SIZE -> if (sortAscending) {
+                filtered.sortedWith(
+                    compareBy<RemoteServerBook> { it.totalSizeBytes }
+                        .thenBy { it.name.lowercase() },
+                )
+            } else {
+                filtered.sortedWith(
+                    compareByDescending<RemoteServerBook> { it.totalSizeBytes }
+                        .thenBy { it.name.lowercase() },
+                )
+            }
         }
     }
 }

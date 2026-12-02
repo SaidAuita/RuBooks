@@ -3,6 +3,7 @@ package com.rubooks.app.ui.screens
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -46,6 +47,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -88,11 +90,13 @@ fun DownloadsScreen(
     isServerBooksFromCache: Boolean = false,
     homeServerError: String?,
     serverSortOrder: ServerBookSortOrder,
+    serverSortAscending: Boolean = false,
     serverOnlyFolders: Boolean,
     remoteSearchQuery: String = "",
     browserMode: LibraryBrowserMode = LibraryBrowserMode.LIST,
     managedTasks: List<ManagedTorrentTaskRecord> = emptyList(),
     managedServers: List<ManagedServerProfile> = emptyList(),
+    fetchingFromServerTopicIds: Set<String> = emptySet(),
     isSyncingManagedTasks: Boolean = false,
     onSyncManagedTasks: () -> Unit = {},
     onRetryManagedTask: (String) -> Unit = {},
@@ -112,9 +116,11 @@ fun DownloadsScreen(
     onCopyRemoteBook: (RemoteServerBook) -> Unit,
     onPlayRemoteBook: (RemoteServerBook) -> Unit,
     onRemoveHomeTracked: (String) -> Unit,
+    onCancelSmbCopy: (topicId: String?, jobKey: String?) -> Unit = { _, _ -> },
     onOpenLibraryTab: () -> Unit,
     onGoToPhoneLibrary: () -> Unit = onOpenLibraryTab,
 ) {
+    var showManagedTasks by rememberSaveable { mutableStateOf(true) }
     var showAllServerBooks by remember(remoteServerBooks.size) { mutableStateOf(true) }
     var pendingDeleteTorrent by remember { mutableStateOf<TorrentDownloadItem?>(null) }
     var currentTreePath by rememberSaveable(smbCompletedUnc) { mutableStateOf("") }
@@ -122,24 +128,26 @@ fun DownloadsScreen(
     val unlinkedAll = remember(remoteServerBooks) {
         remoteServerBooks.filter { it.matchedTopicId == null }
     }
-    val unlinkedRemotes = remember(unlinkedAll, serverOnlyFolders, serverSortOrder, remoteSearchQuery) {
+    val unlinkedRemotes = remember(unlinkedAll, serverOnlyFolders, serverSortOrder, serverSortAscending, remoteSearchQuery) {
         RemoteServerBooksHelper.filterAndSort(
             books = unlinkedAll,
             onlyFolders = serverOnlyFolders,
             sortOrder = serverSortOrder,
             query = remoteSearchQuery,
+            sortAscending = serverSortAscending,
         )
     }
     val rootSubPath = remember(smbCompletedUnc) {
         SmbWatchConfig.parsePath(smbCompletedUnc)?.third.orEmpty()
     }
-    val folderLevel = remember(unlinkedAll, rootSubPath, currentTreePath, serverSortOrder, browserMode, remoteSearchQuery) {
+    val folderLevel = remember(unlinkedAll, rootSubPath, currentTreePath, serverSortOrder, serverSortAscending, browserMode, remoteSearchQuery) {
         if (browserMode == LibraryBrowserMode.TREE && remoteSearchQuery.isBlank() && unlinkedAll.isNotEmpty()) {
             RemoteFolderBrowser.buildLevel(
                 books = unlinkedAll,
                 rootSubPath = rootSubPath,
                 currentPath = currentTreePath,
                 sortOrder = serverSortOrder,
+                sortAscending = serverSortAscending,
             )
         } else {
             null
@@ -189,14 +197,28 @@ fun DownloadsScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text(
-                        text = "Торрент-серверы (папки по шаблону)",
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f),
-                    )
+                    Row(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable { showManagedTasks = !showManagedTasks }
+                            .padding(vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(
+                            imageVector = if (showManagedTasks) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                            contentDescription = if (showManagedTasks) "Свернуть" else "Развернуть",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Text(
+                            text = "Скачанные книги (${managedTasks.size})",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                     TextButton(
                         onClick = onSyncManagedTasks,
                         enabled = !isSyncingManagedTasks,
@@ -212,22 +234,28 @@ fun DownloadsScreen(
                     }
                 }
             }
-            items(managedTasks, key = { "tsm_${it.taskUid}" }) { mTask ->
-                val srv = managedServers.firstOrNull { it.id == mTask.serverId }
-                val jobForTask = smbCopyJobs.firstOrNull { it.topicId == mTask.topicId }
-                ManagedTaskCard(
-                    task = mTask,
-                    serverName = srv?.name ?: "Сервер",
-                    hasSmbShare = srv?.smbShareUnc?.isNotBlank() == true,
-                    isCopiedOnPhone = jobForTask?.isFinished == true,
-                    onRetry = { onRetryManagedTask(mTask.taskUid) },
-                    onPause = { onPauseManagedTask(mTask.taskUid) },
-                    onResume = { onResumeManagedTask(mTask.taskUid) },
-                    onPlaySmb = { onPlayManagedTask(mTask.taskUid) },
-                    onCopyToPhone = { onCopyManagedTask(mTask.taskUid) },
-                    onGoToPhone = onGoToPhoneLibrary,
-                    onRemoveRecord = { onRemoveManagedTask(mTask.taskUid) },
-                )
+            if (showManagedTasks) {
+                items(managedTasks, key = { "tsm_${it.taskUid}" }) { mTask ->
+                    val srv = managedServers.firstOrNull { it.id == mTask.serverId }
+                    val jobForTask = smbCopyJobs.firstOrNull { !it.isFinished && it.topicId == mTask.topicId }
+                        ?: smbCopyJobs.firstOrNull { it.topicId == mTask.topicId }
+                    ManagedTaskCard(
+                        task = mTask,
+                        serverName = srv?.name ?: "Сервер",
+                        hasSmbShare = srv?.smbShareUnc?.isNotBlank() == true,
+                        isCopiedOnPhone = jobForTask?.isFinished == true && jobForTask.errorMessage == null,
+                        smbCopyJob = jobForTask,
+                        isPreparingCopy = mTask.topicId in fetchingFromServerTopicIds,
+                        onRetry = { onRetryManagedTask(mTask.taskUid) },
+                        onPause = { onPauseManagedTask(mTask.taskUid) },
+                        onResume = { onResumeManagedTask(mTask.taskUid) },
+                        onPlaySmb = { onPlayManagedTask(mTask.taskUid) },
+                        onCopyToPhone = { onCopyManagedTask(mTask.taskUid) },
+                        onCancelCopy = { onCancelSmbCopy(mTask.topicId, jobForTask?.key) },
+                        onGoToPhone = onGoToPhoneLibrary,
+                        onRemoveRecord = { onRemoveManagedTask(mTask.taskUid) },
+                    )
+                }
             }
         }
 
@@ -256,7 +284,10 @@ fun DownloadsScreen(
             }
         }
 
-        if (smbCopyJobs.isNotEmpty()) {
+        val standaloneSmbCopyJobs = smbCopyJobs.filter { job ->
+            managedTasks.none { it.topicId == job.topicId }
+        }
+        if (standaloneSmbCopyJobs.isNotEmpty()) {
             item {
                 Text(
                     text = "Копирование с сервера (SMB)",
@@ -264,8 +295,12 @@ fun DownloadsScreen(
                     fontWeight = FontWeight.Bold,
                 )
             }
-            items(smbCopyJobs, key = { it.key }) { job ->
-                SmbCopyCard(job = job, onOpenLibraryTab = onGoToPhoneLibrary)
+            items(standaloneSmbCopyJobs, key = { it.key }) { job ->
+                SmbCopyCard(
+                    job = job,
+                    onCancel = { onCancelSmbCopy(job.topicId, job.key) },
+                    onOpenLibraryTab = onGoToPhoneLibrary,
+                )
             }
         }
 
@@ -292,6 +327,7 @@ fun DownloadsScreen(
                     onSearchQueryChange = onRemoteSearchQueryChange,
                     onlyFolders = serverOnlyFolders,
                     sortOrder = serverSortOrder,
+                    sortAscending = serverSortAscending,
                     onOnlyFoldersChange = onServerOnlyFoldersChange,
                     onSortOrderChange = onServerSortOrderChange,
                     onRefresh = { onRefreshHomeServer(false) },
@@ -316,6 +352,10 @@ fun DownloadsScreen(
                 },
                 onStream = { remoteMatch?.let(onPlayRemoteBook) },
                 onGoToPhone = onGoToPhoneLibrary,
+                onCancelCopy = {
+                    val key = remoteMatch?.let { RemoteServerBooksHelper.copyJobKey(it) } ?: copyJob?.key
+                    onCancelSmbCopy(tracked.topicId, key)
+                },
                 onRemove = { onRemoveHomeTracked(tracked.topicId) },
             )
         }
@@ -363,6 +403,7 @@ fun DownloadsScreen(
                                 onPlayRemoteBook = { onPlayRemoteBook(remote) },
                                 onCopyRemoteBook = { onCopyRemoteBook(remote) },
                                 onGoToPhone = onGoToPhoneLibrary,
+                                onCancelCopy = { onCancelSmbCopy(remote.matchedTopicId, RemoteServerBooksHelper.copyJobKey(remote)) },
                             )
                         }
                     }
@@ -386,6 +427,7 @@ fun DownloadsScreen(
                             onPlayRemoteBook = { onPlayRemoteBook(remote) },
                             onCopyRemoteBook = { onCopyRemoteBook(remote) },
                             onGoToPhone = onGoToPhoneLibrary,
+                            onCancelCopy = { onCancelSmbCopy(remote.matchedTopicId, RemoteServerBooksHelper.copyJobKey(remote)) },
                         )
                     }
                 } else if (remoteSearchQuery.isNotBlank()) {
@@ -443,6 +485,7 @@ private fun HomeTrackedCard(
     onCopy: () -> Unit,
     onStream: () -> Unit,
     onGoToPhone: () -> Unit,
+    onCancelCopy: () -> Unit = {},
     onRemove: () -> Unit,
 ) {
     val isDark = isSystemInDarkTheme()
@@ -529,6 +572,7 @@ private fun HomeTrackedCard(
                         onPlayRemoteBook = onStream,
                         onCopyRemoteBook = onCopy,
                         onGoToPhone = onGoToPhone,
+                        onCancelCopy = onCancelCopy,
                     )
                 }
                 isCopied -> {
@@ -562,6 +606,7 @@ private fun HomeTrackedCard(
 @Composable
 private fun SmbCopyCard(
     job: SmbCopyProgress,
+    onCancel: () -> Unit = {},
     onOpenLibraryTab: () -> Unit,
 ) {
     val isDark = isSystemInDarkTheme()
@@ -603,6 +648,13 @@ private fun SmbCopyCard(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     LinearProgressIndicator(progress = { job.progress }, modifier = Modifier.fillMaxWidth())
+                    OutlinedButton(
+                        onClick = onCancel,
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.7f)),
+                    ) {
+                        Text("Отменить и удалить")
+                    }
                 }
             }
         }

@@ -41,6 +41,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.rubooks.app.data.library.AudioFileFormats
 import com.rubooks.app.data.library.ManagedTorrentTaskRecord
+import com.rubooks.app.data.model.SmbCopyProgress
 import com.rubooks.app.data.torrents.ManagedTaskStatus
 
 @Composable
@@ -49,11 +50,14 @@ fun ManagedTaskCard(
     serverName: String,
     hasSmbShare: Boolean,
     isCopiedOnPhone: Boolean = false,
+    smbCopyJob: SmbCopyProgress? = null,
+    isPreparingCopy: Boolean = false,
     onRetry: () -> Unit,
     onPause: () -> Unit,
     onResume: () -> Unit,
     onPlaySmb: () -> Unit,
     onCopyToPhone: () -> Unit,
+    onCancelCopy: () -> Unit = {},
     onGoToPhone: () -> Unit,
     onRemoveRecord: () -> Unit,
 ) {
@@ -181,13 +185,44 @@ fun ManagedTaskCard(
                     Text("Повторить отправку")
                 }
             } else if (isReady && hasSmbShare) {
+                val activeCopy = isPreparingCopy ||
+                    (smbCopyJob != null && !smbCopyJob.isFinished && smbCopyJob.errorMessage == null)
+                val finishedCopy = isCopiedOnPhone ||
+                    (smbCopyJob?.isFinished == true && smbCopyJob.errorMessage == null)
                 RemoteBookActionRow(
-                    isCopying = false,
-                    isCopied = isCopiedOnPhone,
+                    isCopying = activeCopy,
+                    isCopied = finishedCopy,
                     onPlayRemoteBook = onPlaySmb,
                     onCopyRemoteBook = onCopyToPhone,
                     onGoToPhone = onGoToPhone,
+                    onCancelCopy = onCancelCopy,
                 )
+                if (activeCopy) {
+                    if (smbCopyJob != null) {
+                        LinearProgressIndicator(
+                            progress = { smbCopyJob.progress.coerceIn(0f, 1f) },
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        Text(
+                            text = formatSmbCopyStatus(smbCopyJob),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (isDark) Color(0xFF81C784) else Color(0xFF1B5E20),
+                        )
+                    } else {
+                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                        Text(
+                            text = "Подключение к SMB и подготовка файлов...",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                } else if (smbCopyJob?.errorMessage != null) {
+                    Text(
+                        text = smbCopyJob.errorMessage,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
             }
 
             AnimatedVisibility(visible = expandedFiles) {

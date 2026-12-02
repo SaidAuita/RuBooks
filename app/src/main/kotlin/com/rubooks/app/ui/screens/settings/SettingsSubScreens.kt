@@ -2,7 +2,9 @@ package com.rubooks.app.ui.screens.settings
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -15,6 +17,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
@@ -24,6 +27,7 @@ import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.CreateNewFolder
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Refresh
@@ -35,6 +39,9 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -48,11 +55,15 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
@@ -60,22 +71,41 @@ import androidx.compose.ui.unit.dp
 import com.rubooks.app.BuildConfig
 import com.rubooks.app.data.model.CatalogDownloadState
 import com.rubooks.app.data.model.CatalogStats
+import com.rubooks.app.data.model.CatalogUpdateInterval
+import com.rubooks.app.data.model.CoversQualityPreset
 import com.rubooks.app.data.model.SeederFreshnessHelper
 import com.rubooks.app.data.model.TorrentSeedingMode
 import com.rubooks.app.data.settings.AppSettings
 import com.rubooks.app.data.settings.StorageAccessHelper
+import com.rubooks.app.ui.components.CoversQualitySelector
 import com.rubooks.app.ui.components.formatBytes
 import java.io.File
 import java.text.NumberFormat
 import java.util.Locale
 
+private fun formatMetaTimestamp(raw: String): String {
+    val ts = SeederFreshnessHelper.parseIsoTimestampMs(raw)
+    return if (ts > 0L) {
+        SeederFreshnessHelper.formatDateTime(ts)
+    } else {
+        raw.replace('T', ' ').removeSuffix("Z").trim()
+    }
+}
+
 @Composable
 fun LibrarySettingsSubScreen(
     stats: CatalogStats,
+    settings: AppSettings,
     downloadState: CatalogDownloadState,
+    preferredCoversQuality: CoversQualityPreset,
+    onPreferredCoversQualityChange: (CoversQualityPreset) -> Unit,
+    onToggleCatalogAutoCheck: (Boolean) -> Unit,
+    onCatalogUpdateIntervalChange: (CatalogUpdateInterval) -> Unit,
+    onToggleCatalogAutoApplyUpdates: (Boolean) -> Unit,
     onImportDatabase: () -> Unit,
     onImportCoversDb: () -> Unit,
     onCheckCatalogUpdate: () -> Unit,
+    onApplyIncrementalUpdates: () -> Unit = {},
     onDownloadCatalogWithCovers: () -> Unit,
     onDownloadCatalogOnly: () -> Unit,
     onDownloadCoversOnly: () -> Unit,
@@ -105,9 +135,18 @@ fun LibrarySettingsSubScreen(
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.SemiBold,
                     )
+                    val coversMetaTag = buildList {
+                        if (stats.coversMaxPx > 0) add("${stats.coversMaxPx} px")
+                        if (stats.coversQuality > 0) add("q=${stats.coversQuality}")
+                        if (stats.coversFileSizeBytes > 0L) add(formatBytes(stats.coversFileSizeBytes))
+                    }.joinToString(" • ")
                     val coversSummary = when {
-                        stats.coversDbCount > 0 -> "обложек (covers.db): ${nf.format(stats.coversDbCount)}"
-                        stats.localCoversCount > 0 -> "локальных обложек: ${nf.format(stats.localCoversCount)}"
+                        stats.coversDbCount > 0 && coversMetaTag.isNotEmpty() ->
+                            "обложек: ${nf.format(stats.coversDbCount)} ($coversMetaTag)"
+                        stats.coversDbCount > 0 ->
+                            "обложек (covers.db): ${nf.format(stats.coversDbCount)}"
+                        stats.localCoversCount > 0 ->
+                            "локальных обложек: ${nf.format(stats.localCoversCount)}"
                         else -> "обложки не загружены"
                     }
                     Text(
@@ -120,19 +159,41 @@ fun LibrarySettingsSubScreen(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     if (stats.builtAt.isNotBlank()) {
-                        val builtTs = remember(stats.builtAt) {
-                            SeederFreshnessHelper.parseIsoTimestampMs(stats.builtAt)
-                        }
-                        val formattedBuiltAt = if (builtTs > 0L) {
-                            SeederFreshnessHelper.formatDateTime(builtTs)
-                        } else {
-                            stats.builtAt.replace('T', ' ').removeSuffix("Z").trim()
-                        }
+                        val formattedDbDate = remember(stats.builtAt) { formatMetaTimestamp(stats.builtAt) }
                         Text(
-                            text = "Дата сборки: $formattedBuiltAt",
+                            text = "Дата базы книг: $formattedDbDate",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
+                    }
+                    if (stats.baseEpoch.isNotBlank() || stats.appliedPatches.isNotEmpty()) {
+                        val epochPart = if (stats.baseEpoch.isNotBlank()) "База: ${stats.baseEpoch}" else ""
+                        val patchesPart = if (stats.appliedPatches.isNotEmpty()) {
+                            "Патчи (${stats.appliedPatches.size}): ${stats.appliedPatches.joinToString(", ")}"
+                        } else {
+                            "Патчи: не устанавливались"
+                        }
+                        val line = listOf(epochPart, patchesPart).filter { it.isNotEmpty() }.joinToString(" • ")
+                        Text(
+                            text = line,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    if (!stats.coversDbPath.isNullOrBlank()) {
+                        Text(
+                            text = "Файл обложек: ${stats.coversDbPath}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        if (stats.coversBuiltAt.isNotBlank()) {
+                            val formattedCoversDate = remember(stats.coversBuiltAt) { formatMetaTimestamp(stats.coversBuiltAt) }
+                            Text(
+                                text = "Дата обложек: $formattedCoversDate",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
                     }
                 }
             }
@@ -166,7 +227,7 @@ fun LibrarySettingsSubScreen(
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     } else {
-                        val hasUpdate = downloadState.hasCatalogUpdate || downloadState.hasCoversUpdate
+                        val hasUpdate = downloadState.hasCatalogUpdate || downloadState.hasCoversUpdate || downloadState.hasIncrementalUpdates
                         val updateGreenBg = Color(0xFF1B5E20).copy(alpha = 0.22f)
                         val updateGreenBorder = Color(0xFF4CAF50)
                         val updateGreenText = Color(0xFF66BB6A)
@@ -197,12 +258,48 @@ fun LibrarySettingsSubScreen(
                         }
                         downloadState.availableRelease?.let { rel ->
                             val catSz = if (rel.catalogSizeBytes > 0) formatBytes(rel.catalogSizeBytes) else "?"
-                            val covSz = if (rel.coversSizeBytes > 0) formatBytes(rel.coversSizeBytes) else "—"
+                            val stdSz = if (rel.coversSizeBytes > 0) formatBytes(rel.coversSizeBytes) else "—"
+                            val hiSz = if (rel.hiResCoversSizeBytes > 0) formatBytes(rel.hiResCoversSizeBytes) else "нет в релизе"
                             Text(
-                                text = "Релиз ${rel.tagName}: база $catSz • обложки $covSz",
+                                text = "Релиз ${rel.tagName}: база $catSz • стандарт $stdSz • HiRes $hiSz",
                                 style = MaterialTheme.typography.labelSmall,
-                                fontWeight = if (hasUpdate) FontWeight.SemiBold else FontWeight.Normal,
-                                color = if (hasUpdate) updateGreenText else MaterialTheme.colorScheme.onSurfaceVariant,
+                                fontWeight = if (downloadState.hasCatalogUpdate) FontWeight.SemiBold else FontWeight.Normal,
+                                color = if (downloadState.hasCatalogUpdate) updateGreenText else MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            if (rel.hasPendingPatches && stats.dbPath != null) {
+                                val includeCov = stats.coversDbCount > 0
+                                val patchBytes = rel.pendingDownloadBytes(includeCov, preferredCoversQuality)
+                                val patchNames = rel.pendingPatches.joinToString(", ") {
+                                    if (it.entry.isCumulative) "${it.entry.id} (кумулятивный)" else it.entry.id
+                                }
+                                Text(
+                                    text = "Пакеты (${rel.updatesTagName.ifBlank { "UPDATES" }}): $patchNames • ${formatBytes(patchBytes)}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = updateGreenText,
+                                )
+                            }
+                        }
+
+                        Text(
+                            text = "Качество обложек",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        CoversQualitySelector(
+                            selected = preferredCoversQuality,
+                            release = downloadState.availableRelease,
+                            onSelect = onPreferredCoversQualityChange,
+                        )
+
+                        val rel = downloadState.availableRelease
+                        val selectedRemoteCovers = rel?.coversAssetFor(preferredCoversQuality)
+                        val canDownloadSelectedCovers = rel == null || selectedRemoteCovers != null
+                        if (rel != null && selectedRemoteCovers == null && preferredCoversQuality == CoversQualityPreset.HIGH_RES) {
+                            Text(
+                                text = "HiRes (${CoversQualityPreset.HIGH_RES.assetFileName}) ещё не опубликован в релизе ${rel.tagName}. Для проверки выберите «Импорт обложек» ниже.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
 
@@ -211,16 +308,108 @@ fun LibrarySettingsSubScreen(
                             enabled = !downloadState.isCheckingUpdate,
                             modifier = Modifier.fillMaxWidth(),
                         ) {
-                            Text(if (downloadState.isCheckingUpdate) "Проверка..." else "Проверить обновление")
+                            Text(if (downloadState.isCheckingUpdate) "Проверка UPDATES..." else "Проверить обновление (UPDATES)")
+                        }
+
+                        HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { onToggleCatalogAutoCheck(!settings.catalogAutoCheckEnabled) },
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Checkbox(
+                                checked = settings.catalogAutoCheckEnabled,
+                                onCheckedChange = onToggleCatalogAutoCheck,
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Автопроверка обновлений (UPDATES)",
+                                    style = MaterialTheme.typography.labelLarge,
+                                )
+                                Text(
+                                    text = "При наличии обновления в шапке Каталога появится зелёная стрелка ↓",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+
+                        if (settings.catalogAutoCheckEnabled) {
+                            Text(
+                                text = "Периодичность проверки",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                CatalogUpdateInterval.entries.forEach { itemInterval ->
+                                    val selected = settings.catalogUpdateInterval == itemInterval
+                                    FilterChip(
+                                        selected = selected,
+                                        onClick = { onCatalogUpdateIntervalChange(itemInterval) },
+                                        label = { Text(itemInterval.shortLabelRu, maxLines = 1) },
+                                    )
+                                }
+                            }
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { onToggleCatalogAutoApplyUpdates(!settings.catalogAutoApplyUpdates) },
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Checkbox(
+                                    checked = settings.catalogAutoApplyUpdates,
+                                    onCheckedChange = onToggleCatalogAutoApplyUpdates,
+                                )
+                                Spacer(Modifier.width(4.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Обновлять базу автоматически",
+                                        style = MaterialTheme.typography.labelLarge,
+                                    )
+                                    Text(
+                                        text = "После автопроверки скачивать и объединять дельту без нажатия кнопки",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            }
+                        }
+                        if (settings.lastCatalogUpdateCheckMs > 0L) {
+                            Text(
+                                text = "Последняя проверка: ${SeederFreshnessHelper.formatDateTime(settings.lastCatalogUpdateCheckMs)}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+
+                        if (downloadState.hasIncrementalUpdates && rel != null && rel.hasPendingPatches && stats.dbPath != null) {
+                            val includeCov = stats.coversDbCount > 0
+                            val patchBytes = rel.pendingDownloadBytes(includeCov, preferredCoversQuality)
+                            Button(
+                                onClick = onApplyIncrementalUpdates,
+                                colors = ButtonDefaults.buttonColors(containerColor = updateBtnColor, contentColor = Color.White),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text("Установить обновления (${rel.pendingPatches.size} шт. • ${formatBytes(patchBytes)})")
+                            }
                         }
 
                         if (downloadState.hasCatalogUpdate) {
                             Button(
                                 onClick = onDownloadCatalogWithCovers,
+                                enabled = canDownloadSelectedCovers,
                                 colors = ButtonDefaults.buttonColors(containerColor = updateBtnColor, contentColor = Color.White),
                                 modifier = Modifier.fillMaxWidth(),
                             ) {
-                                Text("Скачать базу + обложки (${downloadState.availableRelease?.tagName ?: "обновление"})")
+                                Text("Скачать полную базу (BASE) + ${preferredCoversQuality.shortTitleRu}")
                             }
                             OutlinedButton(
                                 onClick = onDownloadCatalogOnly,
@@ -228,32 +417,43 @@ fun LibrarySettingsSubScreen(
                                 colors = ButtonDefaults.outlinedButtonColors(contentColor = updateGreenText),
                                 modifier = Modifier.fillMaxWidth(),
                             ) {
-                                Text("Скачать только базу (без обложек)")
+                                Text("Скачать только базу (BASE, без обложек)")
                             }
                         } else {
-                            OutlinedButton(onClick = onDownloadCatalogWithCovers, modifier = Modifier.fillMaxWidth()) {
-                                Text("Скачать базу + обложки")
+                            OutlinedButton(
+                                onClick = onDownloadCatalogWithCovers,
+                                enabled = canDownloadSelectedCovers,
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text("Переустановить базу (BASE) + ${preferredCoversQuality.shortTitleRu}")
                             }
                             OutlinedButton(onClick = onDownloadCatalogOnly, modifier = Modifier.fillMaxWidth()) {
-                                Text("Скачать только базу (без обложек)")
+                                Text("Переустановить только базу (BASE, без обложек)")
                             }
                         }
 
-                        if (downloadState.hasCoversUpdate && downloadState.availableRelease?.coversUrl != null) {
-                            Button(
-                                onClick = onDownloadCoversOnly,
-                                colors = ButtonDefaults.buttonColors(containerColor = updateBtnColor, contentColor = Color.White),
-                                modifier = Modifier.fillMaxWidth(),
-                            ) {
-                                Text("Обновить / докачать обложки (covers.db)")
+                        val needsSelectedCoversRedownload = selectedRemoteCovers != null && (
+                            (preferredCoversQuality == CoversQualityPreset.HIGH_RES && stats.coversMaxPx in 1..359) ||
+                                (preferredCoversQuality == CoversQualityPreset.STANDARD && stats.coversMaxPx >= 360)
+                            )
+                        if (canDownloadSelectedCovers && (downloadState.hasCoversUpdate || stats.coversDbCount == 0 || needsSelectedCoversRedownload)) {
+                            if (downloadState.hasCoversUpdate || needsSelectedCoversRedownload) {
+                                Button(
+                                    onClick = onDownloadCoversOnly,
+                                    colors = ButtonDefaults.buttonColors(containerColor = updateBtnColor, contentColor = Color.White),
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Text("Скачать обложки (${preferredCoversQuality.shortTitleRu})")
+                                }
+                            } else {
+                                OutlinedButton(onClick = onDownloadCoversOnly, modifier = Modifier.fillMaxWidth()) {
+                                    Text("Докачать только обложки (${preferredCoversQuality.shortTitleRu})")
+                                }
                             }
-                        } else if (stats.coversDbCount == 0 && downloadState.availableRelease?.coversUrl != null) {
-                            OutlinedButton(onClick = onDownloadCoversOnly, modifier = Modifier.fillMaxWidth()) {
-                                Text("Докачать только обложки (covers.db)")
-                            }
-                        } else if (stats.coversDbCount > 0) {
+                        }
+                        if (stats.coversDbCount > 0) {
                             OutlinedButton(onClick = onDeleteCoversDb, modifier = Modifier.fillMaxWidth()) {
-                                Text("Удалить covers.db (освободить место)")
+                                Text("Удалить базу обложек (освободить место)")
                             }
                         }
                     }
@@ -285,7 +485,7 @@ fun LibrarySettingsSubScreen(
                     OutlinedButton(onClick = onImportCoversDb, modifier = Modifier.fillMaxWidth()) {
                         Icon(Icons.Rounded.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(8.dp))
-                        Text("Импорт covers.db с устройства")
+                        Text("Импорт обложек (covers.db / HiRes 400q25)")
                     }
                     OutlinedButton(onClick = onReloadCatalog, modifier = Modifier.fillMaxWidth()) {
                         Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -307,6 +507,7 @@ fun FoldersSettingsSubScreen(
     onAddLibraryFolder: () -> Unit,
     onRemoveLibraryFolder: (String) -> Unit,
     onRequestAllFilesAccess: () -> Unit,
+    onPhoneAudioTemplateChange: ((String) -> Unit)? = null,
 ) {
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -323,6 +524,10 @@ fun FoldersSettingsSubScreen(
                 onAddLibraryFolder = onAddLibraryFolder,
                 onRemoveLibraryFolder = onRemoveLibraryFolder,
                 onRequestAllFilesAccess = onRequestAllFilesAccess,
+                phoneAudioTemplateId = settings.phoneAudioTemplateId,
+                customTemplates = settings.pathTemplates,
+                missingPolicy = settings.missingValuePolicy,
+                onPhoneAudioTemplateChange = onPhoneAudioTemplateChange,
             )
         }
     }
@@ -343,6 +548,10 @@ fun FoldersConfigurationContent(
     onRemoveLibraryFolder: (String) -> Unit,
     onRequestAllFilesAccess: () -> Unit,
     modifier: Modifier = Modifier,
+    phoneAudioTemplateId: String? = null,
+    customTemplates: List<com.rubooks.app.data.torrents.PathTemplate> = emptyList(),
+    missingPolicy: com.rubooks.app.data.torrents.MissingValuePolicyConfig = com.rubooks.app.data.torrents.MissingValuePolicyConfig(),
+    onPhoneAudioTemplateChange: ((String) -> Unit)? = null,
 ) {
     val isDirectWritable = remember(downloadFolderPath, hasAllFilesAccess) {
         downloadFolderPath.isNotBlank() && StorageAccessHelper.isDirectoryActuallyWritable(File(downloadFolderPath))
@@ -427,6 +636,116 @@ fun FoldersConfigurationContent(
                         Icon(Icons.Rounded.RestartAlt, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(4.dp))
                         Text("Стандарт")
+                    }
+                }
+            }
+        }
+
+        if (phoneAudioTemplateId != null && onPhoneAudioTemplateChange != null) {
+            val allTemplates = remember(customTemplates) {
+                com.rubooks.app.data.torrents.PathTemplateEngine.BUILTIN_PRESETS + customTemplates
+            }
+            val activeTpl = remember(phoneAudioTemplateId, customTemplates) {
+                com.rubooks.app.data.torrents.PathTemplateEngine.findPhoneTemplate(phoneAudioTemplateId, customTemplates)
+            }
+            val previewSegs = remember(activeTpl, missingPolicy) {
+                com.rubooks.app.data.torrents.PhoneBookPathHelper.resolveSegments(
+                    phoneTemplateId = activeTpl.id,
+                    customTemplates = customTemplates,
+                    missingPolicy = missingPolicy,
+                    fallbackTitle = "Булгаков Михаил - Собачье сердце",
+                    fallbackAuthor = "Булгаков Михаил",
+                    fallbackPerformer = "Александр Клюквин",
+                )
+            }
+            var templateMenuOpen by remember { mutableStateOf(false) }
+
+            Card(
+                shape = RoundedCornerShape(18.dp),
+                colors = CardDefaults.cardColors(
+                    containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                ),
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = "Структура папок на телефоне",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Text(
+                        text = "Применяется при копировании книг с сервера и прямом скачивании торрентов на телефон (без номера и лишней вложенной папки).",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Box {
+                        OutlinedButton(
+                            onClick = { templateMenuOpen = true },
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(12.dp),
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = activeTpl.name,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.Medium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    text = activeTpl.pattern,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontFamily = FontFamily.Monospace,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            Icon(Icons.Rounded.ExpandMore, contentDescription = null)
+                        }
+                        DropdownMenu(
+                            expanded = templateMenuOpen,
+                            onDismissRequest = { templateMenuOpen = false },
+                        ) {
+                            allTemplates.forEach { tpl ->
+                                DropdownMenuItem(
+                                    text = {
+                                        Column {
+                                            Text(
+                                                text = tpl.name,
+                                                fontWeight = if (tpl.id == activeTpl.id) FontWeight.Bold else FontWeight.Normal,
+                                            )
+                                            Text(
+                                                text = tpl.pattern,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontFamily = FontFamily.Monospace,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            )
+                                        }
+                                    },
+                                    onClick = {
+                                        templateMenuOpen = false
+                                        onPhoneAudioTemplateChange(tpl.id)
+                                    },
+                                )
+                            }
+                        }
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.7f),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        val rootDisplay = downloadFolderPath.trimEnd('/', '\\').ifBlank { ".../Audiobooks" }
+                        Text(
+                            text = "Пример: $rootDisplay/${previewSegs.joinToString("/")}/001.mp3",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontFamily = FontFamily.Monospace,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.padding(10.dp),
+                        )
                     }
                 }
             }

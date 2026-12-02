@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.LibraryBooks
@@ -31,8 +32,10 @@ import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
@@ -75,6 +78,7 @@ import com.rubooks.app.ui.screens.LibraryScreen
 import com.rubooks.app.ui.screens.MiniPlayerBar
 import com.rubooks.app.ui.screens.onboarding.OnboardingFlowScreen
 import com.rubooks.app.ui.screens.settings.SettingsNavRoot
+import com.rubooks.app.ui.screens.settings.SettingsSection
 import com.rubooks.app.ui.theme.RuBooksTheme
 
 class MainActivity : ComponentActivity() {
@@ -156,6 +160,7 @@ private fun RuBooksRoot(viewModel: MainViewModel) {
     var downloadsBrowserMode by rememberSaveable { mutableStateOf(LibraryBrowserMode.LIST) }
     var showFullPlayer by remember { mutableStateOf(false) }
     var pendingMoveBooks by remember { mutableStateOf<List<com.rubooks.app.data.model.LocalBook>>(emptyList()) }
+    var requestedSettingsSection by remember { mutableStateOf<SettingsSection?>(null) }
 
     val lifecycleOwner = LocalLifecycleOwner.current
     var hasAllFilesAccess by remember { mutableStateOf(Environment.isExternalStorageManager()) }
@@ -163,6 +168,7 @@ private fun RuBooksRoot(viewModel: MainViewModel) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 hasAllFilesAccess = Environment.isExternalStorageManager()
+                viewModel.onAppResumed()
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -348,34 +354,63 @@ private fun RuBooksRoot(viewModel: MainViewModel) {
                                 else ->
                                     "$totalStr (${numFmt.format(books.size)})"
                             }
-                            Column(
-                                horizontalAlignment = Alignment.End,
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
                                 modifier = Modifier.padding(end = 16.dp),
                             ) {
-                                Text(
-                                    text = countText,
-                                    style = MaterialTheme.typography.titleSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                )
-                                if (batchCheckState.isRunning || batchCheckState.total > 0) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        modifier = Modifier.clickable { viewModel.dismissBatchAvailabilityStatus() },
+                                val showUpdateArrow = (catalogDownloadState.hasIncrementalUpdates && settings.catalogAutoCheckEnabled) ||
+                                    catalogDownloadState.isDownloading
+                                if (showUpdateArrow) {
+                                    IconButton(
+                                        onClick = {
+                                            requestedSettingsSection = SettingsSection.LIBRARY
+                                            selectedTab = 3
+                                        },
+                                        modifier = Modifier.size(32.dp),
                                     ) {
-                                        Text(
-                                            text = "Доступность: ${batchCheckState.total} / ${batchCheckState.checked}",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = androidx.compose.ui.graphics.Color(0xFF43A047),
-                                            maxLines = 1,
-                                        )
-                                        Spacer(Modifier.width(4.dp))
-                                        Icon(
-                                            imageVector = Icons.Rounded.Close,
-                                            contentDescription = if (batchCheckState.isRunning) "Отменить проверку" else "Скрыть",
-                                            tint = androidx.compose.ui.graphics.Color(0xFF43A047),
-                                            modifier = Modifier.size(14.dp),
-                                        )
+                                        if (catalogDownloadState.isDownloading) {
+                                            CircularProgressIndicator(
+                                                modifier = Modifier.size(16.dp),
+                                                strokeWidth = 2.dp,
+                                                color = androidx.compose.ui.graphics.Color(0xFF66BB6A),
+                                            )
+                                        } else {
+                                            Icon(
+                                                imageVector = Icons.Rounded.ArrowDownward,
+                                                contentDescription = "Доступно обновление базы",
+                                                tint = androidx.compose.ui.graphics.Color(0xFF66BB6A),
+                                                modifier = Modifier.size(20.dp),
+                                            )
+                                        }
+                                    }
+                                    Spacer(Modifier.width(4.dp))
+                                }
+                                Column(horizontalAlignment = Alignment.End) {
+                                    Text(
+                                        text = countText,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                    )
+                                    if (batchCheckState.isRunning || batchCheckState.total > 0) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            modifier = Modifier.clickable { viewModel.dismissBatchAvailabilityStatus() },
+                                        ) {
+                                            Text(
+                                                text = "Доступность: ${batchCheckState.total} / ${batchCheckState.checked}",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = androidx.compose.ui.graphics.Color(0xFF43A047),
+                                                maxLines = 1,
+                                            )
+                                            Spacer(Modifier.width(4.dp))
+                                            Icon(
+                                                imageVector = Icons.Rounded.Close,
+                                                contentDescription = if (batchCheckState.isRunning) "Отменить проверку" else "Скрыть",
+                                                tint = androidx.compose.ui.graphics.Color(0xFF43A047),
+                                                modifier = Modifier.size(14.dp),
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -454,7 +489,7 @@ private fun RuBooksRoot(viewModel: MainViewModel) {
                                 }
                             }
                             BrowserModeTopBarActions(
-                                showModeSwitch = librarySubTab != 0,
+                                showModeSwitch = true,
                                 browserMode = libraryBrowserMode,
                                 countText = libCountText,
                                 onBrowserModeChange = { libraryBrowserMode = it },
@@ -548,6 +583,8 @@ private fun RuBooksRoot(viewModel: MainViewModel) {
                     onCheckBookSeeders = viewModel::checkLiveSeeders,
                     onBookClick = viewModel::openBookDetails,
                     onPickDatabase = { dbPicker.launch(arrayOf("*/*")) },
+                    preferredCoversQuality = settings.preferredCoversQuality,
+                    onPreferredCoversQualityChange = viewModel::setPreferredCoversQuality,
                     onDownloadDatabaseWithCovers = { viewModel.downloadCatalogFromGitHub(includeCovers = true) },
                     onDownloadDatabaseWithoutCovers = { viewModel.downloadCatalogFromGitHub(includeCovers = false) },
                 )
@@ -564,11 +601,13 @@ private fun RuBooksRoot(viewModel: MainViewModel) {
                     isServerBooksFromCache = isServerBooksFromCache,
                     homeServerError = homeServerError,
                     serverSortOrder = settings.serverSortOrder,
+                    serverSortAscending = settings.serverSortAscending,
                     serverOnlyFolders = settings.serverOnlyFolders,
                     remoteSearchQuery = downloadsRemoteQuery,
                     browserMode = downloadsBrowserMode,
                     managedTasks = managedTasks,
                     managedServers = settings.managedServers,
+                    fetchingFromServerTopicIds = fetchingFromServerTopicIds,
                     isSyncingManagedTasks = isSyncingManagedTasks,
                     onSyncManagedTasks = { viewModel.syncManagedTasks() },
                     onRetryManagedTask = viewModel::retryManagedTask,
@@ -598,6 +637,7 @@ private fun RuBooksRoot(viewModel: MainViewModel) {
                         showFullPlayer = true
                     },
                     onRemoveHomeTracked = viewModel::removeTrackedHomeBook,
+                    onCancelSmbCopy = viewModel::cancelCopyBookToPhone,
                     onOpenLibraryTab = {
                         selectedTab = 2
                         viewModel.refreshLibrary()
@@ -621,6 +661,7 @@ private fun RuBooksRoot(viewModel: MainViewModel) {
                     isServerBooksFromCache = isServerBooksFromCache,
                     homeServerError = homeServerError,
                     serverSortOrder = settings.serverSortOrder,
+                    serverSortAscending = settings.serverSortAscending,
                     serverOnlyFolders = settings.serverOnlyFolders,
                     enabledLibraries = settings.enabledLibraries,
                     libraryStates = libraryStates,
@@ -658,6 +699,7 @@ private fun RuBooksRoot(viewModel: MainViewModel) {
                         showFullPlayer = true
                     },
                     onCopyRemoteBook = viewModel::copyRemoteBookToPhone,
+                    onCancelSmbCopy = viewModel::cancelCopyBookToPhone,
                     onRemoveHomeTracked = viewModel::removeTrackedHomeBook,
                 )
                 3 -> SettingsNavRoot(
@@ -696,11 +738,16 @@ private fun RuBooksRoot(viewModel: MainViewModel) {
                     onImportDatabase = { dbPicker.launch(arrayOf("*/*")) },
                     onImportCoversDb = { coversDbPicker.launch(arrayOf("*/*")) },
                     onCheckCatalogUpdate = viewModel::checkCatalogReleaseUpdate,
+                    onApplyIncrementalUpdates = viewModel::applyIncrementalCatalogUpdates,
                     onDownloadCatalogWithCovers = { viewModel.downloadCatalogFromGitHub(includeCovers = true) },
                     onDownloadCatalogOnly = { viewModel.downloadCatalogFromGitHub(includeCovers = false) },
                     onDownloadCoversOnly = viewModel::downloadCoversOnlyFromGitHub,
                     onDeleteCoversDb = viewModel::deleteCoversDb,
                     onToggleShowCovers = viewModel::setShowCovers,
+                    onPreferredCoversQualityChange = viewModel::setPreferredCoversQuality,
+                    onToggleCatalogAutoCheck = viewModel::setCatalogAutoCheckEnabled,
+                    onCatalogUpdateIntervalChange = viewModel::setCatalogUpdateInterval,
+                    onToggleCatalogAutoApplyUpdates = viewModel::setCatalogAutoApplyUpdates,
                     onReloadCatalog = viewModel::refreshAll,
                     onPickDownloadFolder = { downloadFolderPicker.launch(null) },
                     onResetDownloadFolderDefault = viewModel::resetDownloadFolderToDefault,
@@ -714,7 +761,7 @@ private fun RuBooksRoot(viewModel: MainViewModel) {
                     onSavePathTemplate = viewModel::savePathTemplate,
                     onDeletePathTemplate = viewModel::deletePathTemplate,
                     onDefaultAudioTemplateChange = viewModel::setDefaultAudioTemplateId,
-                    onDefaultEbookTemplateChange = viewModel::setDefaultEbookTemplateId,
+                    onPhoneAudioTemplateChange = viewModel::setPhoneAudioTemplateId,
                     onMissingPolicyChange = viewModel::setMissingValuePolicy,
                     onLoadSamplePreviewBooks = viewModel::loadSampleCatalogBooksForPreview,
                     onSearchCatalogPreviewBooks = viewModel::searchCatalogBooksForPreview,
@@ -748,6 +795,8 @@ private fun RuBooksRoot(viewModel: MainViewModel) {
                     onImportSettings = launchImportSettings,
                     onExportDebugLog = launchExportDebugLog,
                     onReopenOnboarding = viewModel::reopenOnboarding,
+                    requestedSection = requestedSettingsSection,
+                    onConsumeRequestedSection = { requestedSettingsSection = null },
                 )
             }
         }
@@ -757,15 +806,16 @@ private fun RuBooksRoot(viewModel: MainViewModel) {
         val activeCopyJob = smbCopyJobs.firstOrNull { !it.isFinished && it.topicId == book.topicId }
             ?: smbCopyJobs.firstOrNull { it.topicId == book.topicId }
         val homeTracked = homeTrackedMap[book.topicId]
-        val localMatch = remember(book.topicId, book.title, localBooks, homeTracked?.localPath) {
+        val managedTasksForBook = remember(managedTasks, book.topicId) {
+            managedTasks.filter { it.topicId == book.topicId }
+        }
+        val managedLocalPath = managedTasksForBook.firstOrNull { it.localPath.isNotBlank() }?.localPath
+        val localMatch = remember(book.topicId, book.title, localBooks, homeTracked?.localPath, managedLocalPath) {
             com.rubooks.app.data.model.LocalBookMatcher.findMatchForCatalogBook(
                 book = book,
                 localBooks = localBooks,
-                trackedLocalPath = homeTracked?.localPath,
+                trackedLocalPath = managedLocalPath ?: homeTracked?.localPath,
             )
-        }
-        val managedTasksForBook = remember(managedTasks, book.topicId) {
-            managedTasks.filter { it.topicId == book.topicId }
         }
         BookDetailSheet(
             book = book,
@@ -814,6 +864,7 @@ private fun RuBooksRoot(viewModel: MainViewModel) {
                     showFullPlayer = true
                 }
             },
+            onCancelCopy = viewModel::cancelCopyBookToPhone,
             onGoToPhoneLibrary = {
                 viewModel.closeBookDetails()
                 librarySubTab = 0
@@ -822,6 +873,10 @@ private fun RuBooksRoot(viewModel: MainViewModel) {
             },
             onSearchByPerformer = { performer ->
                 viewModel.searchByPerformer(performer)
+                selectedTab = 0
+            },
+            onSearchByAuthor = { author ->
+                viewModel.searchByAuthor(author)
                 selectedTab = 0
             },
         )

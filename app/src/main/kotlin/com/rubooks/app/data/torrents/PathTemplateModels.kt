@@ -45,6 +45,7 @@ enum class PathVariable(
     val labelRu: String,
     val descriptionRu: String,
     val supportsDefaultFallback: Boolean = true,
+    val showInUi: Boolean = true,
 ) {
     AUTHOR("{author}", "Автор", "Автор произведения"),
     TITLE("{title}", "Название", "Название книги (очищенное от префикса автора)"),
@@ -55,13 +56,15 @@ enum class PathVariable(
     READER("{reader}", "Чтец", "Исполнитель / чтец аудиокниги"),
     SERIES("{series}", "Серия", "Цикл / серия книг"),
     SEQUENCE("{sequence}", "№ в серии", "Номер книги в серии"),
-    TYPE("{type}", "Тип", "AudioBooks или EBooks"),
+    TYPE("{type}", "Тип", "AudioBooks", showInUi = false),
     LANGUAGE("{language}", "Язык", "Язык произведения"),
     PUBLISHER("{publisher}", "Издательство", "Издательство"),
-    FORMAT("{format}", "Формат", "Аудиокодек или формат файла (MP3, M4B, EPUB...)");
+    FORMAT("{format}", "Формат", "Аудиокодек или формат файла (MP3, M4B...)");
 
     companion object {
         private val byToken = entries.associateBy { it.token.lowercase() }
+
+        val uiEntries: List<PathVariable> = entries.filter { it.showInUi }
 
         fun fromToken(token: String): PathVariable? = byToken[token.trim().lowercase()]
     }

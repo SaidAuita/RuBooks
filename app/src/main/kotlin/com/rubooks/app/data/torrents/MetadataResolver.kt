@@ -120,7 +120,7 @@ object MetadataResolver {
         return if (looksLikeAuthorPrefix) rest else title
     }
 
-    private fun tokenizeIdentity(raw: String): Set<String> =
+    internal fun tokenizeIdentity(raw: String): Set<String> =
         Regex("[a-zа-яё]{2,}", RegexOption.IGNORE_CASE)
             .findAll(raw.lowercase().replace('ё', 'е'))
             .map { it.value }
@@ -230,5 +230,161 @@ object MetadataResolver {
     private fun expandTwoDigitYear(twoDigits: Int): String {
         val full = if (twoDigits <= 35) 2000 + twoDigits else 1900 + twoDigits
         return full.toString()
+    }
+}
+
+/**
+ * Resolves destination folder segments inside the phone's download root
+ * according to the configured [PathTemplate] without adding a numeric topicId prefix.
+ */
+object PhoneBookPathHelper {
+    private val TRAILING_PARENS_REGEX = Regex("\\s*\\(([^)]{2,80})\\)\\s*$")
+    private val TRAILING_BRACKETS_REGEX = Regex("\\s*\\[([^\\]]{2,80})]\\s*$")
+    private val TECH_HINT_REGEX = Regex("\\b(?:mp3|m4b|m4a|flac|ogg|opus|aac|kbps|кбит|vbr|cbr|20\\d{2}|19\\d{2})\\b", RegexOption.IGNORE_CASE)
+
+    fun resolveDirectory(
+        rootDir: java.io.File,
+        phoneTemplateId: String,
+        customTemplates: List<PathTemplate>,
+        missingPolicy: MissingValuePolicyConfig,
+        catalogBook: CatalogBook? = null,
+        rawFields: CatalogRawFields? = null,
+        fallbackTopicId: String? = null,
+        fallbackTitle: String = "",
+        fallbackAuthor: String? = null,
+        fallbackPerformer: String? = null,
+    ): java.io.File {
+        val segments = resolveSegments(
+            phoneTemplateId = phoneTemplateId,
+            customTemplates = customTemplates,
+            missingPolicy = missingPolicy,
+            catalogBook = catalogBook,
+            rawFields = rawFields,
+            fallbackTopicId = fallbackTopicId,
+            fallbackTitle = fallbackTitle,
+            fallbackAuthor = fallbackAuthor,
+            fallbackPerformer = fallbackPerformer,
+        )
+        return segments.fold(rootDir) { acc, seg -> java.io.File(acc, seg) }
+    }
+
+    fun resolveSegments(
+        phoneTemplateId: String,
+        customTemplates: List<PathTemplate>,
+        missingPolicy: MissingValuePolicyConfig,
+        catalogBook: CatalogBook? = null,
+        rawFields: CatalogRawFields? = null,
+        fallbackTopicId: String? = null,
+        fallbackTitle: String = "",
+        fallbackAuthor: String? = null,
+        fallbackPerformer: String? = null,
+    ): List<String> {
+        val template = PathTemplateEngine.findPhoneTemplate(phoneTemplateId, customTemplates)
+        var meta = if (catalogBook != null) {
+            MetadataResolver.resolve(
+                book = catalogBook,
+                rawFields = rawFields,
+                stripAuthorPrefixFromTitle = missingPolicy.stripAuthorPrefixFromTitle,
+            )
+        } else {
+            buildFallbackMetadata(
+                topicId = fallbackTopicId.orEmpty(),
+                rawTitle = fallbackTitle,
+                explicitAuthor = fallbackAuthor,
+                explicitPerformer = fallbackPerformer,
+                stripAuthorPrefix = missingPolicy.stripAuthorPrefixFromTitle,
+            )
+        }
+        if (meta.reader.isNotBlank() && template.pattern.contains("{reader}", ignoreCase = true)) {
+            val trimmedTitle = stripDuplicateReaderSuffix(meta.title, meta.reader)
+            if (trimmedTitle != meta.title && trimmedTitle.isNotBlank()) {
+                meta = meta.copy(title = trimmedTitle)
+            }
+        }
+        val rendered = PathTemplateEngine.render(
+            pattern = template.pattern,
+            metadata = meta,
+            missingPolicy = missingPolicy,
+        )
+        if (rendered.isValid && rendered.segments.isNotEmpty()) {
+            return rendered.segments
+        }
+        val safeTitle = PathSanitizer.sanitizeSegment(meta.title.ifBlank { fallbackTitle })
+            .ifEmpty { "book" }
+        return listOf(safeTitle)
+    }
+
+    private fun buildFallbackMetadata(
+        topicId: String,
+        rawTitle: String,
+        explicitAuthor: String?,
+        explicitPerformer: String?,
+        stripAuthorPrefix: Boolean,
+    ): BookPathMetadata {
+        var workingTitle = rawTitle.trim().replace(Regex("^\\d{5,9}_"), "").trim()
+        var reader = explicitPerformer?.trim().orEmpty()
+
+        // Peel trailing [brackets] or (parens) as reader hint when performer is not known yet.
+        while (true) {
+            val bracketMatch = TRAILING_BRACKETS_REGEX.find(workingTitle)
+            val parensMatch = if (bracketMatch == null) TRAILING_PARENS_REGEX.find(workingTitle) else null
+            val match = bracketMatch ?: parensMatch ?: break
+            val inner = match.groupValues[1].trim()
+            if (TECH_HINT_REGEX.containsMatchIn(inner)) {
+                workingTitle = workingTitle.removeRange(match.range).trim()
+                continue
+            }
+            if (reader.isBlank()) {
+                reader = inner
+                workingTitle = workingTitle.removeRange(match.range).trim()
+                continue
+            }
+            break
+        }
+
+        var author = explicitAuthor?.trim().orEmpty()
+        if (author.isBlank()) {
+            val dashSplit = Regex("^(.{2,90}?)\\s+[-–—]\\s+(.+)$").find(workingTitle)
+            if (dashSplit != null) {
+                author = dashSplit.groupValues[1].trim()
+                if (stripAuthorPrefix) {
+                    workingTitle = dashSplit.groupValues[2].trim()
+                }
+            }
+        } else if (stripAuthorPrefix) {
+            workingTitle = MetadataResolver.stripLeadingAuthorPrefix(workingTitle, author)
+        }
+
+        return BookPathMetadata(
+            topicId = topicId,
+            author = author,
+            title = workingTitle.ifBlank { rawTitle.trim() },
+            rawTitle = rawTitle.trim(),
+            genre = "",
+            yearWritten = "",
+            yearRelease = "",
+            yearTorrent = "",
+            reader = reader,
+            series = "",
+            sequence = "",
+            bookType = BookMediaType.AUDIOBOOK,
+            language = "",
+            publisher = "",
+            format = "",
+        )
+    }
+
+    internal fun stripDuplicateReaderSuffix(title: String, reader: String): String {
+        val readerTokens = MetadataResolver.tokenizeIdentity(reader)
+        if (readerTokens.isEmpty()) return title
+        val match = TRAILING_PARENS_REGEX.find(title) ?: return title
+        val innerTokens = MetadataResolver.tokenizeIdentity(match.groupValues[1])
+        if (innerTokens.isEmpty()) return title
+        val overlap = innerTokens.count { it in readerTokens }
+        return if (overlap >= innerTokens.size || overlap >= readerTokens.size) {
+            title.removeRange(match.range).trim()
+        } else {
+            title
+        }
     }
 }

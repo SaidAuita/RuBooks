@@ -14,6 +14,7 @@ import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import com.rubooks.app.data.library.EmbeddedCoverExtractor
 import com.rubooks.app.data.library.UserDatabase
+import com.rubooks.app.data.model.CatalogBook
 import com.rubooks.app.data.model.LocalBook
 import com.rubooks.app.data.model.LocalChapter
 import com.rubooks.app.data.model.SmbCoverKey
@@ -131,6 +132,7 @@ class AudioPlayerController(
     private val userDatabase: UserDatabase,
     private val smbWatchClient: SmbWatchClient,
     private val smbCoverLookup: (suspend (folderRelPath: String, sourceId: String?) -> SmbCoverKey?)? = null,
+    private val catalogBookLookup: (suspend (LocalBook) -> CatalogBook?)? = null,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
@@ -279,23 +281,49 @@ class AudioPlayerController(
             volumePercent = readSystemVolumePercent(),
         )
         coverResolveJob?.cancel()
-        if (book.coverModel == null) {
+        if (book.coverModel == null || book.author.isBlank() || book.performer.isBlank()) {
             coverResolveJob = scope.launch(Dispatchers.IO) {
-                val foundCover: Any? = if (isSmb) {
-                    val srcId = book.chapters.firstOrNull()?.filePath?.let { SmbStreamUri.parseSourceId(it) }
-                    smbCoverLookup?.invoke(book.folderPath, srcId)
-                } else {
-                    EmbeddedCoverExtractor.resolveLocalOrEmbeddedCover(
-                        context = context,
-                        bookDir = book.folderPath.takeIf { it.isNotBlank() }?.let { File(it) },
-                        firstAudioPath = book.chapters.firstOrNull()?.filePath,
-                        bookKey = book.id,
-                    )
+                var foundCover: Any? = book.coverModel
+                if (foundCover == null) {
+                    foundCover = if (isSmb) {
+                        val srcId = book.chapters.firstOrNull()?.filePath?.let { SmbStreamUri.parseSourceId(it) }
+                        smbCoverLookup?.invoke(book.folderPath, srcId)
+                    } else {
+                        EmbeddedCoverExtractor.resolveLocalOrEmbeddedCover(
+                            context = context,
+                            bookDir = book.folderPath.takeIf { it.isNotBlank() }?.let { File(it) },
+                            firstAudioPath = book.chapters.firstOrNull()?.filePath,
+                            bookKey = book.id,
+                        )
+                    }
                 }
-                if (foundCover != null && activeBook?.id == book.id) {
+                val matchedCatalog = if (foundCover == null || book.author.isBlank() || book.performer.isBlank()) {
+                    catalogBookLookup?.invoke(book)
+                } else {
+                    null
+                }
+                val finalCover = foundCover ?: matchedCatalog?.coverModel
+                val resolvedAuthor = book.author.ifBlank { matchedCatalog?.author.orEmpty() }
+                val resolvedPerformer = book.performer.ifBlank { matchedCatalog?.performer.orEmpty() }
+                if ((finalCover != null || resolvedAuthor.isNotBlank() || resolvedPerformer.isNotBlank()) && activeBook?.id == book.id) {
                     launch(Dispatchers.Main) {
-                        if (activeBook?.id == book.id && _state.value.coverModel == null) {
-                            _state.value = _state.value.copy(coverModel = foundCover)
+                        if (activeBook?.id == book.id) {
+                            val cur = _state.value
+                            val nextCover = cur.coverModel ?: finalCover
+                            val nextAuthor = cur.author.ifBlank { resolvedAuthor }
+                            val nextPerformer = cur.performer.ifBlank { resolvedPerformer }
+                            if (nextCover != cur.coverModel || nextAuthor != cur.author || nextPerformer != cur.performer) {
+                                activeBook = activeBook?.copy(
+                                    coverModel = nextCover,
+                                    author = nextAuthor,
+                                    performer = nextPerformer,
+                                )
+                                _state.value = cur.copy(
+                                    coverModel = nextCover,
+                                    author = nextAuthor,
+                                    performer = nextPerformer,
+                                )
+                            }
                         }
                     }
                 }
@@ -386,6 +414,30 @@ class AudioPlayerController(
             isIncompleteTorrent = item.progress < 0.999f,
         )
         playLocalBook(book, startChapter = 0, startPositionMs = 0L)
+    }
+
+    fun refreshActiveBookFromLibrary(books: List<LocalBook>) {
+        val active = activeBook ?: return
+        val matched = books.firstOrNull {
+            it.id == active.id ||
+                (active.folderPath.isNotBlank() && it.folderPath == active.folderPath)
+        } ?: return
+        val cur = _state.value
+        val nextCover = matched.coverModel ?: cur.coverModel
+        val nextAuthor = cur.author.ifBlank { matched.author }
+        val nextPerformer = cur.performer.ifBlank { matched.performer }
+        if (nextCover != cur.coverModel || nextAuthor != cur.author || nextPerformer != cur.performer) {
+            activeBook = active.copy(
+                coverModel = nextCover,
+                author = nextAuthor,
+                performer = nextPerformer,
+            )
+            _state.value = cur.copy(
+                coverModel = nextCover,
+                author = nextAuthor,
+                performer = nextPerformer,
+            )
+        }
     }
 
     fun togglePlayPause() {

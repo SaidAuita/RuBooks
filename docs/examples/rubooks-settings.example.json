@@ -2,14 +2,12 @@
   "app": "RuBooks",
   "formatVersion": 1,
   "exportedAtMs": 1764576000000,
-  "appVersionName": "1.23",
-  "appVersionCode": 123,
-  "downloadFolderPath": "/storage/emulated/0/Download/RuBooks/Books",
-  "extraLibraryFolders": [
-    "/storage/emulated/0/Audiobooks"
-  ],
+  "appVersionName": "1.25",
+  "appVersionCode": 125,
+  "downloadFolderPath": "/storage/emulated/0/Audiobooks",
+  "extraLibraryFolders": [],
   "watchTargetMode": "SMB",
-  "watchExportFormat": "MAGNET",
+  "watchExportFormat": "TORRENT",
   "homeWatchFolderUri": "",
   "homeWatchFolderLabel": "",
   "homeSyncAutoCheck": true,
@@ -21,46 +19,46 @@
   "wifiOnly": true,
   "torrentSeedingMode": "STOP_AFTER_DOWNLOAD",
   "serverSortOrder": "RECENT",
-  "serverOnlyFolders": false,
+  "serverOnlyFolders": true,
   "autoSwitchServersByNetwork": true,
   "activeServerId": "srv_work_example",
   "servers": [
     {
       "id": "srv_work_example",
-      "name": "Работа (Watch Folder)",
+      "name": "Работа",
       "type": "SMB",
       "host": "192.168.0.10",
-      "share": "torrents",
-      "inboxSubPath": "watch",
+      "share": "torrent_inbox",
+      "inboxSubPath": "",
       "username": "user",
       "password": "",
       "domain": "",
       "anonymous": false,
-      "completedPath": "AudioBooks",
+      "completedPath": "\\\\192.168.0.10\\AudioBooks",
       "autoCheckCompleted": true,
       "exportFormat": "MAGNET"
     },
     {
       "id": "srv_home_example",
-      "name": "Дом NAS (Watch Folder)",
+      "name": "Дом",
       "type": "SMB",
       "host": "192.168.1.30",
-      "share": "downloads",
-      "inboxSubPath": "watch",
+      "share": "torrent_2",
+      "inboxSubPath": ".torrent_inbox",
       "username": "user",
       "password": "",
       "domain": "",
       "anonymous": false,
-      "completedPath": "Audiobook",
+      "completedPath": "\\\\192.168.1.30\\install\\Audiobook",
       "autoCheckCompleted": true,
-      "exportFormat": "MAGNET"
+      "exportFormat": "TORRENT"
     }
   ],
   "libraryServers": [
     {
       "id": "lib_work_example",
       "name": "Полка (Работа)",
-      "uncPath": "\\\\192.168.0.10\\torrents\\AudioBooks",
+      "uncPath": "\\\\192.168.0.10\\AudioBooks",
       "username": "user",
       "password": "",
       "domain": "",
@@ -82,15 +80,15 @@
   "integrationMode": "MANAGED_TORRENT_CLIENT",
   "pathTemplates": [
     {
-      "id": "tpl_author_title",
-      "name": "Автор / Произведение",
+      "id": "tpl_custom",
+      "name": "Кастомная схема",
       "pattern": "{author}/{title}",
       "bookType": "AUDIOBOOK",
       "isBuiltIn": false
     }
   ],
-  "defaultAudioTemplateId": "tpl_author_title",
-  "defaultEbookTemplateId": "preset_ebooks",
+  "defaultAudioTemplateId": "preset_author",
+  "phoneAudioTemplateId": "preset_phone_author_reader",
   "missingValuePolicy": {
     "emptyBehavior": "SKIP_SEGMENT",
     "stripAuthorPrefixFromTitle": true,
@@ -110,7 +108,7 @@
   "managedServers": [
     {
       "id": "tsm_work_qbit",
-      "name": "Работа (qBittorrent Win)",
+      "name": "Работа",
       "clientType": "QBITTORRENT",
       "host": "192.168.0.10",
       "port": 8080,
@@ -124,11 +122,10 @@
       "category": "RuBooks",
       "sendAsTorrentFile": false,
       "audioTemplateId": null,
-      "ebookTemplateId": null,
       "enabledBookTypes": [
-        "AUDIOBOOK",
-        "EBOOK"
+        "AUDIOBOOK"
       ],
+      "watchFolderUnc": "\\\\192.168.0.10\\torrent_inbox",
       "smbShareUnc": "\\\\192.168.0.10\\AudioBooks",
       "smbUsername": "user",
       "smbPassword": "",
@@ -138,7 +135,7 @@
     },
     {
       "id": "tsm_home_synology",
-      "name": "Дом (Synology DSM)",
+      "name": "Дом",
       "clientType": "SYNOLOGY_DOWNLOAD_STATION",
       "host": "192.168.1.30",
       "port": 5000,
@@ -152,11 +149,10 @@
       "category": "RuBooks",
       "sendAsTorrentFile": true,
       "audioTemplateId": null,
-      "ebookTemplateId": null,
       "enabledBookTypes": [
-        "AUDIOBOOK",
-        "EBOOK"
+        "AUDIOBOOK"
       ],
+      "watchFolderUnc": "\\\\192.168.1.30\\torrent_2\\.torrent_inbox",
       "smbShareUnc": "\\\\192.168.1.30\\install\\Audiobook",
       "smbUsername": "user",
       "smbPassword": "",

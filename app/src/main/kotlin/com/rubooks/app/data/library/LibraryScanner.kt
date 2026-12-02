@@ -124,6 +124,7 @@ class LibraryScanner(
         val progressMap = userDatabase.getAllProgress()
         val savedTorrents = userDatabase.getSavedTorrents()
         val homeBooks = userDatabase.getHomeBooks()
+        val managedTasks = runCatching { userDatabase.getManagedTasks() }.getOrDefault(emptyList())
         val roots = buildList {
             if (!downloadFolderPath.isNullOrBlank()) {
                 add(File(downloadFolderPath))
@@ -162,27 +163,65 @@ class LibraryScanner(
                         dir.absolutePath.startsWith(hb.localPath.trimEnd(File.separatorChar) + File.separatorChar)
                     )
             }
+            val cleanDirLeaf = dirName.replace(Regex("\\s*\\[[^\\]]*]\\s*$"), "").trim()
+            val managedMatch = managedTasks.firstOrNull { mt ->
+                val localMatchOk = mt.localPath.isNotBlank() && (
+                    dir.absolutePath == mt.localPath ||
+                        dir.absolutePath.startsWith(mt.localPath.trimEnd(File.separatorChar) + File.separatorChar)
+                    )
+                val smbLeaf = mt.smbRelativePath.substringAfterLast('/').substringAfterLast('\\').trim()
+                val titleClean = mt.title.trim()
+                localMatchOk ||
+                    (smbLeaf.isNotEmpty() && (dir.name.equals(smbLeaf, ignoreCase = true) || cleanDirLeaf.equals(smbLeaf, ignoreCase = true))) ||
+                    (titleClean.isNotEmpty() && cleanDirLeaf.equals(titleClean, ignoreCase = true))
+            }
 
-            val topicId = selfMatch?.groupValues?.get(1)
+            val explicitTopicId = selfMatch?.groupValues?.get(1)
                 ?: parentMatch?.groupValues?.get(1)
                 ?: savedMatch?.topicId
                 ?: homeMatch?.topicId
+                ?: managedMatch?.topicId
             val rawTitle = selfMatch?.groupValues?.get(2)?.replace('_', ' ')
                 ?: savedMatch?.title
                 ?: homeMatch?.title
+                ?: managedMatch?.title
                 ?: parentMatch?.groupValues?.get(2)?.replace('_', ' ')
                 ?: dirName
 
-            val catalogMatch = if (topicId != null) catalogRepository.getBookById(topicId) else null
             val firstAudioPath = audioFiles.firstOrNull()?.absolutePath
-            val bookId = topicId ?: dir.absolutePath
-            val coverFile = EmbeddedCoverExtractor.resolveLocalOrEmbeddedCover(
+            var tagAuthor = ""
+            var tagAlbum = ""
+            var catalogMatch = if (explicitTopicId != null) catalogRepository.getBookById(explicitTopicId) else null
+            if (catalogMatch == null) {
+                catalogMatch = catalogRepository.findBestMatchForLocalBook(
+                    title = rawTitle,
+                    author = managedMatch?.author.orEmpty(),
+                    folderPath = dir.absolutePath,
+                )
+                if (catalogMatch == null && !firstAudioPath.isNullOrBlank()) {
+                    val tags = EmbeddedCoverExtractor.readAudioMetadataHint(firstAudioPath)
+                    tagAuthor = tags.first
+                    tagAlbum = tags.second
+                    if (tagAuthor.isNotBlank() || tagAlbum.isNotBlank()) {
+                        catalogMatch = catalogRepository.findBestMatchForLocalBook(
+                            title = tagAlbum.ifBlank { rawTitle },
+                            author = tagAuthor,
+                            folderPath = dir.absolutePath,
+                        )
+                    }
+                }
+            }
+
+            val resolvedTopicId = explicitTopicId ?: catalogMatch?.topicId
+            val bookId = explicitTopicId ?: dir.absolutePath
+            val localCoverFile = EmbeddedCoverExtractor.resolveLocalOrEmbeddedCover(
                 context = context,
                 bookDir = dir,
                 firstAudioPath = firstAudioPath,
                 bookKey = bookId,
             )
-                ?: topicId?.let { catalogRepository.resolveLocalCoverModel(it) }
+            val catalogCover = resolvedTopicId?.let { catalogRepository.resolveLocalCoverModel(it) }
+                ?: catalogMatch?.coverModel
 
             val savedProgress = progressMap[bookId] ?: progressMap[dir.absolutePath]
 
@@ -199,14 +238,15 @@ class LibraryScanner(
                 LocalBook(
                     id = bookId,
                     title = catalogMatch?.title ?: rawTitle,
-                    author = catalogMatch?.author ?: "",
+                    author = catalogMatch?.author?.takeIf { it.isNotBlank() } ?: managedMatch?.author ?: tagAuthor,
                     performer = catalogMatch?.performer ?: "",
                     folderPath = dir.absolutePath,
-                    coverModel = coverFile ?: catalogMatch?.coverModel,
+                    coverModel = localCoverFile ?: catalogCover,
                     chapters = chapters,
                     lastChapterIndex = savedProgress?.lastChapterIndex?.coerceIn(0, (chapters.size - 1).coerceAtLeast(0)) ?: 0,
                     lastPositionMs = savedProgress?.lastPositionMs ?: 0L,
                     updatedAtMs = savedProgress?.updatedAtMs ?: dir.lastModified(),
+                    matchedTopicId = resolvedTopicId,
                 ),
             )
         }
@@ -285,6 +325,29 @@ object EmbeddedCoverExtractor {
             }
         } catch (_: Throwable) {
             null
+        } finally {
+            runCatching { retriever.release() }
+        }
+    }
+
+    fun readAudioMetadataHint(audioPath: String?): Pair<String, String> {
+        if (audioPath.isNullOrBlank()) return "" to ""
+        val file = File(audioPath)
+        if (!file.exists() || !file.isFile) return "" to ""
+        val retriever = MediaMetadataRetriever()
+        return try {
+            retriever.setDataSource(file.absolutePath)
+            val artist = (
+                retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ALBUMARTIST)
+                    ?: retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ARTIST)
+                ).orEmpty().trim()
+            val album = (
+                retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ALBUM)
+                    ?: retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_TITLE)
+                ).orEmpty().trim()
+            artist to album
+        } catch (_: Throwable) {
+            "" to ""
         } finally {
             runCatching { retriever.release() }
         }

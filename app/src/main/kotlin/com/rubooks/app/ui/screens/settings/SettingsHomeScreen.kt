@@ -48,6 +48,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -67,6 +68,7 @@ import com.rubooks.app.data.library.ManagedTorrentTaskRecord
 import com.rubooks.app.data.model.CatalogBook
 import com.rubooks.app.data.model.CatalogDownloadState
 import com.rubooks.app.data.model.CatalogStats
+import com.rubooks.app.data.model.CatalogUpdateInterval
 import com.rubooks.app.data.model.TorrentSeedingMode
 import com.rubooks.app.data.settings.AppSettings
 import com.rubooks.app.data.settings.RemoteLibraryDraft
@@ -136,11 +138,16 @@ fun SettingsNavRoot(
     onImportDatabase: () -> Unit,
     onImportCoversDb: () -> Unit,
     onCheckCatalogUpdate: () -> Unit,
+    onApplyIncrementalUpdates: () -> Unit = {},
     onDownloadCatalogWithCovers: () -> Unit,
     onDownloadCatalogOnly: () -> Unit,
     onDownloadCoversOnly: () -> Unit,
     onDeleteCoversDb: () -> Unit,
     onToggleShowCovers: (Boolean) -> Unit,
+    onPreferredCoversQualityChange: (com.rubooks.app.data.model.CoversQualityPreset) -> Unit = {},
+    onToggleCatalogAutoCheck: (Boolean) -> Unit = {},
+    onCatalogUpdateIntervalChange: (CatalogUpdateInterval) -> Unit = {},
+    onToggleCatalogAutoApplyUpdates: (Boolean) -> Unit = {},
     onReloadCatalog: () -> Unit,
     onPickDownloadFolder: () -> Unit,
     onResetDownloadFolderDefault: () -> Unit,
@@ -154,7 +161,7 @@ fun SettingsNavRoot(
     onSavePathTemplate: (PathTemplate) -> Unit = {},
     onDeletePathTemplate: (String) -> Unit = {},
     onDefaultAudioTemplateChange: (String) -> Unit = {},
-    onDefaultEbookTemplateChange: (String) -> Unit = {},
+    onPhoneAudioTemplateChange: (String) -> Unit = {},
     onMissingPolicyChange: (MissingValuePolicyConfig) -> Unit = {},
     onLoadSamplePreviewBooks: suspend () -> List<CatalogBook> = { emptyList() },
     onSearchCatalogPreviewBooks: suspend (String) -> List<CatalogBook> = { emptyList() },
@@ -180,9 +187,17 @@ fun SettingsNavRoot(
     onImportSettings: () -> Unit,
     onExportDebugLog: () -> Unit,
     onReopenOnboarding: () -> Unit,
+    requestedSection: SettingsSection? = null,
+    onConsumeRequestedSection: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     var section by rememberSaveable { mutableStateOf(SettingsSection.HOME) }
+    LaunchedEffect(requestedSection) {
+        if (requestedSection != null) {
+            section = requestedSection
+            onConsumeRequestedSection()
+        }
+    }
     var editingServerId by rememberSaveable { mutableStateOf<String?>(null) }
     var editingLibraryId by rememberSaveable { mutableStateOf<String?>(null) }
     var searchOpen by rememberSaveable { mutableStateOf(false) }
@@ -243,13 +258,13 @@ fun SettingsNavRoot(
                 title = {
                     val title = when (section) {
                         SettingsSection.HOME -> "Настройки"
-                        SettingsSection.SERVERS -> "Серверы и библиотеки"
+                        SettingsSection.SERVERS -> "Сетевые полки и SMB"
                         SettingsSection.SERVER_EDITOR -> if (editingServerId == null) "Новый сервер" else "Настройка сервера"
                         SettingsSection.LIBRARY_SERVER_EDITOR -> if (editingLibraryId == null) "Новая библиотека" else "Настройка библиотеки"
                         SettingsSection.LIBRARY -> "Библиотека"
                         SettingsSection.FOLDERS -> "Папки и загрузки"
-                        SettingsSection.TORRENT -> "Поведение торрент-клиента"
-                        SettingsSection.TORRENT_STORAGE -> "Торрент-сервер + папки"
+                        SettingsSection.TORRENT -> "Раздача на телефоне"
+                        SettingsSection.TORRENT_STORAGE -> "Локации и серверы"
                         SettingsSection.GENERAL -> "Общие настройки"
                         SettingsSection.ABOUT -> "О приложении"
                     }
@@ -419,10 +434,17 @@ fun SettingsNavRoot(
                 )
                 SettingsSection.LIBRARY -> LibrarySettingsSubScreen(
                     stats = stats,
+                    settings = settings,
                     downloadState = downloadState,
+                    preferredCoversQuality = settings.preferredCoversQuality,
+                    onPreferredCoversQualityChange = onPreferredCoversQualityChange,
+                    onToggleCatalogAutoCheck = onToggleCatalogAutoCheck,
+                    onCatalogUpdateIntervalChange = onCatalogUpdateIntervalChange,
+                    onToggleCatalogAutoApplyUpdates = onToggleCatalogAutoApplyUpdates,
                     onImportDatabase = onImportDatabase,
                     onImportCoversDb = onImportCoversDb,
                     onCheckCatalogUpdate = onCheckCatalogUpdate,
+                    onApplyIncrementalUpdates = onApplyIncrementalUpdates,
                     onDownloadCatalogWithCovers = onDownloadCatalogWithCovers,
                     onDownloadCatalogOnly = onDownloadCatalogOnly,
                     onDownloadCoversOnly = onDownloadCoversOnly,
@@ -437,6 +459,7 @@ fun SettingsNavRoot(
                     onAddLibraryFolder = onAddLibraryFolder,
                     onRemoveLibraryFolder = onRemoveLibraryFolder,
                     onRequestAllFilesAccess = onRequestAllFilesAccess,
+                    onPhoneAudioTemplateChange = onPhoneAudioTemplateChange,
                 )
                 SettingsSection.TORRENT -> TorrentSettingsSubScreen(
                     settings = settings,
@@ -449,7 +472,7 @@ fun SettingsNavRoot(
                     onSaveTemplate = onSavePathTemplate,
                     onDeleteTemplate = onDeletePathTemplate,
                     onDefaultAudioTemplateChange = onDefaultAudioTemplateChange,
-                    onDefaultEbookTemplateChange = onDefaultEbookTemplateChange,
+                    onPhoneAudioTemplateChange = onPhoneAudioTemplateChange,
                     onMissingPolicyChange = onMissingPolicyChange,
                     onLoadSampleBooks = onLoadSamplePreviewBooks,
                     onSearchCatalogBooks = onSearchCatalogPreviewBooks,
@@ -460,17 +483,10 @@ fun SettingsNavRoot(
                     onDeleteManagedServer = onDeleteManagedServer,
                     onSelectActiveManagedServer = onSelectActiveManagedServer,
                     onTestManagedServer = onTestManagedServer,
-                    managedTasks = managedTasks,
-                    isSyncingManagedTasks = isSyncingManagedTasks,
-                    onSyncManagedTasks = onSyncManagedTasks,
-                    onRetryManagedTask = onRetryManagedTask,
-                    onPauseManagedTask = onPauseManagedTask,
-                    onResumeManagedTask = onResumeManagedTask,
-                    onPlayManagedTask = onPlayManagedTask,
-                    onCopyManagedTask = onCopyManagedTask,
-                    onGoToPhoneLibrary = onGoToPhoneLibrary,
-                    onRemoveManagedTask = onRemoveManagedTask,
                     onRunDiagnostics = onRunManagedServerDiagnostics,
+                    onToggleAutoSwitch = onToggleAutoSwitch,
+                    onRunAutoSwitchNow = onRunAutoSwitchNow,
+                    onOpenShelvesAndLegacy = { section = SettingsSection.SERVERS },
                 )
                 SettingsSection.GENERAL -> GeneralSettingsSubScreen(
                     settings = settings,
@@ -527,12 +543,12 @@ private fun SettingsHomeScreen(
         }
 
         val libNames = settings.libraryServers.joinToString(" ") { it.name.lowercase() }
-        if (matches("сервер", "smb", "торрент", "дом", "работа", "watch", "torrent", "magnet", "полк", "библиотек", settings.activeServer?.name.orEmpty().lowercase(), libNames)) {
+        if (matches("сервер", "локац", "smb", "торрент", "дом", "работа", "watch", "torrent", "magnet", "полк", "папк", "qbittorrent", "synology", settings.activeManagedServer?.name.orEmpty().lowercase(), settings.activeServer?.name.orEmpty().lowercase(), libNames)) {
             item {
                 Card(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clickable { onOpenSection(SettingsSection.SERVERS) },
+                        .clickable { onOpenSection(SettingsSection.TORRENT_STORAGE) },
                     shape = RoundedCornerShape(20.dp),
                     colors = CardDefaults.cardColors(
                         containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
@@ -542,22 +558,25 @@ private fun SettingsHomeScreen(
                         modifier = Modifier.padding(16.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        val totalCount = settings.servers.size + settings.libraryServers.size
+                        val locCount = settings.managedServers.size
                         SettingsSectionRowHeader(
                             icon = Icons.Rounded.Dns,
                             iconBg = Color(0xFF153B5E),
                             iconTint = Color(0xFF5FB3FF),
-                            title = "Серверы и библиотеки",
-                            subtitle = "Торрент-серверы и сетевые полки (SMB)",
-                            badgeText = if (totalCount > 0) "$totalCount" else null,
+                            title = "Локации и серверы",
+                            subtitle = "Дом / Работа, горячая папка, клиент + папки и полки",
+                            badgeText = if (locCount > 0) "$locCount" else null,
                         )
-                        val active = settings.activeServer
-                        val statusBg = if (active != null && settings.watchTargetMode == WatchTargetMode.SMB) {
+                        val activeManaged = settings.activeManagedServer
+                        val activeLegacy = settings.activeServer
+                        val isRemoteActive = settings.integrationMode != DownloadIntegrationMode.DISABLED_REMOTE &&
+                            (activeManaged != null || (activeLegacy != null && settings.watchTargetMode == WatchTargetMode.SMB))
+                        val statusBg = if (isRemoteActive) {
                             Color(0xFF132E22)
                         } else {
                             MaterialTheme.colorScheme.surface.copy(alpha = 0.7f)
                         }
-                        val statusBorder = if (active != null && settings.watchTargetMode == WatchTargetMode.SMB) {
+                        val statusBorder = if (isRemoteActive) {
                             Color(0xFF2E6F4E)
                         } else {
                             MaterialTheme.colorScheme.outlineVariant
@@ -573,66 +592,76 @@ private fun SettingsHomeScreen(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                             ) {
-                                if (active != null && settings.watchTargetMode == WatchTargetMode.SMB) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(10.dp)
-                                            .clip(CircleShape)
-                                            .background(Color(0xFF4CAF50)),
-                                    )
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = "Активный: ${active.name}",
-                                            style = MaterialTheme.typography.labelLarge,
-                                            fontWeight = FontWeight.SemiBold,
-                                            color = Color(0xFFE0F2E9),
+                                when {
+                                    settings.integrationMode != DownloadIntegrationMode.DISABLED_REMOTE && activeManaged != null -> {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(10.dp)
+                                                .clip(CircleShape)
+                                                .background(Color(0xFF4CAF50)),
                                         )
-                                        Text(
-                                            text = "${active.host}  •  ${active.type.title}  •  .${active.exportFormat.ext}",
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = Color(0xFFA7D3BA),
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = "Локация: ${activeManaged.name}  •  ${activeManaged.dispatchMode.shortRu}",
+                                                style = MaterialTheme.typography.labelLarge,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = Color(0xFFE0F2E9),
+                                            )
+                                            val secondary = if (activeManaged.dispatchMode == com.rubooks.app.data.torrents.LocationDispatchMode.WATCH_FOLDER) {
+                                                activeManaged.watchFolderUnc.ifBlank { activeManaged.smbShareUnc }
+                                            } else {
+                                                "${activeManaged.clientType.titleRu}  •  ${activeManaged.baseUrl()}"
+                                            }
+                                            Text(
+                                                text = secondary,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = Color(0xFFA7D3BA),
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
                                     }
-                                } else if (settings.watchTargetMode == WatchTargetMode.LOCAL && settings.homeWatchFolderUri.isNotBlank()) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Folder,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.size(18.dp),
-                                    )
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = "Локальная Watch-папка",
-                                            style = MaterialTheme.typography.labelLarge,
-                                            fontWeight = FontWeight.SemiBold,
+                                    settings.integrationMode != DownloadIntegrationMode.DISABLED_REMOTE && activeLegacy != null && settings.watchTargetMode == WatchTargetMode.SMB -> {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(10.dp)
+                                                .clip(CircleShape)
+                                                .background(Color(0xFF4CAF50)),
                                         )
-                                        Text(
-                                            text = settings.homeWatchFolderLabel.ifBlank { "Выбрана" },
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = "Активный: ${activeLegacy.name}",
+                                                style = MaterialTheme.typography.labelLarge,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = Color(0xFFE0F2E9),
+                                            )
+                                            Text(
+                                                text = "${activeLegacy.host}  •  .${activeLegacy.exportFormat.ext}",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = Color(0xFFA7D3BA),
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
                                     }
-                                } else {
-                                    Icon(
-                                        imageVector = Icons.Rounded.CloudOff,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.size(18.dp),
-                                    )
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = "Без удалённого сервера",
-                                            style = MaterialTheme.typography.labelLarge,
+                                    else -> {
+                                        Icon(
+                                            imageVector = Icons.Rounded.CloudOff,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.size(18.dp),
                                         )
-                                        Text(
-                                            text = "Книги скачиваются напрямую на телефон",
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        )
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = "Только телефон (без сервера)",
+                                                style = MaterialTheme.typography.labelLarge,
+                                            )
+                                            Text(
+                                                text = "Книги скачиваются напрямую в память устройства",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -667,7 +696,15 @@ private fun SettingsHomeScreen(
                         modifier = Modifier.padding(16.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        val updateBadge = if (downloadState.hasCatalogUpdate || downloadState.hasCoversUpdate) "Обн." else null
+                        val updateBadge = if (
+                            downloadState.hasCatalogUpdate ||
+                            downloadState.hasCoversUpdate ||
+                            downloadState.hasIncrementalUpdates
+                        ) {
+                            "Обн."
+                        } else {
+                            null
+                        }
                         SettingsSectionRowHeader(
                             icon = Icons.Rounded.LibraryBooks,
                             iconBg = Color(0xFF33275E),
@@ -717,7 +754,7 @@ private fun SettingsHomeScreen(
             }
         }
 
-        if (matches("торрент", "раздач", "сид", "заряд", "батаре", "трафик", "wifi", "поведение")) {
+        if (matches("торрент", "раздач", "сид", "заряд", "батаре", "трафик", "wifi", "телефон")) {
             item {
                 val subtitle = buildString {
                     append(settings.torrentSeedingMode.title)
@@ -727,27 +764,9 @@ private fun SettingsHomeScreen(
                     icon = Icons.Rounded.Download,
                     iconBg = Color(0xFF28334A),
                     iconTint = Color(0xFF7CB4FF),
-                    title = "Поведение торрент-клиента",
+                    title = "Раздача на телефоне",
                     subtitle = subtitle,
                     onClick = { onOpenSection(SettingsSection.TORRENT) },
-                )
-            }
-        }
-
-        if (matches("торрент", "сервер", "папк", "шаблон", "структур", "qbittorrent", "synology", "каталог", "путь", "storage")) {
-            item {
-                val subtitle = buildString {
-                    append(settings.integrationMode.titleRu)
-                    append("  •  схем: ")
-                    append(settings.allPathTemplates.size)
-                }
-                SettingsMenuCard(
-                    icon = Icons.Rounded.Storage,
-                    iconBg = Color(0xFF1F3E3A),
-                    iconTint = Color(0xFF66DFC7),
-                    title = "Торрент-сервер + папки",
-                    subtitle = subtitle,
-                    onClick = { onOpenSection(SettingsSection.TORRENT_STORAGE) },
                 )
             }
         }
