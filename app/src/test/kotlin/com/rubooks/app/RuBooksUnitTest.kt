@@ -210,8 +210,20 @@ class RuBooksUnitTest {
         assertTrue(CatalogRepository.buildOrderSql(SortOrder.SEEDERS, sortAscending = true).contains("c.seeders ASC"))
         assertEquals("c.title COLLATE NOCASE ASC", CatalogRepository.buildOrderSql(SortOrder.TITLE, sortAscending = true))
         assertEquals("c.title COLLATE NOCASE DESC", CatalogRepository.buildOrderSql(SortOrder.TITLE, sortAscending = false))
-        assertEquals("CAST(c.topic_id AS INTEGER) DESC", CatalogRepository.buildOrderSql(SortOrder.RECENT, sortAscending = false))
-        assertEquals("CAST(c.topic_id AS INTEGER) ASC", CatalogRepository.buildOrderSql(SortOrder.RECENT, sortAscending = true))
+        assertEquals(
+            "CAST(c.topic_id AS INTEGER) DESC",
+            CatalogRepository.buildOrderSql(SortOrder.RECENT, sortAscending = false, hasDetailsTable = false),
+        )
+        assertEquals(
+            "CAST(c.topic_id AS INTEGER) ASC",
+            CatalogRepository.buildOrderSql(SortOrder.RECENT, sortAscending = true, hasDetailsTable = false),
+        )
+        val recentDesc = CatalogRepository.buildOrderSql(SortOrder.RECENT, sortAscending = false, hasDetailsTable = true)
+        assertTrue(recentDesc.contains("d.registered"))
+        assertTrue(recentDesc.contains("525600"))
+        assertTrue(recentDesc.contains("ASC, CAST(c.topic_id AS INTEGER) DESC"))
+        val recentAsc = CatalogRepository.buildOrderSql(SortOrder.RECENT, sortAscending = true, hasDetailsTable = true)
+        assertTrue(recentAsc.contains("DESC, CAST(c.topic_id AS INTEGER) ASC"))
         val perfAsc = CatalogRepository.buildOrderSql(SortOrder.PERFORMER, sortAscending = true)
         assertTrue(perfAsc.contains("COALESCE(d.performer, '') COLLATE NOCASE ASC"))
         assertTrue(perfAsc.contains("CAST(c.topic_id AS INTEGER) DESC"))

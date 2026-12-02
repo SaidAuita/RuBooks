@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -138,6 +139,23 @@ fun CatalogScreen(
     var showScopeMenu by remember { mutableStateOf(false) }
     var showCategoryMenu by remember { mutableStateOf(false) }
     var showSortMenu by remember { mutableStateOf(false) }
+    val listState = rememberLazyListState()
+    val activeFilterKey = "$query|${selectedCategory.orEmpty()}|${sortOrder.name}|$sortAscending|${searchScope.name}"
+    var prevFilterKey by rememberSaveable { mutableStateOf(activeFilterKey) }
+    var scrollResetPending by rememberSaveable { mutableStateOf(false) }
+    var snapshotBooksRef by remember { mutableStateOf(books) }
+    if (prevFilterKey != activeFilterKey) {
+        prevFilterKey = activeFilterKey
+        scrollResetPending = true
+        snapshotBooksRef = books
+    }
+
+    LaunchedEffect(books, isSearching, scrollResetPending) {
+        if (scrollResetPending && !isSearching && books !== snapshotBooksRef) {
+            scrollResetPending = false
+            listState.scrollToItem(0)
+        }
+    }
 
     Column(modifier = Modifier.fillMaxSize()) {
         OutlinedTextField(
@@ -398,6 +416,7 @@ fun CatalogScreen(
             }
         } else {
             LazyColumn(
+                state = listState,
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),

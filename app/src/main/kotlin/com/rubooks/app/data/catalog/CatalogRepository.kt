@@ -1189,7 +1189,13 @@ class CatalogRepository(private val context: Context) {
                 SortOrder.SEEDERS ->
                     "CASE WHEN c.magnet_url IS NOT NULL AND c.magnet_url != '' THEN 0 ELSE 1 END ASC, c.seeders $dir, CAST(c.topic_id AS INTEGER) $dir"
                 SortOrder.TITLE -> "c.title COLLATE NOCASE $dir"
-                SortOrder.RECENT -> "CAST(c.topic_id AS INTEGER) $dir"
+                SortOrder.RECENT -> if (hasDetailsTable) {
+                    val ageExpr = buildRegisteredAgeMinutesSql("d.registered")
+                    val ageDir = if (sortAscending) "DESC" else "ASC"
+                    "CASE WHEN ($ageExpr) > 0 THEN 0 ELSE 1 END ASC, ($ageExpr) $ageDir, CAST(c.topic_id AS INTEGER) $dir"
+                } else {
+                    "CAST(c.topic_id AS INTEGER) $dir"
+                }
                 SortOrder.SIZE -> {
                     val textBytesExpr = """
                         CASE
@@ -1237,6 +1243,33 @@ class CatalogRepository(private val context: Context) {
                     "c.title COLLATE NOCASE $dir, CAST(c.topic_id AS INTEGER) DESC"
                 }
             }
+        }
+
+        private fun buildRegisteredAgeMinutesSql(column: String): String {
+            val c = "TRIM(COALESCE($column, ''))"
+            val s1 = "SUBSTR($c, INSTR($c, ' ') + 1)"
+            val s2 = "CASE WHEN INSTR($c, ' ') > 0 AND INSTR($s1, ' ') > 0 THEN TRIM(SUBSTR($s1, INSTR($s1, ' ') + 1)) ELSE '' END"
+            val u2Rest = "CASE WHEN INSTR($s2, ' ') > 0 THEN TRIM(SUBSTR($s2, INSTR($s2, ' ') + 1)) ELSE '' END"
+            val m1 = """
+                (CASE
+                  WHEN $s1 LIKE 'год%' OR $s1 LIKE 'лет%' THEN 525600
+                  WHEN $s1 LIKE 'месяц%' THEN 43200
+                  WHEN $s1 LIKE 'ден%' OR $s1 LIKE 'дня%' OR $s1 LIKE 'дне%' THEN 1440
+                  WHEN $s1 LIKE 'час%' THEN 60
+                  WHEN $s1 LIKE 'мин%' THEN 1
+                  ELSE 0
+                END)
+            """.trimIndent()
+            val m2 = """
+                (CASE
+                  WHEN $u2Rest LIKE 'месяц%' THEN 43200
+                  WHEN $u2Rest LIKE 'ден%' OR $u2Rest LIKE 'дня%' OR $u2Rest LIKE 'дне%' THEN 1440
+                  WHEN $u2Rest LIKE 'час%' THEN 60
+                  WHEN $u2Rest LIKE 'мин%' THEN 1
+                  ELSE 0
+                END)
+            """.trimIndent()
+            return "(CAST($c AS INTEGER) * $m1 + CAST($s2 AS INTEGER) * $m2)"
         }
 
         internal fun cleanDuration(raw: String): String {
