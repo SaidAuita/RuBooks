@@ -214,15 +214,15 @@
 <body>
 <header>
   <div class="brand">
-    <h1>RuBooks Configurator <small style="color:var(--accent);font-weight:600;">v1.25</small></h1>
-    <span>Простая настройка локаций (Дом / Работа) и схемы папок аудиокниг для Android</span>
+    <h1>RuBooks Configurator <small style="color:var(--accent);font-weight:600;">v1.34</small></h1>
+    <span>Настройка произвольных локаций, серверов и схем папок аудиокниг для Android</span>
   </div>
   <div class="actions">
     <label class="file-btn">
       Импорт JSON с телефона
       <input id="fileInput" type="file" accept=".json,application/json" />
     </label>
-    <button type="button" onclick="loadTemplatePreset()">Шаблон «Дом + Работа»</button>
+    <button type="button" onclick="loadTemplatePreset()">Пример (2 локации)</button>
     <button type="button" onclick="downloadJson(true)" title="Очищает все пароли перед экспортом">Скачать без паролей</button>
     <button type="button" class="primary" onclick="downloadJson(false)">Скачать rubooks-settings.json</button>
   </div>
@@ -230,12 +230,12 @@
 
 <main>
   <div class="banner">
-    <strong>Как перенести в телефон:</strong> заполните локации (2 пути + логин и пароль для каждой), нажмите <strong>«Скачать rubooks-settings.json»</strong>, перекиньте файл в папку <code>Download</code> на телефоне (или перетащите на <code>push_settings_adb.bat</code>) и выберите в приложении:
+    <strong>Как перенести в телефон:</strong> добавьте нужные локации с любыми названиями, укажите пути, логин и пароль, нажмите <strong>«Скачать rubooks-settings.json»</strong>, перекиньте файл в папку <code>Download</code> на телефоне (или перетащите на <code>push_settings_adb.bat</code>) и выберите в приложении:
     <strong>Настройки → Общие настройки → Импорт JSON</strong>.
   </div>
 
   <div class="tabs">
-    <button type="button" class="tab-btn active" data-tab="locations" onclick="switchTab('locations')">Локации (Дом / Работа)</button>
+    <button type="button" class="tab-btn active" data-tab="locations" onclick="switchTab('locations')">Серверы и локации</button>
     <button type="button" class="tab-btn" data-tab="templates" onclick="switchTab('templates')">Папки и JSON</button>
   </div>
 
@@ -243,12 +243,13 @@
   <section id="tab-locations" class="card">
     <div class="card-header">
       <div>
-        <h2>Локации (Дом / Работа)</h2>
-        <span style="font-size:12px;color:var(--muted)">Для каждой локации выбирается способ отправки: просто горячая папка или торрент-клиент с раскладкой по папкам</span>
+        <h2>Серверы и локации</h2>
+        <span style="font-size:12px;color:var(--muted)">Создавайте любое количество локаций со своими названиями: домашний NAS, рабочий ПК, дача и т.д.</span>
       </div>
       <div class="actions">
-        <button type="button" onclick="addLocation('SYNOLOGY_DOWNLOAD_STATION')">+ Synology (Дом)</button>
-        <button type="button" onclick="addLocation('QBITTORRENT')">+ qBittorrent (Работа)</button>
+        <button type="button" onclick="addLocation('SYNOLOGY_DOWNLOAD_STATION', 'CLIENT_API')">+ Synology NAS</button>
+        <button type="button" onclick="addLocation('QBITTORRENT', 'CLIENT_API')">+ qBittorrent</button>
+        <button type="button" onclick="addLocation('QBITTORRENT', 'WATCH_FOLDER')">+ Горячая папка (SMB)</button>
       </div>
     </div>
 
@@ -263,7 +264,7 @@
       </label>
       <label class="check-row">
         <input type="checkbox" id="autoSwitchServersByNetwork" onchange="state.autoSwitchServersByNetwork = this.checked; refreshJsonPreview()" />
-        Автопереключение локаций (Дом / Работа) по сети
+        Автопереключение локаций по доступности в сети
       </label>
     </div>
 
@@ -377,6 +378,7 @@
 const OPTIMAL_SERVER_ID = "preset_author";
 const OPTIMAL_PHONE_ID = "preset_phone_author_reader";
 const CUSTOM_TEMPLATE_ID = "tpl_custom";
+const NAME_SUGGESTIONS = ["Дом", "Работа", "Дача", "Офис", "NAS", "Домашний ПК"];
 
 const VARIABLES = [
   ["{author}", "Автор"],
@@ -409,13 +411,60 @@ function parseUnc(raw) {
   return { host: parts[0], share: parts[1], sub: parts.slice(2).join("/") };
 }
 
-function createDefaultState() {
+function makeLocationPreset({ id, name, clientType, dispatchMode }) {
+  const isSyno = clientType === "SYNOLOGY_DOWNLOAD_STATION";
+  const isWatch = dispatchMode === "WATCH_FOLDER";
+  return {
+    id: id || uid("tsm"),
+    name: name || nextLocationName(isWatch ? "Сетевая папка" : (isSyno ? "Synology NAS" : "qBittorrent")),
+    clientType: clientType || "QBITTORRENT",
+    dispatchMode: dispatchMode || "CLIENT_API",
+    host: "",
+    port: isSyno ? 5000 : 8080,
+    useHttps: false,
+    trustSelfSignedCert: false,
+    basePath: "",
+    username: "",
+    apiPassword: "",
+    libraryRootPath: "",
+    tempDownloadPath: "",
+    category: "RuBooks",
+    sendAsTorrentFile: isSyno,
+    audioTemplateId: null,
+    enabledBookTypes: ["AUDIOBOOK"],
+    watchFolderUnc: "",
+    smbShareUnc: "",
+    smbUsername: "",
+    smbPassword: "",
+    smbDomain: "",
+    smbAnonymous: false,
+    fetchFilesEnabled: true,
+  };
+}
+
+function nextLocationName(base) {
+  const used = new Set((state?.managedServers || []).map(s => String(s.name || "").trim().toLowerCase()));
+  if (!used.has(base.toLowerCase())) return base;
+  let n = 2;
+  while (used.has(`${base} ${n}`.toLowerCase())) n++;
+  return `${base} ${n}`;
+}
+
+function createDefaultState(twoExamples = false) {
+  const initialServers = twoExamples
+    ? [
+        makeLocationPreset({ id: "tsm_loc_1", name: "Локация 1", clientType: "SYNOLOGY_DOWNLOAD_STATION", dispatchMode: "CLIENT_API" }),
+        makeLocationPreset({ id: "tsm_loc_2", name: "Локация 2", clientType: "QBITTORRENT", dispatchMode: "CLIENT_API" }),
+      ]
+    : [
+        makeLocationPreset({ id: "tsm_loc_1", name: "Моя локация", clientType: "SYNOLOGY_DOWNLOAD_STATION", dispatchMode: "CLIENT_API" }),
+      ];
   return {
     app: "RuBooks",
     formatVersion: 1,
     exportedAtMs: Date.now(),
-    appVersionName: "1.25",
-    appVersionCode: 125,
+    appVersionName: "1.34",
+    appVersionCode: 134,
     downloadFolderPath: "/storage/emulated/0/Audiobooks",
     extraLibraryFolders: [],
     watchTargetMode: "SMB",
@@ -460,68 +509,15 @@ function createDefaultState() {
       defaultPublisher: "Без издательства",
       defaultFormat: "MP3",
     },
-    managedServers: [
-      {
-        id: "tsm_home_synology",
-        name: "Дом",
-        clientType: "SYNOLOGY_DOWNLOAD_STATION",
-        dispatchMode: "CLIENT_API",
-        host: "192.168.1.30",
-        port: 5000,
-        useHttps: false,
-        trustSelfSignedCert: false,
-        basePath: "",
-        username: "",
-        apiPassword: "",
-        libraryRootPath: "install/Audiobook",
-        tempDownloadPath: "",
-        category: "RuBooks",
-        sendAsTorrentFile: true,
-        audioTemplateId: null,
-        enabledBookTypes: ["AUDIOBOOK"],
-        watchFolderUnc: "\\\\192.168.1.30\\torrent_2\\.torrent_inbox",
-        smbShareUnc: "\\\\192.168.1.30\\install\\Audiobook",
-        smbUsername: "",
-        smbPassword: "",
-        smbDomain: "",
-        smbAnonymous: false,
-        fetchFilesEnabled: true,
-      },
-      {
-        id: "tsm_work_qbit",
-        name: "Работа",
-        clientType: "QBITTORRENT",
-        dispatchMode: "CLIENT_API",
-        host: "192.168.0.3",
-        port: 8888,
-        useHttps: false,
-        trustSelfSignedCert: false,
-        basePath: "",
-        username: "",
-        apiPassword: "",
-        libraryRootPath: "T:\\toorent_ready\\_AudioBook",
-        tempDownloadPath: "",
-        category: "RuBooks",
-        sendAsTorrentFile: false,
-        audioTemplateId: null,
-        enabledBookTypes: ["AUDIOBOOK"],
-        watchFolderUnc: "\\\\server\\torrent_inbox",
-        smbShareUnc: "\\\\server\\toorent_ready\\_AudioBook",
-        smbUsername: "",
-        smbPassword: "",
-        smbDomain: "",
-        smbAnonymous: false,
-        fetchFilesEnabled: true,
-      }
-    ],
-    activeManagedServerId: "tsm_home_synology",
+    managedServers: initialServers,
+    activeManagedServerId: initialServers[0]?.id || null,
   };
 }
 
 function loadTemplatePreset() {
-  state = createDefaultState();
+  state = createDefaultState(true);
   renderAll();
-  showToast("Загружен чистый шаблон «Дом + Работа» (впишите логин и пароль)");
+  showToast("Загружен пример из 2 локаций (переименуйте и впишите свои пути/логины)");
 }
 
 function switchTab(name) {
@@ -539,37 +535,15 @@ function showToast(msg) {
   window.__toastTimer = setTimeout(() => { el.style.display = "none"; }, 3200);
 }
 
-function addLocation(type) {
-  const isSyno = type === "SYNOLOGY_DOWNLOAD_STATION";
-  const id = uid("tsm");
-  state.managedServers.push({
-    id,
-    name: isSyno ? "Дом" : "Работа",
+function addLocation(type, dispatchMode = "CLIENT_API") {
+  const item = makeLocationPreset({
     clientType: type,
-    dispatchMode: "CLIENT_API",
-    host: isSyno ? "192.168.1.30" : "192.168.0.3",
-    port: isSyno ? 5000 : 8080,
-    useHttps: false,
-    trustSelfSignedCert: false,
-    basePath: "",
-    username: "",
-    apiPassword: "",
-    libraryRootPath: isSyno ? "install/Audiobook" : "D:\\AudioBooks",
-    tempDownloadPath: "",
-    category: "RuBooks",
-    sendAsTorrentFile: isSyno,
-    audioTemplateId: null,
-    enabledBookTypes: ["AUDIOBOOK"],
-    watchFolderUnc: isSyno ? "\\\\192.168.1.30\\torrent_2\\.torrent_inbox" : "\\\\server\\torrent_inbox",
-    smbShareUnc: isSyno ? "\\\\192.168.1.30\\install\\Audiobook" : "\\\\server\\toorent_ready\\_AudioBook",
-    smbUsername: "",
-    smbPassword: "",
-    smbDomain: "",
-    smbAnonymous: false,
-    fetchFilesEnabled: true,
+    dispatchMode,
   });
-  if (!state.activeManagedServerId) state.activeManagedServerId = id;
+  state.managedServers.push(item);
+  if (!state.activeManagedServerId) state.activeManagedServerId = item.id;
   renderLocations();
+  updateTemplatePreview();
 }
 
 function removeLocation(idx) {
@@ -578,6 +552,7 @@ function removeLocation(idx) {
     state.activeManagedServerId = state.managedServers[0]?.id || null;
   }
   renderLocations();
+  updateTemplatePreview();
 }
 
 function setActiveLocation(id) {
@@ -630,6 +605,27 @@ function onCommonCredInput(idx, field, val) {
   refreshJsonPreview();
 }
 
+function onLocationNameInput(idx, val) {
+  const s = state.managedServers[idx];
+  if (!s) return;
+  s.name = val;
+  const titleEl = document.getElementById("locTitle_" + idx);
+  if (titleEl) {
+    titleEl.textContent = (val || "").trim() || "Локация " + (idx + 1);
+  }
+  refreshActiveSelects();
+  updateTemplatePreview();
+}
+
+function applyNameSuggestion(idx, name) {
+  const s = state.managedServers[idx];
+  if (!s) return;
+  s.name = name;
+  const inputEl = document.getElementById("locNameInput_" + idx);
+  if (inputEl) inputEl.value = name;
+  onLocationNameInput(idx, name);
+}
+
 function renderLocations() {
   const remoteDisabledEl = document.getElementById("remoteDisabledToggle");
   if (remoteDisabledEl) remoteDisabledEl.checked = state.integrationMode === "DISABLED_REMOTE";
@@ -638,13 +634,13 @@ function renderLocations() {
   const activeSel = document.getElementById("activeManagedServerId");
   activeSel.innerHTML = state.managedServers.length === 0
     ? '<option value="">(нет локаций)</option>'
-    : state.managedServers.map(s => `<option value="${esc(s.id)}">${esc(s.name)}</option>`).join("");
+    : state.managedServers.map((s, idx) => `<option value="${esc(s.id)}">${esc((s.name || "").trim() || `Локация ${idx + 1}`)}</option>`).join("");
   activeSel.value = state.activeManagedServerId || "";
 
   const list = document.getElementById("locationsList");
   list.innerHTML = "";
   if (state.managedServers.length === 0) {
-    list.innerHTML = '<div style="color:var(--muted);font-size:13px;">Локации не добавлены. Нажмите «+ Synology (Дом)» или «+ qBittorrent (Работа)».</div>';
+    list.innerHTML = '<div style="color:var(--muted);font-size:13px;">Локации не добавлены. Нажмите «+ Synology NAS», «+ qBittorrent» или «+ Горячая папка (SMB)».</div>';
   }
 
   state.managedServers.forEach((s, idx) => {
@@ -652,18 +648,25 @@ function renderLocations() {
     const isSyno = s.clientType === "SYNOLOGY_DOWNLOAD_STATION";
     const mode = s.dispatchMode || "CLIENT_API";
     const isWatch = mode === "WATCH_FOLDER";
+    const displayName = (s.name || "").trim() || `Локация ${idx + 1}`;
     const card = document.createElement("div");
     card.className = "subcard" + (isActive ? " is-active" : "");
     card.innerHTML = `
       <div class="card-header">
-        <strong>${esc(s.name || "Локация")} ${isActive ? '<span style="color:var(--accent)">• Основная</span>' : ''}</strong>
+        <strong><span id="locTitle_${idx}">${esc(displayName)}</span> ${isActive ? '<span style="color:var(--accent)">• Основная</span>' : ''}</strong>
         <div class="actions">
           ${!isActive ? `<button type="button" class="small" onclick="state.integrationMode='MANAGED_TORRENT_CLIENT';setActiveLocation('${esc(s.id)}')">Сделать основной</button>` : ''}
           <button type="button" class="small danger" onclick="removeLocation(${idx})">Удалить</button>
         </div>
       </div>
       <div class="grid">
-        <label>Название локации<input type="text" value="${esc(s.name)}" oninput="state.managedServers[${idx}].name=this.value;refreshActiveSelects()" /></label>
+        <label>
+          Название локации (любое своё)
+          <input id="locNameInput_${idx}" type="text" value="${esc(s.name)}" placeholder="Например: Домашний NAS, Дача, Сервер..." oninput="onLocationNameInput(${idx}, this.value)" />
+          <div class="chips" style="margin-top:2px;">
+            ${NAME_SUGGESTIONS.map(n => `<button type="button" class="chip" onclick="applyNameSuggestion(${idx}, '${esc(n)}')">${esc(n)}</button>`).join("")}
+          </div>
+        </label>
         <label>Способ отправки книги
           <select onchange="state.managedServers[${idx}].dispatchMode=this.value;renderLocations()">
             <option value="CLIENT_API" ${!isWatch?'selected':''}>Торрент-клиент + папки по шаблону</option>
@@ -675,28 +678,28 @@ function renderLocations() {
       </div>
       <div class="grid">
         <label>Папка с готовыми книгами (SMB)
-          <input type="text" class="mono" value="${esc(s.smbShareUnc || '')}" placeholder="${isSyno ? '\\\\192.168.1.30\\install\\Audiobook' : '\\\\192.168.0.3\\toorent_ready\\_AudioBook'}" oninput="onLibraryPathInput(${idx},this.value)" />
+          <input type="text" class="mono" value="${esc(s.smbShareUnc || '')}" placeholder="${isSyno ? '\\\\192.168.1.100\\music\\Audiobooks' : '\\\\192.168.1.50\\Audiobooks'}" oninput="onLibraryPathInput(${idx},this.value)" />
         </label>
         ${isWatch ? `
         <label>Путь к горячей папке (SMB)
-          <input type="text" class="mono" value="${esc(s.watchFolderUnc || '')}" placeholder="${isSyno ? '\\\\192.168.1.30\\torrent_2\\.torrent_inbox' : '\\\\server\\torrent_inbox'}" oninput="onWatchPathInput(${idx},this.value)" />
+          <input type="text" class="mono" value="${esc(s.watchFolderUnc || '')}" placeholder="\\\\192.168.1.100\\torrents\\.inbox" oninput="onWatchPathInput(${idx},this.value)" />
         </label>` : `
         <label>Торрент-клиент
           <select onchange="state.managedServers[${idx}].clientType=this.value;state.managedServers[${idx}].port=(this.value==='SYNOLOGY_DOWNLOAD_STATION'?5000:8080);state.managedServers[${idx}].sendAsTorrentFile=(this.value==='SYNOLOGY_DOWNLOAD_STATION');renderLocations()">
             <option value="SYNOLOGY_DOWNLOAD_STATION" ${isSyno?'selected':''}>Synology Download Station (DSM 7.1+)</option>
-            <option value="QBITTORRENT" ${!isSyno?'selected':''}>qBittorrent (Windows)</option>
+            <option value="QBITTORRENT" ${!isSyno?'selected':''}>qBittorrent (Windows / Linux)</option>
           </select>
         </label>`}
       </div>
       ${(!isWatch && !isSyno) ? `
       <div class="grid">
-        <label>Куда качает qBittorrent (локальный путь ПК)
-          <input type="text" class="mono" value="${esc(s.libraryRootPath || '')}" placeholder="T:\\toorent_ready\\_AudioBook" oninput="state.managedServers[${idx}].libraryRootPath=this.value;updateTemplatePreview();refreshJsonPreview()" />
+        <label>Куда качает qBittorrent (локальный путь сервера)
+          <input type="text" class="mono" value="${esc(s.libraryRootPath || '')}" placeholder="D:\\Audiobooks" oninput="state.managedServers[${idx}].libraryRootPath=this.value;updateTemplatePreview();refreshJsonPreview()" />
         </label>
-        <label>IP / хост<input type="text" class="mono" value="${esc(s.host)}" placeholder="192.168.0.3" oninput="state.managedServers[${idx}].host=this.value;refreshJsonPreview()" /></label>
+        <label>IP / хост<input type="text" class="mono" value="${esc(s.host)}" placeholder="192.168.1.50" oninput="state.managedServers[${idx}].host=this.value;refreshJsonPreview()" /></label>
         <label>Порт Web API<input type="number" value="${s.port}" oninput="state.managedServers[${idx}].port=Number(this.value)||8080;refreshJsonPreview()" /></label>
       </div>` : ''}
-      ${(!isWatch && isSyno) ? `<div style="font-size:12px;color:var(--muted);">API: ${esc(s.host || 'из пути')}:${s.port || 5000} • Папка NAS: ${esc(s.libraryRootPath || 'из пути')}</div>` : ''}
+      ${(!isWatch && isSyno) ? `<div style="font-size:12px;color:var(--muted);">API: ${esc(s.host || 'из SMB-пути')}:${s.port || 5000} • Папка NAS: ${esc(s.libraryRootPath || 'из SMB-пути')}</div>` : ''}
       <details>
         <summary>Дополнительные параметры</summary>
         <div class="grid" style="margin-top:10px;">
@@ -733,7 +736,7 @@ function addLibraryShelf() {
   state.libraryServers.push({
     id: uid("lib"),
     name: "Новая полка",
-    uncPath: "\\\\192.168.1.30\\install\\Audiobook",
+    uncPath: "\\\\192.168.1.100\\Audiobooks",
     username: "",
     password: "",
     domain: "",
@@ -835,14 +838,23 @@ function updateTemplatePreview() {
   const rel = renderTemplatePattern(serverPattern);
   const phoneRel = renderTemplatePattern(phonePattern);
   const phoneRoot = (state.downloadFolderPath || "/storage/emulated/0/Audiobooks").replace(/[\\/]+$/, "");
-  const winSrv = state.managedServers.find(s => s.clientType === "QBITTORRENT");
-  const synoSrv = state.managedServers.find(s => s.clientType === "SYNOLOGY_DOWNLOAD_STATION");
-  const winRoot = (winSrv?.libraryRootPath || "T:\\toorent_ready\\_AudioBook").replace(/[\\/]+$/, "");
-  const synoRoot = (synoSrv?.libraryRootPath || "install/Audiobook").replace(/^[\\/]+|[\\/]+$/g, "");
+  const srvLines = (state.managedServers || []).map((s, idx) => {
+    const label = (s.name || "").trim() || `Локация ${idx + 1}`;
+    const isWatch = (s.dispatchMode || "CLIENT_API") === "WATCH_FOLDER";
+    if (isWatch) {
+      const target = (s.smbShareUnc || "\\\\сервер\\Audiobooks").replace(/[\\/]+$/, "");
+      return `<div><span style="color:var(--muted)">${esc(label)} (SMB):</span> ${esc(target)}</div>`;
+    }
+    if (s.clientType === "SYNOLOGY_DOWNLOAD_STATION") {
+      const synoRoot = (s.libraryRootPath || "Audiobooks").replace(/^[\\/]+|[\\/]+$/g, "");
+      return `<div><span style="color:var(--muted)">${esc(label)} (Synology):</span> ${esc(synoRoot + "/" + rel)}</div>`;
+    }
+    const winRoot = (s.libraryRootPath || "D:\\Audiobooks").replace(/[\\/]+$/, "");
+    return `<div><span style="color:var(--muted)">${esc(label)} (qBittorrent):</span> ${esc(winRoot + "\\" + rel.replace(/\//g, "\\"))}</div>`;
+  }).join("");
   document.getElementById("templatePreview").innerHTML = `
     <div><span style="color:var(--muted)">Сервер (${state.defaultAudioTemplateId === custom.id ? 'Кастомная' : 'Оптимальная'}):</span> <span style="color:var(--accent)">${esc(rel)}</span></div>
-    <div><span style="color:var(--muted)">Windows qBittorrent:</span> ${esc(winRoot + "\\" + rel.replace(/\//g, "\\"))}</div>
-    <div><span style="color:var(--muted)">Synology NAS:</span> ${esc(synoRoot + "/" + rel)}</div>
+    ${srvLines || '<div style="color:var(--muted)">Локации пока не добавлены</div>'}
     <div style="margin-top:4px;"><span style="color:var(--muted)">Телефон (${state.phoneAudioTemplateId === custom.id ? 'Кастомная' : 'Оптимальная'}):</span> <span style="color:var(--accent)">${esc(phoneRoot + "/" + phoneRel)}</span></div>
   `;
   refreshJsonPreview();
@@ -874,7 +886,9 @@ function renderGeneral() {
 
 function refreshActiveSelects() {
   const activeSel = document.getElementById("activeManagedServerId");
-  activeSel.innerHTML = state.managedServers.map(s => `<option value="${esc(s.id)}">${esc(s.name)}</option>`).join("");
+  activeSel.innerHTML = state.managedServers.length === 0
+    ? '<option value="">(нет локаций)</option>'
+    : state.managedServers.map((s, idx) => `<option value="${esc(s.id)}">${esc((s.name || "").trim() || `Локация ${idx + 1}`)}</option>`).join("");
   activeSel.value = state.activeManagedServerId || "";
   refreshJsonPreview();
 }
