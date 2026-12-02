@@ -748,6 +748,7 @@ private fun RuBooksRoot(viewModel: MainViewModel) {
                     onToggleCatalogAutoCheck = viewModel::setCatalogAutoCheckEnabled,
                     onCatalogUpdateIntervalChange = viewModel::setCatalogUpdateInterval,
                     onToggleCatalogAutoApplyUpdates = viewModel::setCatalogAutoApplyUpdates,
+                    onCatalogMirrorModeChange = viewModel::setCatalogMirrorMode,
                     onReloadCatalog = viewModel::refreshAll,
                     onPickDownloadFolder = { downloadFolderPicker.launch(null) },
                     onResetDownloadFolderDefault = viewModel::resetDownloadFolderToDefault,

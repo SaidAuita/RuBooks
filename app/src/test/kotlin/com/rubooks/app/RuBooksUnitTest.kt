@@ -2198,4 +2198,29 @@ class RuBooksUnitTest {
             ),
         )
     }
+
+    @Test
+    fun catalogMirrorMode_parsesAndProvidesFallbackUrls() {
+        assertEquals(
+            com.rubooks.app.data.model.CatalogMirrorMode.AUTO,
+            com.rubooks.app.data.model.CatalogMirrorMode.fromId(null),
+        )
+        assertEquals(
+            com.rubooks.app.data.model.CatalogMirrorMode.HUGGING_FACE_ONLY,
+            com.rubooks.app.data.model.CatalogMirrorMode.fromId("huggingface"),
+        )
+        val rel = com.rubooks.app.data.model.RemoteCatalogReleaseInfo(
+            tagName = "BASE",
+            catalogUrl = "https://github.com/base/rubooks_catalog.db",
+            catalogSizeBytes = 100L,
+            coversUrl = "https://github.com/base/covers.db",
+            coversSizeBytes = 50L,
+            fallbackCatalogUrl = "https://huggingface.co/datasets/SaidAuitaKlg/RuBooks-Catalog/resolve/main/base/rubooks_catalog.db",
+            fallbackCoversUrl = "https://huggingface.co/datasets/SaidAuitaKlg/RuBooks-Catalog/resolve/main/base/covers.db",
+        )
+        assertEquals(
+            "https://huggingface.co/datasets/SaidAuitaKlg/RuBooks-Catalog/resolve/main/base/covers.db",
+            rel.fallbackCoversUrlFor(com.rubooks.app.data.model.CoversQualityPreset.STANDARD),
+        )
+    }
 }

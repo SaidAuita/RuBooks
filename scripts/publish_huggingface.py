@@ -4,11 +4,12 @@ import argparse
 import json
 import sqlite3
 import sys
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from huggingface_hub import HfApi
+from huggingface_hub import CommitOperationAdd, CommitOperationDelete, HfApi
 
 
 DEFAULT_DATASET_NAME = "RuBooks-Catalog"
@@ -64,6 +65,37 @@ def resolve_repo_id(api: HfApi, explicit_repo: str, dataset_name: str) -> str:
     return f"{username}/{dataset_name}"
 
 
+def _commit_with_retry(
+    api: HfApi,
+    *,
+    repo_id: str,
+    operations: list[Any],
+    commit_message: str,
+    token: str | None,
+) -> None:
+    if not operations:
+        return
+    last_err: Exception | None = None
+    for attempt in range(1, 4):
+        try:
+            api.create_commit(
+                repo_id=repo_id,
+                repo_type="dataset",
+                operations=operations,
+                commit_message=commit_message,
+                token=token,
+            )
+            return
+        except Exception as exc:
+            last_err = exc
+            if attempt < 3:
+                wait = attempt * 3
+                print(f"[HF Retry {attempt}/3] Временная ошибка ({exc}), повтор через {wait}с...")
+                time.sleep(wait)
+    if last_err is not None:
+        raise last_err
+
+
 def upload_base(api: HfApi, repo_id: str, releases_dir: Path, token: str | None) -> None:
     required = ["rubooks_catalog.db", "covers.db"]
     optional = ["covers_400q25.db"]
@@ -77,18 +109,20 @@ def upload_base(api: HfApi, repo_id: str, releases_dir: Path, token: str | None)
     manifest_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
 
     to_upload = required + [f for f in optional if (releases_dir / f).is_file()] + ["base_manifest.json"]
+    operations = []
     for fname in to_upload:
         src = releases_dir / fname
         mb = src.stat().st_size / (1024 * 1024)
-        print(f"[HF BASE] Загрузка {fname} ({mb:.1f} MB) -> {repo_id}/base/{fname} ...")
-        api.upload_file(
-            path_or_fileobj=str(src),
-            path_in_repo=f"base/{fname}",
-            repo_id=repo_id,
-            repo_type="dataset",
-            commit_message=f"Update base/{fname}",
-            token=token,
-        )
+        print(f"[HF BASE] Подготовка {fname} ({mb:.1f} MB) -> {repo_id}/base/{fname}")
+        operations.append(CommitOperationAdd(path_in_repo=f"base/{fname}", path_or_fileobj=str(src)))
+
+    _commit_with_retry(
+        api,
+        repo_id=repo_id,
+        operations=operations,
+        commit_message="Update RuBooks BASE databases",
+        token=token,
+    )
     print(f"[HF BASE] Готово! Зеркало: https://huggingface.co/datasets/{repo_id}/tree/main/base")
 
 
@@ -111,28 +145,28 @@ def upload_updates(
             if fname and (patches_dir / fname).is_file():
                 files_to_upload.append(patches_dir / fname)
 
-    for src in files_to_upload:
-        print(f"[HF UPDATES] Загрузка updates/{src.name} -> {repo_id} ...")
-        api.upload_file(
-            path_or_fileobj=str(src),
-            path_in_repo=f"updates/{src.name}",
-            repo_id=repo_id,
-            repo_type="dataset",
-            commit_message=f"Update updates/{src.name}",
-            token=token,
-        )
-
-    for old_name in obsolete_assets:
+    operations: list[Any] = [
+        CommitOperationAdd(path_in_repo=f"updates/{src.name}", path_or_fileobj=str(src))
+        for src in files_to_upload
+    ]
+    if obsolete_assets:
         try:
-            api.delete_file(
-                path_in_repo=f"updates/{old_name}",
-                repo_id=repo_id,
-                repo_type="dataset",
-                commit_message=f"Remove superseded patch updates/{old_name}",
-                token=token,
-            )
+            existing_files = set(api.list_repo_files(repo_id=repo_id, repo_type="dataset", token=token))
         except Exception:
-            pass
+            existing_files = set()
+        for old_name in obsolete_assets:
+            target = f"updates/{old_name}"
+            if target in existing_files:
+                operations.append(CommitOperationDelete(path_in_repo=target))
+
+    print(f"[HF UPDATES] Коммит {len(files_to_upload)} файлов в {repo_id}/updates/ ...")
+    _commit_with_retry(
+        api,
+        repo_id=repo_id,
+        operations=operations,
+        commit_message="Update RuBooks catalog patches (UPDATES)",
+        token=token,
+    )
     print(f"[HF UPDATES] Готово! Зеркало: https://huggingface.co/datasets/{repo_id}/tree/main/updates")
 
 

@@ -40,13 +40,18 @@
 
 - `src\rutracker_parser\` (~0.5 МБ)
 - `chrome_extension\` (< 0.1 МБ)
-- `scripts\build_monthly_update.py` и `scripts\package_catalog_release.py`
+- `scripts\build_monthly_update.py`, `scripts\package_catalog_release.py` и `scripts\publish_huggingface.py`
 - `Update_New_Books.bat` (запускает `--stage update --no-zip`)
-- `Publish_Monthly_Update.bat`
-- `catalog\jabook_catalog.db` (~578 МБ) + `catalog\chrome_profile\` (~27 МБ) + `catalog\export_watermark.db`
+- `Publish_Monthly_Update.bat` (публикует дельты сразу в GitHub `UPDATES` и Hugging Face `updates/`)
+- `Publish_BASE_Both.bat` (при необходимости полностью пересобирает и выгружает `BASE` на GitHub и Hugging Face `base/`)
+- `catalog\rubooks_catalog.db` (~578 МБ) + `catalog\chrome_profile\` (~27 МБ) + `catalog\export_watermark.db`
 - *(опционально `-IncludeRawCovers`)* `catalog\covers\` (~5.8 ГБ; на `w:\_CODE_BIG\Audiobook_base` свободно более 1 ТБ, копируются все исходники обложек).
 
 ### Ежемесячный цикл после переезда
 
 1. Запустить **`Update_New_Books.bat`**, при необходимости войти в аккаунт RuTracker в открывшемся Chrome — парсер догрузит новинки и свежие обложки.
-2. Запустить **`Publish_Monthly_Update.bat`** — скрипт вычислит разницу относительно `export_watermark.db`, соберёт месячные `.db`-дельты (а на каждом 6-м обновлении автоматически склеит 6 месяцев в кумулятивный пакет), обновит `updates_manifest.json` и выгрузит в релиз `UPDATES` на GitHub через `gh`.
+2. Запустить **`Publish_Monthly_Update.bat`** — скрипт вычислит разницу относительно `export_watermark.db`, соберёт месячные `.db`-дельты (а на каждом 6-м обновлении автоматически склеит 6 месяцев в кумулятивный пакет), обновит `updates_manifest.json` и выгрузит сразу в **GitHub `UPDATES`** и на резервное зеркало **Hugging Face** (`SaidAuitaKlg/RuBooks-Catalog/updates/`).
+
+### Резервное зеркало (Hugging Face Datasets)
+
+Копия `BASE` и всех дельт `UPDATES` хранится в [`SaidAuitaKlg/RuBooks-Catalog`](https://huggingface.co/datasets/SaidAuitaKlg/RuBooks-Catalog). В приложении начиная с **`v1.32`** по умолчанию включён режим **«Авто (GitHub + HF)»**: при недоступности GitHub загрузка автоматически переключается на Hugging Face (или источник можно выбрать вручную в **Настройки → Библиотека**).

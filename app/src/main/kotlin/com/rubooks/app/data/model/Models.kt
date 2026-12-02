@@ -119,6 +119,22 @@ enum class CatalogUpdateInterval(
     }
 }
 
+enum class CatalogMirrorMode(
+    val id: String,
+    val labelRu: String,
+    val shortLabelRu: String,
+) {
+    AUTO("auto", "Авто (GitHub → Hugging Face)", "Авто (GitHub + HF)"),
+    GITHUB_ONLY("github", "Только GitHub", "GitHub"),
+    HUGGING_FACE_ONLY("huggingface", "Только Hugging Face", "Hugging Face");
+
+    companion object {
+        fun fromId(raw: String?): CatalogMirrorMode =
+            entries.firstOrNull { it.id.equals(raw, ignoreCase = true) || it.name.equals(raw, ignoreCase = true) }
+                ?: AUTO
+    }
+}
+
 object CatalogUpdateScheduleHelper {
     fun isCheckDue(
         enabled: Boolean,
@@ -201,10 +217,18 @@ data class PendingCatalogPatch(
     val coversSizeBytes: Long = 0L,
     val hiResCoversUrl: String? = null,
     val hiResCoversSizeBytes: Long = 0L,
+    val fallbackCatalogUrl: String? = null,
+    val fallbackCoversUrl: String? = null,
+    val fallbackHiResCoversUrl: String? = null,
 ) {
     fun coversAssetFor(preset: CoversQualityPreset): Pair<String, Long>? = when (preset) {
         CoversQualityPreset.STANDARD -> coversUrl?.takeIf { it.isNotBlank() }?.let { it to coversSizeBytes }
         CoversQualityPreset.HIGH_RES -> hiResCoversUrl?.takeIf { it.isNotBlank() }?.let { it to hiResCoversSizeBytes }
+    }
+
+    fun fallbackCoversUrlFor(preset: CoversQualityPreset): String? = when (preset) {
+        CoversQualityPreset.STANDARD -> fallbackCoversUrl?.takeIf { it.isNotBlank() }
+        CoversQualityPreset.HIGH_RES -> fallbackHiResCoversUrl?.takeIf { it.isNotBlank() }
     }
 }
 
@@ -265,6 +289,10 @@ data class RemoteCatalogReleaseInfo(
     val baseEpoch: String = "",
     val updatesTagName: String = "",
     val pendingPatches: List<PendingCatalogPatch> = emptyList(),
+    val mirrorSourceLabel: String = "GitHub",
+    val fallbackCatalogUrl: String? = null,
+    val fallbackCoversUrl: String? = null,
+    val fallbackHiResCoversUrl: String? = null,
 ) {
     val hasAnyCovers: Boolean
         get() = !coversUrl.isNullOrBlank() || !hiResCoversUrl.isNullOrBlank()
@@ -278,6 +306,11 @@ data class RemoteCatalogReleaseInfo(
     fun coversAssetFor(preset: CoversQualityPreset): Pair<String, Long>? = when (preset) {
         CoversQualityPreset.STANDARD -> coversUrl?.takeIf { it.isNotBlank() }?.let { it to coversSizeBytes }
         CoversQualityPreset.HIGH_RES -> hiResCoversUrl?.takeIf { it.isNotBlank() }?.let { it to hiResCoversSizeBytes }
+    }
+
+    fun fallbackCoversUrlFor(preset: CoversQualityPreset): String? = when (preset) {
+        CoversQualityPreset.STANDARD -> fallbackCoversUrl?.takeIf { it.isNotBlank() }
+        CoversQualityPreset.HIGH_RES -> fallbackHiResCoversUrl?.takeIf { it.isNotBlank() }
     }
 
     fun pendingDownloadBytes(includeCovers: Boolean, preset: CoversQualityPreset): Long =

@@ -17,6 +17,16 @@ from PIL import Image
 IMAGE_EXTS = (".jpg", ".jpeg", ".png", ".webp", ".gif")
 
 
+def resolve_source_catalog_db(catalog_dir: Path) -> Path:
+    primary = catalog_dir / "rubooks_catalog.db"
+    if primary.is_file():
+        return primary
+    legacy = catalog_dir / "jabook_catalog.db"
+    if legacy.is_file():
+        return legacy
+    return primary
+
+
 def detect_default_catalog_dir() -> Path:
     here = Path(__file__).resolve()
     candidates = [
@@ -26,9 +36,9 @@ def detect_default_catalog_dir() -> Path:
         Path(r"c:\_CODE\Android\jabook\catalog"),
     ]
     for p in candidates:
-        if (p / "jabook_catalog.db").is_file():
+        if (p / "rubooks_catalog.db").is_file() or (p / "jabook_catalog.db").is_file():
             return p
-    return Path(r"c:\_CODE\Android\jabook\catalog")
+    return Path(r"w:\_CODE_BIG\Audiobook_base\catalog")
 
 
 def compress_to_webp_bytes(src_path: Path, max_px: int, quality: int) -> tuple[str, bytes] | None:
@@ -118,7 +128,7 @@ def build_covers_delta_db(
 
 def init_watermark_from_catalog(catalog_dir: Path, watermark_path: Path) -> int:
     """Snapshot current topics and covers timestamps into export_watermark.db."""
-    src_db = catalog_dir / "jabook_catalog.db"
+    src_db = resolve_source_catalog_db(catalog_dir)
     covers_dir = catalog_dir / "covers"
     cover_mtimes: dict[str, int] = {}
     if covers_dir.is_dir():
@@ -309,7 +319,7 @@ def build_monthly_patch(
     hf_repo: str,
     dry_run: bool,
 ) -> dict:
-    src_db = catalog_dir / "jabook_catalog.db"
+    src_db = resolve_source_catalog_db(catalog_dir)
     covers_dir = catalog_dir / "covers"
     watermark_path = catalog_dir / "export_watermark.db"
     patches_dir.mkdir(parents=True, exist_ok=True)

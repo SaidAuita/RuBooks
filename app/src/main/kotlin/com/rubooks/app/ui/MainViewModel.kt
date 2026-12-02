@@ -20,6 +20,7 @@ import com.rubooks.app.data.torrents.ServerDiagnosticsReport
 import com.rubooks.app.data.model.BatchAvailabilityState
 import com.rubooks.app.data.model.CatalogBook
 import com.rubooks.app.data.model.CatalogDownloadState
+import com.rubooks.app.data.model.CatalogMirrorMode
 import com.rubooks.app.data.model.CatalogSearchScope
 import com.rubooks.app.data.model.CatalogStats
 import com.rubooks.app.data.model.CatalogUpdateInterval
@@ -632,6 +633,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch { container.settingsRepository.setCatalogAutoApplyUpdates(enabled) }
     }
 
+    fun setCatalogMirrorMode(mode: CatalogMirrorMode) {
+        viewModelScope.launch {
+            container.settingsRepository.setCatalogMirrorMode(mode)
+            _catalogDownloadState.value = _catalogDownloadState.value.copy(availableRelease = null)
+        }
+    }
+
     fun playRemoteServerBook(remote: RemoteServerBook) {
         if (remote.files.isEmpty()) {
             _messages.tryEmit("В этой папке нет аудиофайлов")
@@ -818,10 +826,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 statusMessage = "Проверяю обновления (UPDATES)...",
             )
             val currentStats = _catalogStats.value
-            val res = container.catalogUpdater.fetchLatestDatabaseRelease(currentStats)
+            val snap = settings.value
+            val res = container.catalogUpdater.fetchLatestDatabaseRelease(currentStats, snap.catalogMirrorMode)
             if (res.isSuccess) {
                 val rel = res.getOrThrow()
-                val snap = settings.value
                 container.settingsRepository.setLastCatalogUpdateCheckMs(System.currentTimeMillis())
                 val hasDb = currentStats.dbPath != null
                 val hasIncrementalUpdates = hasDb && rel.hasPendingPatches
@@ -874,7 +882,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 errorMessage = null,
             )
             val rel = _catalogDownloadState.value.availableRelease?.takeIf { it.hasPendingPatches }
-                ?: container.catalogUpdater.fetchLatestDatabaseRelease(currentStats).getOrElse { err ->
+                ?: container.catalogUpdater.fetchLatestDatabaseRelease(currentStats, snap.catalogMirrorMode).getOrElse { err ->
                     _catalogDownloadState.value = _catalogDownloadState.value.copy(
                         isDownloading = false,
                         errorMessage = err.message ?: "Не удалось получить обновления с GitHub",
@@ -947,9 +955,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 availableRelease = _catalogDownloadState.value.availableRelease,
             )
             val rel = _catalogDownloadState.value.availableRelease
-                ?: container.catalogUpdater.fetchLatestDatabaseRelease().getOrElse { err ->
+                ?: container.catalogUpdater.fetchLatestDatabaseRelease(_catalogStats.value, settings.value.catalogMirrorMode).getOrElse { err ->
                     _catalogDownloadState.value = CatalogDownloadState(
-                        errorMessage = err.message ?: "Не удалось получить релиз с GitHub",
+                        errorMessage = err.message ?: "Не удалось получить релиз с GitHub / Hugging Face",
                     )
                     return@launch
                 }
@@ -978,7 +986,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     container.settingsRepository.setShowCovers(false)
                     refreshCatalogLinkedUi()
                 }
-                val refreshedRel = container.catalogUpdater.fetchLatestDatabaseRelease(stats).getOrDefault(rel)
+                val refreshedRel = container.catalogUpdater.fetchLatestDatabaseRelease(
+                    stats,
+                    settings.value.catalogMirrorMode,
+                ).getOrDefault(rel)
                 _catalogDownloadState.value = CatalogDownloadState(
                     availableRelease = refreshedRel,
                     hasCatalogUpdate = false,
@@ -1009,10 +1020,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 errorMessage = null,
             )
             val rel = _catalogDownloadState.value.availableRelease
-                ?: container.catalogUpdater.fetchLatestDatabaseRelease().getOrElse { err ->
+                ?: container.catalogUpdater.fetchLatestDatabaseRelease(_catalogStats.value, settings.value.catalogMirrorMode).getOrElse { err ->
                     _catalogDownloadState.value = _catalogDownloadState.value.copy(
                         isDownloading = false,
-                        errorMessage = err.message ?: "Не удалось получить релиз с GitHub",
+                        errorMessage = err.message ?: "Не удалось получить релиз с GitHub / Hugging Face",
                     )
                     return@launch
                 }

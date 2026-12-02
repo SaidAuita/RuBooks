@@ -12,13 +12,13 @@ from pathlib import Path
 from PIL import Image
 
 SRC_DIR_DEFAULT = Path(r"w:\_CODE_BIG\Audiobook_base\catalog")
-if not (SRC_DIR_DEFAULT / "jabook_catalog.db").is_file():
+if not ((SRC_DIR_DEFAULT / "rubooks_catalog.db").is_file() or (SRC_DIR_DEFAULT / "jabook_catalog.db").is_file()):
     SRC_DIR_DEFAULT = Path(__file__).resolve().parent.parent / "catalog"
-if not (SRC_DIR_DEFAULT / "jabook_catalog.db").is_file():
+if not ((SRC_DIR_DEFAULT / "rubooks_catalog.db").is_file() or (SRC_DIR_DEFAULT / "jabook_catalog.db").is_file()):
     SRC_DIR_DEFAULT = Path(r"c:\_CODE\Android\jabook\catalog")
 LLM_CACHE_DB = Path(r"c:\_CODE\Android\RuBooks\test_data\llm_descriptions_cache.db")
 OUT_DIR = Path(r"c:\_CODE\Android\RuBooks\releases")
-SRC_DB = SRC_DIR_DEFAULT / "jabook_catalog.db"
+SRC_DB = (SRC_DIR_DEFAULT / "rubooks_catalog.db") if (SRC_DIR_DEFAULT / "rubooks_catalog.db").is_file() else (SRC_DIR_DEFAULT / "jabook_catalog.db")
 SRC_COVERS = SRC_DIR_DEFAULT / "covers"
 OUT_CATALOG_DB = OUT_DIR / "rubooks_catalog.db"
 OUT_COVERS_DB = OUT_DIR / "covers.db"
@@ -238,7 +238,7 @@ def main() -> None:
     global SRC_DB, SRC_COVERS, OUT_DIR, OUT_CATALOG_DB, OUT_COVERS_DB, OUT_COVERS_400Q25_DB
     if args.catalog_dir:
         cdir = Path(args.catalog_dir).resolve()
-        SRC_DB = cdir / "jabook_catalog.db"
+        SRC_DB = (cdir / "rubooks_catalog.db") if (cdir / "rubooks_catalog.db").is_file() else (cdir / "jabook_catalog.db")
         SRC_COVERS = cdir / "covers"
     if args.out_dir:
         OUT_DIR = Path(args.out_dir).resolve()

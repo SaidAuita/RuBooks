@@ -70,6 +70,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.rubooks.app.BuildConfig
 import com.rubooks.app.data.model.CatalogDownloadState
+import com.rubooks.app.data.model.CatalogMirrorMode
 import com.rubooks.app.data.model.CatalogStats
 import com.rubooks.app.data.model.CatalogUpdateInterval
 import com.rubooks.app.data.model.CoversQualityPreset
@@ -102,6 +103,7 @@ fun LibrarySettingsSubScreen(
     onToggleCatalogAutoCheck: (Boolean) -> Unit,
     onCatalogUpdateIntervalChange: (CatalogUpdateInterval) -> Unit,
     onToggleCatalogAutoApplyUpdates: (Boolean) -> Unit,
+    onCatalogMirrorModeChange: (CatalogMirrorMode) -> Unit = {},
     onImportDatabase: () -> Unit,
     onImportCoversDb: () -> Unit,
     onCheckCatalogUpdate: () -> Unit,
@@ -211,7 +213,7 @@ fun LibrarySettingsSubScreen(
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     Text(
-                        text = "Обновление с GitHub",
+                        text = "Обновление каталога (GitHub / Hugging Face)",
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.SemiBold,
                     )
@@ -260,8 +262,9 @@ fun LibrarySettingsSubScreen(
                             val catSz = if (rel.catalogSizeBytes > 0) formatBytes(rel.catalogSizeBytes) else "?"
                             val stdSz = if (rel.coversSizeBytes > 0) formatBytes(rel.coversSizeBytes) else "—"
                             val hiSz = if (rel.hiResCoversSizeBytes > 0) formatBytes(rel.hiResCoversSizeBytes) else "нет в релизе"
+                            val srcLabel = if (rel.mirrorSourceLabel.isNotBlank()) " [${rel.mirrorSourceLabel}]" else ""
                             Text(
-                                text = "Релиз ${rel.tagName}: база $catSz • стандарт $stdSz • HiRes $hiSz",
+                                text = "Релиз ${rel.tagName}$srcLabel: база $catSz • стандарт $stdSz • HiRes $hiSz",
                                 style = MaterialTheme.typography.labelSmall,
                                 fontWeight = if (downloadState.hasCatalogUpdate) FontWeight.SemiBold else FontWeight.Normal,
                                 color = if (downloadState.hasCatalogUpdate) updateGreenText else MaterialTheme.colorScheme.onSurfaceVariant,
@@ -291,6 +294,26 @@ fun LibrarySettingsSubScreen(
                             release = downloadState.availableRelease,
                             onSelect = onPreferredCoversQualityChange,
                         )
+
+                        Text(
+                            text = "Источник загрузки (зеркало)",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            CatalogMirrorMode.entries.forEach { mMode ->
+                                FilterChip(
+                                    selected = settings.catalogMirrorMode == mMode,
+                                    onClick = { onCatalogMirrorModeChange(mMode) },
+                                    label = { Text(mMode.shortLabelRu, maxLines = 1) },
+                                )
+                            }
+                        }
 
                         val rel = downloadState.availableRelease
                         val selectedRemoteCovers = rel?.coversAssetFor(preferredCoversQuality)

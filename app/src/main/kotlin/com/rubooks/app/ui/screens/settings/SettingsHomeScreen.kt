@@ -67,6 +67,7 @@ import com.rubooks.app.data.catalog.CatalogRawFields
 import com.rubooks.app.data.library.ManagedTorrentTaskRecord
 import com.rubooks.app.data.model.CatalogBook
 import com.rubooks.app.data.model.CatalogDownloadState
+import com.rubooks.app.data.model.CatalogMirrorMode
 import com.rubooks.app.data.model.CatalogStats
 import com.rubooks.app.data.model.CatalogUpdateInterval
 import com.rubooks.app.data.model.TorrentSeedingMode
@@ -148,6 +149,7 @@ fun SettingsNavRoot(
     onToggleCatalogAutoCheck: (Boolean) -> Unit = {},
     onCatalogUpdateIntervalChange: (CatalogUpdateInterval) -> Unit = {},
     onToggleCatalogAutoApplyUpdates: (Boolean) -> Unit = {},
+    onCatalogMirrorModeChange: (CatalogMirrorMode) -> Unit = {},
     onReloadCatalog: () -> Unit,
     onPickDownloadFolder: () -> Unit,
     onResetDownloadFolderDefault: () -> Unit,
@@ -441,6 +443,7 @@ fun SettingsNavRoot(
                     onToggleCatalogAutoCheck = onToggleCatalogAutoCheck,
                     onCatalogUpdateIntervalChange = onCatalogUpdateIntervalChange,
                     onToggleCatalogAutoApplyUpdates = onToggleCatalogAutoApplyUpdates,
+                    onCatalogMirrorModeChange = onCatalogMirrorModeChange,
                     onImportDatabase = onImportDatabase,
                     onImportCoversDb = onImportCoversDb,
                     onCheckCatalogUpdate = onCheckCatalogUpdate,

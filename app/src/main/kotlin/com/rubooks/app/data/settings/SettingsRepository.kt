@@ -13,6 +13,7 @@ import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.rubooks.app.data.model.CatalogMirrorMode
 import com.rubooks.app.data.model.CatalogUpdateInterval
 import com.rubooks.app.data.model.CoversQualityPreset
 import com.rubooks.app.data.model.ServerBookSortOrder
@@ -143,6 +144,7 @@ data class AppSettings(
     val catalogUpdateInterval: CatalogUpdateInterval = CatalogUpdateInterval.MONTHLY,
     val catalogAutoApplyUpdates: Boolean = false,
     val lastCatalogUpdateCheckMs: Long = 0L,
+    val catalogMirrorMode: CatalogMirrorMode = CatalogMirrorMode.AUTO,
     val seederFreshnessHours: Int = 24,
     val playbackSpeed: Float = 1.0f,
     val rewindSec: Int = 10,
@@ -427,6 +429,7 @@ data class SettingsBackup(
     val catalogAutoCheckEnabled: Boolean = true,
     val catalogUpdateInterval: String = CatalogUpdateInterval.MONTHLY.id,
     val catalogAutoApplyUpdates: Boolean = false,
+    val catalogMirrorMode: String = CatalogMirrorMode.AUTO.id,
     val seederFreshnessHours: Int = 24,
     val playbackSpeed: Float = 1.0f,
     val rewindSec: Int = 10,
@@ -496,6 +499,7 @@ class SettingsRepository internal constructor(
         val CATALOG_UPDATE_INTERVAL = stringPreferencesKey("catalog_update_interval")
         val CATALOG_AUTO_APPLY_UPDATES = booleanPreferencesKey("catalog_auto_apply_updates")
         val LAST_CATALOG_UPDATE_CHECK_MS = longPreferencesKey("last_catalog_update_check_ms")
+        val CATALOG_MIRROR_MODE = stringPreferencesKey("catalog_mirror_mode")
         val SEEDER_FRESHNESS_HOURS = intPreferencesKey("seeder_freshness_hours")
         val PLAYBACK_SPEED = floatPreferencesKey("playback_speed")
         val REWIND_SEC = intPreferencesKey("rewind_sec")
@@ -690,6 +694,7 @@ class SettingsRepository internal constructor(
             catalogUpdateInterval = CatalogUpdateInterval.fromId(prefs[Keys.CATALOG_UPDATE_INTERVAL]),
             catalogAutoApplyUpdates = prefs[Keys.CATALOG_AUTO_APPLY_UPDATES] ?: false,
             lastCatalogUpdateCheckMs = prefs[Keys.LAST_CATALOG_UPDATE_CHECK_MS] ?: 0L,
+            catalogMirrorMode = CatalogMirrorMode.fromId(prefs[Keys.CATALOG_MIRROR_MODE]),
             seederFreshnessHours = prefs[Keys.SEEDER_FRESHNESS_HOURS] ?: 24,
             playbackSpeed = prefs[Keys.PLAYBACK_SPEED] ?: 1.0f,
             rewindSec = prefs[Keys.REWIND_SEC] ?: 10,
@@ -1430,6 +1435,11 @@ class SettingsRepository internal constructor(
         store.edit { it[Keys.LAST_CATALOG_UPDATE_CHECK_MS] = tsMs }
     }
 
+    suspend fun setCatalogMirrorMode(mode: CatalogMirrorMode) {
+        ensureInitialized()
+        store.edit { it[Keys.CATALOG_MIRROR_MODE] = mode.id }
+    }
+
     suspend fun applyNetworkAutoSwitch(
         newActiveServerId: String?,
         newEnabledLibraryIds: Set<String>?,
@@ -1507,6 +1517,7 @@ class SettingsRepository internal constructor(
             catalogAutoCheckEnabled = snap.catalogAutoCheckEnabled,
             catalogUpdateInterval = snap.catalogUpdateInterval.id,
             catalogAutoApplyUpdates = snap.catalogAutoApplyUpdates,
+            catalogMirrorMode = snap.catalogMirrorMode.id,
             seederFreshnessHours = snap.seederFreshnessHours,
             playbackSpeed = snap.playbackSpeed,
             rewindSec = snap.rewindSec,
@@ -1685,6 +1696,7 @@ class SettingsRepository internal constructor(
                 prefs[Keys.CATALOG_AUTO_CHECK_ENABLED] = backup.catalogAutoCheckEnabled
                 prefs[Keys.CATALOG_UPDATE_INTERVAL] = CatalogUpdateInterval.fromId(backup.catalogUpdateInterval).id
                 prefs[Keys.CATALOG_AUTO_APPLY_UPDATES] = backup.catalogAutoApplyUpdates
+                prefs[Keys.CATALOG_MIRROR_MODE] = CatalogMirrorMode.fromId(backup.catalogMirrorMode).id
                 prefs[Keys.SEEDER_FRESHNESS_HOURS] = backup.seederFreshnessHours.coerceIn(1, 720)
                 prefs[Keys.PLAYBACK_SPEED] = backup.playbackSpeed.coerceIn(0.5f, 3.0f)
                 prefs[Keys.REWIND_SEC] = backup.rewindSec.coerceIn(1, 300)
