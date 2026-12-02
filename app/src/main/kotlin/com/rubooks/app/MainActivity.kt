@@ -744,6 +744,7 @@ private fun RuBooksRoot(viewModel: MainViewModel) {
                     onDownloadCoversOnly = viewModel::downloadCoversOnlyFromGitHub,
                     onDeleteCoversDb = viewModel::deleteCoversDb,
                     onToggleShowCovers = viewModel::setShowCovers,
+                    onToggleNetworkCoverBypass = viewModel::setNetworkCoverBypass,
                     onPreferredCoversQualityChange = viewModel::setPreferredCoversQuality,
                     onToggleCatalogAutoCheck = viewModel::setCatalogAutoCheckEnabled,
                     onCatalogUpdateIntervalChange = viewModel::setCatalogUpdateInterval,

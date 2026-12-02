@@ -145,6 +145,7 @@ fun SettingsNavRoot(
     onDownloadCoversOnly: () -> Unit,
     onDeleteCoversDb: () -> Unit,
     onToggleShowCovers: (Boolean) -> Unit,
+    onToggleNetworkCoverBypass: (Boolean) -> Unit = {},
     onPreferredCoversQualityChange: (com.rubooks.app.data.model.CoversQualityPreset) -> Unit = {},
     onToggleCatalogAutoCheck: (Boolean) -> Unit = {},
     onCatalogUpdateIntervalChange: (CatalogUpdateInterval) -> Unit = {},
@@ -494,6 +495,7 @@ fun SettingsNavRoot(
                 SettingsSection.GENERAL -> GeneralSettingsSubScreen(
                     settings = settings,
                     onToggleShowCovers = onToggleShowCovers,
+                    onToggleNetworkCoverBypass = onToggleNetworkCoverBypass,
                     onToggleWifiOnly = onToggleWifiOnly,
                     onSeederFreshnessChange = onSeederFreshnessChange,
                     onExportSettings = onExportSettings,

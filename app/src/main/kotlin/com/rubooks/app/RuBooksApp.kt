@@ -6,6 +6,7 @@ import com.rubooks.app.data.catalog.CatalogRepository
 import com.rubooks.app.data.catalog.CatalogUpdater
 import com.rubooks.app.data.catalog.CoversDbFetcher
 import com.rubooks.app.data.catalog.CoversDbKeyer
+import com.rubooks.app.data.catalog.NetworkCoverFetcher
 import com.rubooks.app.data.diagnostics.AppDebugLog
 import com.rubooks.app.data.library.LibraryScanner
 import com.rubooks.app.data.library.UserDatabase
@@ -36,6 +37,7 @@ class AppContainer(application: Application) {
             add(CoversDbFetcher.Factory(catalogRepository))
             add(SmbCoverKeyer())
             add(SmbCoverFetcher.Factory(application, settingsRepository, smbWatchClient))
+            add(NetworkCoverFetcher.Factory(settingsRepository))
         }
         .build()
     val torrentEngine = TorrentEngine(application, catalogRepository, userDatabase, settingsRepository)

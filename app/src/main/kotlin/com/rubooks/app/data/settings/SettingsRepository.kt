@@ -138,6 +138,7 @@ data class AppSettings(
     val smbCompletedPath: String = "",
     val homeSyncAutoCheck: Boolean = true,
     val showCovers: Boolean = true,
+    val networkCoverBypass: Boolean = true,
     val preferredCoversQuality: CoversQualityPreset = CoversQualityPreset.STANDARD,
     val catalogReleaseTag: String = "",
     val catalogAutoCheckEnabled: Boolean = true,
@@ -425,6 +426,7 @@ data class SettingsBackup(
     val homeWatchFolderLabel: String = "",
     val homeSyncAutoCheck: Boolean = true,
     val showCovers: Boolean = true,
+    val networkCoverBypass: Boolean = true,
     val preferredCoversQuality: String = CoversQualityPreset.STANDARD.id,
     val catalogAutoCheckEnabled: Boolean = true,
     val catalogUpdateInterval: String = CatalogUpdateInterval.MONTHLY.id,
@@ -493,6 +495,7 @@ class SettingsRepository internal constructor(
         val SMB_COMPLETED_PATH = stringPreferencesKey("smb_completed_path")
         val HOME_SYNC_AUTO_CHECK = booleanPreferencesKey("home_sync_auto_check")
         val SHOW_COVERS = booleanPreferencesKey("show_covers")
+        val NETWORK_COVER_BYPASS = booleanPreferencesKey("network_cover_bypass")
         val PREFERRED_COVERS_QUALITY = stringPreferencesKey("preferred_covers_quality")
         val CATALOG_RELEASE_TAG = stringPreferencesKey("catalog_release_tag")
         val CATALOG_AUTO_CHECK_ENABLED = booleanPreferencesKey("catalog_auto_check_enabled")
@@ -543,6 +546,7 @@ class SettingsRepository internal constructor(
             PLAYBACK_SPEED,
             WIFI_ONLY,
             SHOW_COVERS,
+            NETWORK_COVER_BYPASS,
         )
     }
 
@@ -688,6 +692,7 @@ class SettingsRepository internal constructor(
             smbCompletedPath = if (activeProfile != null && useProfileFields) activeProfile.completedPath else "",
             homeSyncAutoCheck = if (activeProfile != null && useProfileFields) activeProfile.autoCheckCompleted else (prefs[Keys.HOME_SYNC_AUTO_CHECK] ?: true),
             showCovers = prefs[Keys.SHOW_COVERS] ?: true,
+            networkCoverBypass = prefs[Keys.NETWORK_COVER_BYPASS] ?: true,
             preferredCoversQuality = CoversQualityPreset.fromId(prefs[Keys.PREFERRED_COVERS_QUALITY]),
             catalogReleaseTag = prefs[Keys.CATALOG_RELEASE_TAG] ?: "",
             catalogAutoCheckEnabled = prefs[Keys.CATALOG_AUTO_CHECK_ENABLED] ?: true,
@@ -1175,6 +1180,11 @@ class SettingsRepository internal constructor(
         store.edit { it[Keys.SHOW_COVERS] = enabled }
     }
 
+    suspend fun setNetworkCoverBypass(enabled: Boolean) {
+        ensureInitialized()
+        store.edit { it[Keys.NETWORK_COVER_BYPASS] = enabled }
+    }
+
     suspend fun setPreferredCoversQuality(preset: CoversQualityPreset) {
         ensureInitialized()
         store.edit { it[Keys.PREFERRED_COVERS_QUALITY] = preset.id }
@@ -1513,6 +1523,7 @@ class SettingsRepository internal constructor(
             homeWatchFolderLabel = snap.homeWatchFolderLabel,
             homeSyncAutoCheck = snap.homeSyncAutoCheck,
             showCovers = snap.showCovers,
+            networkCoverBypass = snap.networkCoverBypass,
             preferredCoversQuality = snap.preferredCoversQuality.id,
             catalogAutoCheckEnabled = snap.catalogAutoCheckEnabled,
             catalogUpdateInterval = snap.catalogUpdateInterval.id,
@@ -1692,6 +1703,7 @@ class SettingsRepository internal constructor(
                 prefs[Keys.WATCH_FOLDER_LABEL] = backup.homeWatchFolderLabel.trim()
                 prefs[Keys.HOME_SYNC_AUTO_CHECK] = backup.homeSyncAutoCheck
                 prefs[Keys.SHOW_COVERS] = backup.showCovers
+                prefs[Keys.NETWORK_COVER_BYPASS] = backup.networkCoverBypass
                 prefs[Keys.PREFERRED_COVERS_QUALITY] = CoversQualityPreset.fromId(backup.preferredCoversQuality).id
                 prefs[Keys.CATALOG_AUTO_CHECK_ENABLED] = backup.catalogAutoCheckEnabled
                 prefs[Keys.CATALOG_UPDATE_INTERVAL] = CatalogUpdateInterval.fromId(backup.catalogUpdateInterval).id

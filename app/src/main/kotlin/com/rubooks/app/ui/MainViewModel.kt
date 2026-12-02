@@ -797,6 +797,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch { container.settingsRepository.setShowCovers(enabled) }
     }
 
+    fun setNetworkCoverBypass(enabled: Boolean) {
+        viewModelScope.launch {
+            container.settingsRepository.setNetworkCoverBypass(enabled)
+            container.imageLoader.memoryCache?.clear()
+            container.imageLoader.diskCache?.clear()
+            refreshCatalogLinkedUi()
+        }
+    }
+
     fun setPreferredCoversQuality(preset: CoversQualityPreset) {
         viewModelScope.launch {
             container.settingsRepository.setPreferredCoversQuality(preset)

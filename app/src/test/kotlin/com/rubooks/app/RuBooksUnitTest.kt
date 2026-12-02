@@ -2314,4 +2314,21 @@ class RuBooksUnitTest {
         val invalidBook = validBook.copy(topicId = "abc")
         assertNull(invalidBook.topicPageUrl)
     }
+
+    @Test
+    fun networkCoverFetcher_parsesContentRangeAndDetectsImageMagic() {
+        assertEquals(37952, com.rubooks.app.data.catalog.NetworkCoverFetcher.parseContentRangeTotal("bytes 0-10239/37952"))
+        assertNull(com.rubooks.app.data.catalog.NetworkCoverFetcher.parseContentRangeTotal("bytes 0-10239/*"))
+        assertNull(com.rubooks.app.data.catalog.NetworkCoverFetcher.parseContentRangeTotal(null))
+
+        val jpeg = ByteArray(256).apply {
+            this[0] = 0xFF.toByte()
+            this[1] = 0xD8.toByte()
+            this[2] = 0xFF.toByte()
+        }
+        assertEquals("image/jpeg", com.rubooks.app.data.catalog.NetworkCoverFetcher.detectMimeType(jpeg))
+
+        val htmlBytes = ("<html><body><h1>404 Not Found</h1></body></html>" + " ".repeat(120)).encodeToByteArray()
+        assertNull(com.rubooks.app.data.catalog.NetworkCoverFetcher.detectMimeType(htmlBytes, "image/jpeg"))
+    }
 }

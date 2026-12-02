@@ -994,6 +994,7 @@ fun TorrentSettingsSubScreen(
 fun GeneralSettingsSubScreen(
     settings: AppSettings,
     onToggleShowCovers: (Boolean) -> Unit,
+    onToggleNetworkCoverBypass: (Boolean) -> Unit = {},
     onToggleWifiOnly: (Boolean) -> Unit,
     onSeederFreshnessChange: (Int) -> Unit,
     onExportSettings: () -> Unit,
@@ -1031,6 +1032,33 @@ fun GeneralSettingsSubScreen(
                             )
                         }
                         Switch(checked = settings.showCovers, onCheckedChange = onToggleShowCovers)
+                    }
+
+                    if (settings.showCovers) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { onToggleNetworkCoverBypass(!settings.networkCoverBypass) },
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Checkbox(
+                                checked = settings.networkCoverBypass,
+                                onCheckedChange = onToggleNetworkCoverBypass,
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Докачивать недостающие обложки по сети (обход 16 КБ)",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontWeight = FontWeight.Medium,
+                                )
+                                Text(
+                                    text = "Если обложки нет в базе covers.db, загружать её чанками по 10 КБ с Referer (помогает для fastpic.org)",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
                     }
 
                     HorizontalDivider()
