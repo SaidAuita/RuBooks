@@ -1,4 +1,4 @@
-﻿param(
+param(
     [string]$DestDir = "w:\_CODE_BIG\Audiobook_base",
     [string]$JabookRoot = "c:\_CODE\Android\jabook",
     [string]$RuBooksScriptsDir = "c:\_CODE\Android\RuBooks\scripts",
@@ -60,6 +60,7 @@ Copy-Item -Recurse -Force $srcExt $dstExt
 # Copy scripts
 Copy-Item -Force (Join-Path $RuBooksScriptsDir "build_monthly_update.py") (Join-Path $DestDir "scripts\build_monthly_update.py")
 Copy-Item -Force (Join-Path $RuBooksScriptsDir "package_catalog_release.py") (Join-Path $DestDir "scripts\package_catalog_release.py")
+Copy-Item -Force (Join-Path $RuBooksScriptsDir "publish_huggingface.py") (Join-Path $DestDir "scripts\publish_huggingface.py")
 Copy-Item -Force (Join-Path $RuBooksScriptsDir "Publish_Monthly_Update.bat") (Join-Path $DestDir "Publish_Monthly_Update.bat")
 
 # Write standalone Update_New_Books.bat (strictly UTF-8 without BOM + CRLF for cmd.exe)

@@ -306,6 +306,7 @@ def build_monthly_patch(
     force_cumulative: bool,
     publish: bool,
     repo: str,
+    hf_repo: str,
     dry_run: bool,
 ) -> dict:
     src_db = catalog_dir / "jabook_catalog.db"
@@ -577,6 +578,15 @@ def build_monthly_patch(
     if publish:
         publish_updates_release(repo=repo, patches_dir=patches_dir, manifest=manifest, obsolete_assets=obsolete_assets)
 
+    if hf_repo:
+        from huggingface_hub import HfApi
+        from publish_huggingface import resolve_repo_id, upload_updates
+
+        api = HfApi()
+        resolved_hf = resolve_repo_id(api, "" if hf_repo == "auto" else hf_repo, "RuBooks-Catalog")
+        api.create_repo(repo_id=resolved_hf, repo_type="dataset", private=False, exist_ok=True)
+        upload_updates(api, resolved_hf, patches_dir, manifest, obsolete_assets, token=None)
+
     return manifest
 
 
@@ -624,6 +634,7 @@ def main() -> None:
     parser.add_argument("--init-watermark", action="store_true", help="Зафиксировать текущее состояние как базовую точку без создания патча")
     parser.add_argument("--publish", action="store_true", help="Опубликовать в GitHub release UPDATES")
     parser.add_argument("--repo", default="SaidAuita/RuBooks", help="GitHub репозиторий")
+    parser.add_argument("--hf-repo", default="", help="Зеркало Hugging Face Dataset (например user/RuBooks-Catalog или 'auto')")
     parser.add_argument("--dry-run", action="store_true", help="Не обновлять export_watermark.db")
     args = parser.parse_args()
 
@@ -645,6 +656,7 @@ def main() -> None:
         force_cumulative=args.cumulative,
         publish=args.publish,
         repo=args.repo,
+        hf_repo=args.hf_repo.strip(),
         dry_run=args.dry_run,
     )
     print(f"Готово за {time.monotonic() - t0:.1f}s. Активных патчей в манифесте: {len(manifest.get('patches', []))}")
