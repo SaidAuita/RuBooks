@@ -45,6 +45,7 @@ class CatalogRepository(private val context: Context) {
     private var activeDbFile: File? = null
     private var activeCoversDbFile: File? = null
     private var hasDetailsTable: Boolean = false
+    private var hasDetailsUpdatedAt: Boolean = false
     private var hasMetaTable: Boolean = false
     private var lastError: String? = null
     @Volatile
@@ -264,6 +265,7 @@ class CatalogRepository(private val context: Context) {
                 SQLiteDatabase.OPEN_READONLY or SQLiteDatabase.NO_LOCALIZED_COLLATORS,
             )
             hasDetailsTable = checkTableExists(opened, "topic_details")
+            hasDetailsUpdatedAt = hasDetailsTable && checkColumnExists(opened, "topic_details", "details_updated_at")
             hasMetaTable = checkTableExists(opened, "catalog_meta")
             activeDbFile = file
             lastError = null
@@ -281,6 +283,18 @@ class CatalogRepository(private val context: Context) {
             "SELECT name FROM sqlite_master WHERE type='table' AND name=?",
             arrayOf(tableName),
         ).use { cursor -> cursor.moveToFirst() }
+    }
+
+    private fun checkColumnExists(database: SQLiteDatabase, tableName: String, columnName: String): Boolean {
+        return database.rawQuery("PRAGMA table_info($tableName)", null).use { cursor ->
+            val nameIdx = cursor.getColumnIndex("name")
+            while (cursor.moveToNext()) {
+                if (nameIdx >= 0 && cursor.getString(nameIdx).equals(columnName, ignoreCase = true)) {
+                    return@use true
+                }
+            }
+            false
+        }
     }
 
     suspend fun reload() = withContext(Dispatchers.IO) {
@@ -847,7 +861,8 @@ class CatalogRepository(private val context: Context) {
             }
 
             val whereSql = if (whereClauses.isEmpty()) "1=1" else whereClauses.joinToString(" AND ")
-            val orderSql = buildOrderSql(sortOrder, sortAscending, hasDetailsTable)
+            val orderSql = buildOrderSql(sortOrder, sortAscending, hasDetailsTable, hasDetailsUpdatedAt)
+            val nowMs = System.currentTimeMillis()
 
             val needDetailsJoinForCount = hasDetailsTable && tokens.isNotEmpty() &&
                 (searchScope == CatalogSearchScope.ALL || searchScope == CatalogSearchScope.PERFORMER)
@@ -867,6 +882,7 @@ class CatalogRepository(private val context: Context) {
                 }
             }
 
+            val detailsUpdatedAtExpr = if (hasDetailsUpdatedAt) "COALESCE(d.details_updated_at, 0)" else "0"
             val sql = if (hasDetailsTable) {
                 """
                 SELECT c.topic_id, c.title, c.author, c.category, c.size, c.seeders, c.leechers,
@@ -874,7 +890,7 @@ class CatalogRepository(private val context: Context) {
                        COALESCE(d.performer, ''), COALESCE(d.series, ''), COALESCE(d.genres, ''),
                        COALESCE(d.duration, ''), COALESCE(d.bitrate, ''), COALESCE(d.audio_codec, ''),
                        COALESCE(d.description, ''), d.downloads, COALESCE(d.registered, ''),
-                       COALESCE(d.raw_title, '')
+                       COALESCE(d.raw_title, ''), $detailsUpdatedAtExpr
                 FROM cached_topics c
                 LEFT JOIN topic_details d ON d.topic_id = c.topic_id
                 WHERE $whereSql
@@ -885,7 +901,7 @@ class CatalogRepository(private val context: Context) {
                 """
                 SELECT c.topic_id, c.title, c.author, c.category, c.size, c.seeders, c.leechers,
                        c.magnet_url, c.torrent_url, c.cover_url,
-                       '', '', '', '', '', '', '', NULL, '', ''
+                       '', '', '', '', '', '', '', NULL, '', '', 0
                 FROM cached_topics c
                 WHERE $whereSql
                 ORDER BY $orderSql
@@ -901,6 +917,8 @@ class CatalogRepository(private val context: Context) {
                     val description = cursor.getString(16)
                     val registered = cursor.getString(18)
                     val rawTitle = cursor.getString(19)
+                    val detailsUpdatedAtMs = cursor.getLong(20)
+                    val formattedRegistered = formatRegistered(registered, detailsUpdatedAtMs, nowMs)
                     result.add(
                         CatalogBook(
                             topicId = topicId,
@@ -923,8 +941,8 @@ class CatalogRepository(private val context: Context) {
                             audioCodec = cursor.getString(15),
                             description = formatDescription(description),
                             downloadsCount = if (cursor.isNull(17)) null else cursor.getInt(17),
-                            registered = formatRegistered(registered),
-                            releaseYear = extractFourDigitYear(rawTitle, description, registered),
+                            registered = formattedRegistered,
+                            releaseYear = extractFourDigitYear(rawTitle, description, formattedRegistered),
                         ),
                     )
                 }
@@ -936,6 +954,8 @@ class CatalogRepository(private val context: Context) {
     suspend fun getBookById(topicId: String): CatalogBook? = withContext(Dispatchers.IO) {
         dbMutex.withLock {
             val database = ensureOpenLocked() ?: return@withContext null
+            val nowMs = System.currentTimeMillis()
+            val detailsUpdatedAtExpr = if (hasDetailsUpdatedAt) "COALESCE(d.details_updated_at, 0)" else "0"
             val sql = if (hasDetailsTable) {
                 """
                 SELECT c.topic_id, c.title, c.author, c.category, c.size, c.seeders, c.leechers,
@@ -943,7 +963,7 @@ class CatalogRepository(private val context: Context) {
                        COALESCE(d.performer, ''), COALESCE(d.series, ''), COALESCE(d.genres, ''),
                        COALESCE(d.duration, ''), COALESCE(d.bitrate, ''), COALESCE(d.audio_codec, ''),
                        COALESCE(d.description, ''), d.downloads, COALESCE(d.registered, ''),
-                       COALESCE(d.raw_title, '')
+                       COALESCE(d.raw_title, ''), $detailsUpdatedAtExpr
                 FROM cached_topics c
                 LEFT JOIN topic_details d ON d.topic_id = c.topic_id
                 WHERE c.topic_id = ?
@@ -953,7 +973,7 @@ class CatalogRepository(private val context: Context) {
                 """
                 SELECT c.topic_id, c.title, c.author, c.category, c.size, c.seeders, c.leechers,
                        c.magnet_url, c.torrent_url, c.cover_url,
-                       '', '', '', '', '', '', '', NULL, '', ''
+                       '', '', '', '', '', '', '', NULL, '', '', 0
                 FROM cached_topics c
                 WHERE c.topic_id = ?
                 LIMIT 1
@@ -965,6 +985,8 @@ class CatalogRepository(private val context: Context) {
                 val description = cursor.getString(16)
                 val registered = cursor.getString(18)
                 val rawTitle = cursor.getString(19)
+                val detailsUpdatedAtMs = cursor.getLong(20)
+                val formattedRegistered = formatRegistered(registered, detailsUpdatedAtMs, nowMs)
                 CatalogBook(
                     topicId = cursor.getString(0),
                     title = cursor.getString(1),
@@ -986,8 +1008,8 @@ class CatalogRepository(private val context: Context) {
                     audioCodec = cursor.getString(15),
                     description = formatDescription(description),
                     downloadsCount = if (cursor.isNull(17)) null else cursor.getInt(17),
-                    registered = formatRegistered(registered),
-                    releaseYear = extractFourDigitYear(rawTitle, description, registered),
+                    registered = formattedRegistered,
+                    releaseYear = extractFourDigitYear(rawTitle, description, formattedRegistered),
                 )
             }
         }
@@ -1000,6 +1022,8 @@ class CatalogRepository(private val context: Context) {
         dbMutex.withLock {
             val database = ensureOpenLocked() ?: return@withContext null
             if (!hasDetailsTable) return@withContext null
+            val nowMs = System.currentTimeMillis()
+            val detailsUpdatedAtExpr = if (hasDetailsUpdatedAt) "COALESCE(d.details_updated_at, 0)" else "0"
             val sql = """
                 SELECT c.topic_id,
                        COALESCE(NULLIF(d.raw_title, ''), c.title),
@@ -1008,7 +1032,8 @@ class CatalogRepository(private val context: Context) {
                        COALESCE(d.genres, ''),
                        COALESCE(d.series, ''),
                        COALESCE(d.performer, ''),
-                       COALESCE(d.audio_codec, '')
+                       COALESCE(d.audio_codec, ''),
+                       $detailsUpdatedAtExpr
                 FROM cached_topics c
                 LEFT JOIN topic_details d ON d.topic_id = c.topic_id
                 WHERE c.topic_id = ?
@@ -1020,7 +1045,7 @@ class CatalogRepository(private val context: Context) {
                     topicId = cursor.getString(0),
                     rawTitle = cursor.getString(1),
                     rawDescription = cursor.getString(2),
-                    registered = cursor.getString(3),
+                    registered = formatRegistered(cursor.getString(3), cursor.getLong(8), nowMs),
                     genres = cursor.getString(4),
                     series = cursor.getString(5),
                     performer = cursor.getString(6),
@@ -1252,6 +1277,7 @@ class CatalogRepository(private val context: Context) {
             sortOrder: SortOrder,
             sortAscending: Boolean,
             hasDetailsTable: Boolean = true,
+            hasDetailsUpdatedAt: Boolean = false,
         ): String {
             val dir = if (sortAscending) "ASC" else "DESC"
             return when (sortOrder) {
@@ -1261,7 +1287,15 @@ class CatalogRepository(private val context: Context) {
                 SortOrder.RECENT -> if (hasDetailsTable) {
                     val ageExpr = buildRegisteredAgeMinutesSql("d.registered")
                     val ageDir = if (sortAscending) "DESC" else "ASC"
-                    "CASE WHEN ($ageExpr) > 0 THEN 0 ELSE 1 END ASC, ($ageExpr) $ageDir, CAST(c.topic_id AS INTEGER) $dir"
+                    if (hasDetailsUpdatedAt) {
+                        val parsedMinExpr = "(CASE WHEN COALESCE(d.details_updated_at, 0) > 100000000000 THEN d.details_updated_at / 60000 ELSE COALESCE(d.details_updated_at, 0) / 60 END)"
+                        val originDir = if (sortAscending) "ASC" else "DESC"
+                        "CASE WHEN COALESCE(d.details_updated_at, 0) > 0 AND ($ageExpr) > 0 THEN 0 WHEN ($ageExpr) > 0 THEN 1 ELSE 2 END ASC, " +
+                            "CASE WHEN COALESCE(d.details_updated_at, 0) > 0 AND ($ageExpr) > 0 THEN ($parsedMinExpr - ($ageExpr)) ELSE 0 END $originDir, " +
+                            "($ageExpr) $ageDir, CAST(c.topic_id AS INTEGER) $dir"
+                    } else {
+                        "CASE WHEN ($ageExpr) > 0 THEN 0 ELSE 1 END ASC, ($ageExpr) $ageDir, CAST(c.topic_id AS INTEGER) $dir"
+                    }
                 } else {
                     "CAST(c.topic_id AS INTEGER) $dir"
                 }
@@ -1323,6 +1357,7 @@ class CatalogRepository(private val context: Context) {
                 (CASE
                   WHEN $s1 LIKE 'год%' OR $s1 LIKE 'лет%' THEN 525600
                   WHEN $s1 LIKE 'месяц%' THEN 43200
+                  WHEN $s1 LIKE 'недел%' THEN 10080
                   WHEN $s1 LIKE 'ден%' OR $s1 LIKE 'дня%' OR $s1 LIKE 'дне%' THEN 1440
                   WHEN $s1 LIKE 'час%' THEN 60
                   WHEN $s1 LIKE 'мин%' THEN 1
@@ -1332,6 +1367,7 @@ class CatalogRepository(private val context: Context) {
             val m2 = """
                 (CASE
                   WHEN $u2Rest LIKE 'месяц%' THEN 43200
+                  WHEN $u2Rest LIKE 'недел%' THEN 10080
                   WHEN $u2Rest LIKE 'ден%' OR $u2Rest LIKE 'дня%' OR $u2Rest LIKE 'дне%' THEN 1440
                   WHEN $u2Rest LIKE 'час%' THEN 60
                   WHEN $u2Rest LIKE 'мин%' THEN 1
@@ -1355,14 +1391,100 @@ class CatalogRepository(private val context: Context) {
             return full.toString()
         }
 
-        internal fun formatRegistered(raw: String): String {
+        internal fun normalizeEpochMillis(rawTimestamp: Long): Long = when {
+            rawTimestamp <= 0L -> 0L
+            rawTimestamp < 100_000_000_000L -> rawTimestamp * 1000L
+            else -> rawTimestamp
+        }
+
+        internal fun parseRegisteredAgeMinutes(raw: String): Long? {
+            val text = raw.trim()
+            if (text.isEmpty()) return null
+            if (Regex("^\\d{1,2}-[А-Яа-яA-Za-z]+-\\d{2,4}").containsMatchIn(text)) return null
+            val matches = Regex("(\\d+)\\s*([А-Яа-яA-Za-z]+\\.?)").findAll(text).toList()
+            if (matches.isEmpty()) return null
+            var totalMinutes = 0L
+            var matchedAnyUnit = false
+            for (m in matches) {
+                val value = m.groupValues[1].toLongOrNull() ?: continue
+                val unit = m.groupValues[2].lowercase()
+                val mult = when {
+                    unit.startsWith("год") || unit.startsWith("лет") -> 525_600L
+                    unit.startsWith("месяц") -> 43_200L
+                    unit.startsWith("недел") -> 10_080L
+                    unit.startsWith("ден") || unit.startsWith("дня") || unit.startsWith("дне") -> 1_440L
+                    unit.startsWith("час") -> 60L
+                    unit.startsWith("мин") -> 1L
+                    unit.startsWith("сек") -> 0L
+                    else -> continue
+                }
+                totalMinutes += value * mult
+                matchedAnyUnit = true
+            }
+            return if (matchedAnyUnit) totalMinutes else null
+        }
+
+        private fun pluralRu(n: Long, one: String, few: String, many: String): String {
+            val mod100 = n % 100L
+            val mod10 = n % 10L
+            return when {
+                mod100 in 11L..19L -> many
+                mod10 == 1L -> one
+                mod10 in 2L..4L -> few
+                else -> many
+            }
+        }
+
+        internal fun formatElapsedAge(totalMinutes: Long): String {
+            if (totalMinutes < 1L) return "меньше минуты"
+            if (totalMinutes < 60L) return "$totalMinutes мин."
+            if (totalMinutes < 1_440L) {
+                val hours = totalMinutes / 60L
+                val mins = totalMinutes % 60L
+                val hText = "$hours ${pluralRu(hours, "час", "часа", "часов")}"
+                return if (mins > 0L) "$hText $mins мин." else hText
+            }
+            if (totalMinutes < 43_200L) {
+                val days = totalMinutes / 1_440L
+                val hours = (totalMinutes % 1_440L) / 60L
+                val dText = "$days ${pluralRu(days, "день", "дня", "дней")}"
+                return if (hours > 0L) "$dText $hours ${pluralRu(hours, "час", "часа", "часов")}" else dText
+            }
+            if (totalMinutes < 518_400L) {
+                val months = totalMinutes / 43_200L
+                val days = (totalMinutes % 43_200L) / 1_440L
+                val mText = "$months ${pluralRu(months, "месяц", "месяца", "месяцев")}"
+                return if (days > 0L) "$mText $days ${pluralRu(days, "день", "дня", "дней")}" else mText
+            }
+            val years = if (totalMinutes < 525_600L) 1L else totalMinutes / 525_600L
+            val months = if (totalMinutes < 525_600L) 0L else ((totalMinutes % 525_600L) / 43_200L).coerceAtMost(11L)
+            val yText = "$years ${pluralRu(years, "год", "года", "лет")}"
+            return if (months > 0L) "$yText $months ${pluralRu(months, "месяц", "месяца", "месяцев")}" else yText
+        }
+
+        internal fun formatRegistered(
+            raw: String,
+            detailsUpdatedAtMs: Long = 0L,
+            nowMillis: Long = System.currentTimeMillis(),
+        ): String {
             val text = raw.trim()
             if (text.isEmpty()) return ""
             // Convert DD-Ммм-YY -> DD-Ммм-YYYY (e.g. 21-Май-05 -> 21-Май-2005)
-            return Regex("(\\d{1,2}-[А-Яа-яA-Za-z]+-)(\\d{2})(?!\\d)").replace(text) { m ->
+            val expandedDate = Regex("(\\d{1,2}-[А-Яа-яA-Za-z]+-)(\\d{2})(?!\\d)").replace(text) { m ->
                 val y = m.groupValues[2].toIntOrNull() ?: return@replace m.value
                 "${m.groupValues[1]}${expandTwoDigitYear(y)}"
             }
+            val parsedAtMs = normalizeEpochMillis(detailsUpdatedAtMs)
+            if (parsedAtMs > 0L && nowMillis > parsedAtMs) {
+                val parsedAgeMinutes = parseRegisteredAgeMinutes(text)
+                if (parsedAgeMinutes != null) {
+                    val elapsedMinutes = (nowMillis - parsedAtMs) / 60_000L
+                    if (elapsedMinutes > 0L) {
+                        return formatElapsedAge(parsedAgeMinutes + elapsedMinutes)
+                    }
+                }
+            }
+            return expandedDate
         }
 
         internal fun extractFourDigitYear(rawTitle: String, description: String, registered: String): String {

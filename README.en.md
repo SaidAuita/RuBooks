@@ -51,7 +51,10 @@ To avoid typing IP addresses, UNC paths, and templates on a phone keyboard:
 
 ---
 
-## What's New (in v1.52)
+## What's New (in v1.53)
+
+* **Dynamic Torrent Age & Scrape-Time-Aware Recency Sorting (`v1.53`)**:
+  * relative release age (**`Раздача: ...`**) and **Recent** sorting now compute actual elapsed time from each topic's scrape timestamp (`details_updated_at`) to the **current time**, so fresh torrents age dynamically instead of freezing at parse time;
 
 * **Link Existing SMB Audiobooks to Torrents (`∞`) & Library Seed Recovery**:
   * unlinked books on a server SMB share display an **`∞`** ("Link to torrent") button — verifies size, narrator, and file list against the catalog and attaches the torrent on qBittorrent / Synology without re-downloading;
@@ -83,7 +86,7 @@ To avoid typing IP addresses, UNC paths, and templates on a phone keyboard:
 
 ## Installation & Quick Start
 
-1. Download **`RuBooks-v1.52.apk`** from [GitHub Releases](https://github.com/SaidAuita/RuBooks/releases) and install it on Android 11+ (built-in updater in **Settings → About** handles subsequent updates automatically).
+1. Download **`RuBooks-v1.53.apk`** from [GitHub Releases](https://github.com/SaidAuita/RuBooks/releases) and install it on Android 11+ (built-in updater in **Settings → About** handles subsequent updates automatically).
 2. Run the initial setup wizard to pick your download folder and optionally connect a server or use **Phone only** mode.
 3. On the **Catalog** tab, download **`Catalog DB + Covers`** (or DB only) directly from Releases, or import `.db` files manually via USB/SMB.
 

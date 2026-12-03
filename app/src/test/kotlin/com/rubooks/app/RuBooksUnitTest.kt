@@ -227,9 +227,49 @@ class RuBooksUnitTest {
         assertTrue(recentDesc.contains("ASC, CAST(c.topic_id AS INTEGER) DESC"))
         val recentAsc = CatalogRepository.buildOrderSql(SortOrder.RECENT, sortAscending = true, hasDetailsTable = true)
         assertTrue(recentAsc.contains("DESC, CAST(c.topic_id AS INTEGER) ASC"))
+        val recentOriginDesc = CatalogRepository.buildOrderSql(
+            SortOrder.RECENT,
+            sortAscending = false,
+            hasDetailsTable = true,
+            hasDetailsUpdatedAt = true,
+        )
+        assertTrue(recentOriginDesc.contains("d.details_updated_at"))
+        assertTrue(recentOriginDesc.contains("END DESC, ("))
         val perfAsc = CatalogRepository.buildOrderSql(SortOrder.PERFORMER, sortAscending = true)
         assertTrue(perfAsc.contains("COALESCE(d.performer, '') COLLATE NOCASE ASC"))
         assertTrue(perfAsc.contains("CAST(c.topic_id AS INTEGER) DESC"))
+    }
+
+    @Test
+    fun `formatRegistered adjusts relative torrent age from details_updated_at`() {
+        assertEquals(33L, CatalogRepository.parseRegisteredAgeMinutes("33 мин."))
+        assertEquals(135L, CatalogRepository.parseRegisteredAgeMinutes("2 часа 15 мин."))
+        assertEquals(2L * 1440L + 16L * 60L, CatalogRepository.parseRegisteredAgeMinutes("2 дня 16 часов"))
+        assertEquals(5L * 525_600L + 7L * 43_200L, CatalogRepository.parseRegisteredAgeMinutes("5 лет 7 месяцев"))
+        assertEquals(null, CatalogRepository.parseRegisteredAgeMinutes("21-Май-05"))
+
+        val parsedMs = 1_796_200_000_000L
+        // +9 hours since parse -> 33 min becomes 9 hours 33 min
+        assertEquals(
+            "9 часов 33 мин.",
+            CatalogRepository.formatRegistered("33 мин.", parsedMs, parsedMs + 9L * 60L * 60_000L),
+        )
+        // Seconds timestamp normalized + 3 days 2 hours since parse
+        val parsedSec = parsedMs / 1000L
+        assertEquals(
+            "3 дня 2 часа",
+            CatalogRepository.formatRegistered("33 мин.", parsedSec, parsedMs + (3L * 24L + 1L) * 60L * 60_000L + 30L * 60_000L),
+        )
+        // Phone clock behind parse time -> keep original value without shrinking
+        assertEquals(
+            "33 мин.",
+            CatalogRepository.formatRegistered("33 мин.", parsedMs, parsedMs - 10L * 60_000L),
+        )
+        // Explicit date stays expanded rather than rewritten as elapsed duration
+        assertEquals(
+            "21-Май-2005",
+            CatalogRepository.formatRegistered("21-Май-05", parsedMs, parsedMs + 10L * 86_400_000L),
+        )
     }
 
     @Test
