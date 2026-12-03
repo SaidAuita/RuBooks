@@ -164,7 +164,7 @@ fun CatalogScreen(
         OutlinedTextField(
             value = query,
             onValueChange = onQueryChange,
-            placeholder = { Text("Поиск книги, автора или чтеца...") },
+            placeholder = { Text("Книга, автор, чтец...", maxLines = 1) },
             leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
             trailingIcon = {
                 if (query.isNotEmpty()) {
