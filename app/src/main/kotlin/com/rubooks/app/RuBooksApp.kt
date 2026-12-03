@@ -17,7 +17,9 @@ import com.rubooks.app.data.torrent.SmbCoverFetcher
 import com.rubooks.app.data.torrent.SmbCoverKeyer
 import com.rubooks.app.data.torrent.SmbWatchClient
 import com.rubooks.app.data.torrent.WatchFolderExporter
+import com.rubooks.app.data.torrents.BookToServerUploader
 import com.rubooks.app.data.torrents.QBittorrentAdapter
+import com.rubooks.app.data.torrents.RemoteTorrentLinker
 import com.rubooks.app.data.torrents.SynologyDownloadStationAdapter
 import com.rubooks.app.data.torrents.TorrentClientAdapter
 import com.rubooks.app.data.torrents.TorrentClientType
@@ -63,22 +65,36 @@ class AppContainer(application: Application) {
             }
         },
         catalogBookLookup = { localBook ->
-            catalogRepository.findBestMatchForLocalBook(
+            val firstAudio = localBook.chapters.firstOrNull()?.filePath
+            val isSmb = !firstAudio.isNullOrBlank() && com.rubooks.app.data.torrent.SmbStreamUri.isSmbUri(firstAudio)
+            val effectiveFolder = if (isSmb) {
+                val smbFileDir = com.rubooks.app.data.torrent.SmbStreamUri.parseRelativePath(firstAudio)
+                    ?.replace('/', '\\')
+                    ?.substringBeforeLast('\\', "")
+                    .orEmpty()
+                if (smbFileDir.length > localBook.folderPath.length) smbFileDir else localBook.folderPath
+            } else {
+                localBook.folderPath
+            }
+            localBook.matchedTopicId?.takeIf { it.isNotBlank() }?.let { tid ->
+                catalogRepository.getBookById(tid)
+            } ?: catalogRepository.findBestMatchForLocalBook(
                 title = localBook.title,
                 author = localBook.author,
-                folderPath = localBook.folderPath,
-            ) ?: run {
-                val firstAudio = localBook.chapters.firstOrNull()?.filePath
+                folderPath = effectiveFolder,
+            ) ?: if (!isSmb && !firstAudio.isNullOrBlank()) {
                 val (tagAuthor, tagAlbum) = com.rubooks.app.data.library.EmbeddedCoverExtractor.readAudioMetadataHint(firstAudio)
                 if (tagAuthor.isNotBlank() || tagAlbum.isNotBlank()) {
                     catalogRepository.findBestMatchForLocalBook(
                         title = tagAlbum.ifBlank { localBook.title },
                         author = tagAuthor.ifBlank { localBook.author },
-                        folderPath = localBook.folderPath,
+                        folderPath = effectiveFolder,
                     )
                 } else {
                     null
                 }
+            } else {
+                null
             }
         },
     )
@@ -120,6 +136,28 @@ class AppContainer(application: Application) {
         userDatabase = userDatabase,
         smbWatchClient = smbWatchClient,
         torrentEngine = torrentEngine,
+        adapterProvider = ::torrentClientAdapter,
+    )
+
+    val bookToServerUploader = BookToServerUploader(
+        context = application,
+        settingsRepository = settingsRepository,
+        catalogRepository = catalogRepository,
+        userDatabase = userDatabase,
+        smbWatchClient = smbWatchClient,
+        torrentEngine = torrentEngine,
+        watchFolderExporter = watchFolderExporter,
+        torrentStorageManager = torrentStorageManager,
+        adapterProvider = ::torrentClientAdapter,
+    )
+
+    val remoteTorrentLinker = RemoteTorrentLinker(
+        settingsRepository = settingsRepository,
+        catalogRepository = catalogRepository,
+        userDatabase = userDatabase,
+        smbWatchClient = smbWatchClient,
+        torrentEngine = torrentEngine,
+        torrentStorageManager = torrentStorageManager,
         adapterProvider = ::torrentClientAdapter,
     )
 }

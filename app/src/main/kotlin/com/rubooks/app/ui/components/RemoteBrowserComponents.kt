@@ -20,6 +20,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.rounded.ViewList
 import androidx.compose.material.icons.rounded.AccountTree
+import androidx.compose.material.icons.rounded.AllInclusive
 import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.CheckCircle
@@ -407,6 +408,8 @@ fun RemoteBookActionRow(
     onCopyRemoteBook: () -> Unit,
     onGoToPhone: () -> Unit,
     onCancelCopy: (() -> Unit)? = null,
+    isLinkedToTorrent: Boolean = false,
+    onLinkTorrent: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val isDark = isSystemInDarkTheme()
@@ -414,6 +417,7 @@ fun RemoteBookActionRow(
     Row(
         modifier = modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
         OutlinedButton(
             onClick = onPlayRemoteBook,
@@ -469,6 +473,19 @@ fun RemoteBookActionRow(
                 }
             }
         }
+        if (onLinkTorrent != null && !isLinkedToTorrent) {
+            IconButton(
+                onClick = onLinkTorrent,
+                modifier = Modifier.size(34.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.AllInclusive,
+                    contentDescription = "Привязать к раздаче",
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(20.dp),
+                )
+            }
+        }
     }
 }
 
@@ -480,6 +497,8 @@ fun RemoteBookCard(
     onCopyRemoteBook: () -> Unit,
     onGoToPhone: () -> Unit,
     onCancelCopy: (() -> Unit)? = null,
+    isLinkedToTorrent: Boolean = false,
+    onLinkTorrent: (() -> Unit)? = null,
 ) {
     val activeCopyJob = job?.takeIf { !it.isFinished && it.errorMessage == null }
     val isCopying = activeCopyJob != null
@@ -560,6 +579,8 @@ fun RemoteBookCard(
                 onCopyRemoteBook = onCopyRemoteBook,
                 onGoToPhone = onGoToPhone,
                 onCancelCopy = onCancelCopy,
+                isLinkedToTorrent = isLinkedToTorrent,
+                onLinkTorrent = onLinkTorrent,
             )
         }
     }

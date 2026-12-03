@@ -25,6 +25,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.MenuBook
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.AllInclusive
 import androidx.compose.material.icons.rounded.Clear
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Edit
@@ -141,6 +142,7 @@ fun TorrentStorageSettingsScreen(
     onToggleAutoSwitch: (Boolean) -> Unit = {},
     onRunAutoSwitchNow: () -> Unit = {},
     onOpenShelvesAndLegacy: () -> Unit = {},
+    onOpenBatchTorrentLink: () -> Unit = {},
 ) {
     var selectedSubTab by rememberSaveable { mutableIntStateOf(0) }
     var editingProfile by remember { mutableStateOf<ManagedServerProfile?>(null) }
@@ -239,6 +241,7 @@ fun TorrentStorageSettingsScreen(
                 onToggleAutoSwitch = onToggleAutoSwitch,
                 onRunAutoSwitchNow = onRunAutoSwitchNow,
                 onOpenShelvesAndLegacy = onOpenShelvesAndLegacy,
+                onOpenBatchTorrentLink = onOpenBatchTorrentLink,
             )
             else -> PathTemplateConstructorTab(
                 settings = settings,
@@ -1119,6 +1122,7 @@ private fun ManagedServersTab(
     onToggleAutoSwitch: (Boolean) -> Unit = {},
     onRunAutoSwitchNow: () -> Unit = {},
     onOpenShelvesAndLegacy: () -> Unit = {},
+    onOpenBatchTorrentLink: () -> Unit = {},
 ) {
     val isDark = isSystemInDarkTheme()
     val scope = rememberCoroutineScope()
@@ -1232,6 +1236,39 @@ private fun ManagedServersTab(
                         }
                         OutlinedButton(onClick = onRunAutoSwitchNow) {
                             Text("Определить сеть сейчас")
+                        }
+                    }
+                }
+            }
+        }
+
+        if (settings.activeManagedServer != null) {
+            item {
+                Card(
+                    shape = RoundedCornerShape(16.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)),
+                ) {
+                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Icon(Icons.Rounded.AllInclusive, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                            Text(
+                                text = "Восстановление раздач по библиотеке",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                        Text(
+                            text = "Ищет в каталоге RuTracker точные совпадения по размеру и файлам для старых книг на сервере «${settings.activeManagedServer?.name}» и подключает их к раздаче без перекачивания.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        OutlinedButton(onClick = onOpenBatchTorrentLink) {
+                            Icon(Icons.Rounded.AllInclusive, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Запустить проверку библиотеки")
                         }
                     }
                 }

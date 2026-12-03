@@ -7,6 +7,9 @@ import android.provider.Settings
 import androidx.core.content.FileProvider
 import com.rubooks.app.data.model.AppVersionComparator
 import com.rubooks.app.data.model.RemoteAppReleaseInfo
+import com.rubooks.app.data.settings.SmbWatchConfig
+import com.rubooks.app.data.torrent.SmbApkCandidate
+import com.rubooks.app.data.torrent.SmbWatchClient
 import java.io.File
 import java.io.FileOutputStream
 import java.util.concurrent.TimeUnit
@@ -137,6 +140,50 @@ class AppUpdater(
         }
     }
 
+    suspend fun fetchLatestSmbRelease(
+        smbWatchClient: SmbWatchClient,
+        config: SmbWatchConfig,
+    ): Result<RemoteAppReleaseInfo?> {
+        return smbWatchClient.listApkFilesInShare(config).map { candidates ->
+            pickBestSmbRelease(candidates, config.formattedUncPath())
+        }
+    }
+
+    suspend fun downloadSmbApk(
+        smbWatchClient: SmbWatchClient,
+        config: SmbWatchConfig,
+        release: RemoteAppReleaseInfo,
+        onProgress: (downloaded: Long, total: Long, speedBps: Long) -> Unit,
+    ): Result<File> = withContext(Dispatchers.IO) {
+        val relPath = release.smbRelativePath?.takeIf { it.isNotBlank() }
+            ?: return@withContext Result.failure(IllegalArgumentException("Не указан путь к APK на SMB"))
+        val updatesDir = File(context.cacheDir, "apk_updates").apply { mkdirs() }
+        val safeName = sanitizeApkName(release.apkName)
+        updatesDir.listFiles()?.forEach { f ->
+            if (f.name != safeName) runCatching { f.delete() }
+        }
+        val destFile = File(updatesDir, safeName)
+        val cachedValid = destFile.exists() &&
+            release.apkSizeBytes > 0L &&
+            destFile.length() == release.apkSizeBytes &&
+            (release.modifiedAtMs <= 0L || destFile.lastModified() >= release.modifiedAtMs)
+        if (cachedValid) {
+            onProgress(release.apkSizeBytes, release.apkSizeBytes, 0L)
+            return@withContext Result.success(destFile)
+        }
+        val res = smbWatchClient.downloadFileFromShare(
+            config = config,
+            remoteRelativePath = relPath,
+            destFile = destFile,
+            expectedSize = release.apkSizeBytes,
+            onProgress = onProgress,
+        )
+        if (res.isSuccess && release.modifiedAtMs > 0L) {
+            runCatching { destFile.setLastModified(release.modifiedAtMs) }
+        }
+        res
+    }
+
     fun launchApkInstaller(apkFile: File): AppInstallLaunchResult {
         if (!apkFile.exists() || apkFile.length() <= 0L) {
             return AppInstallLaunchResult.Failed("Файл APK не найден")
@@ -188,6 +235,50 @@ class AppUpdater(
         internal fun sanitizeApkName(name: String): String {
             val clean = name.trim().replace(Regex("[^A-Za-z0-9._-]"), "_")
             return if (clean.endsWith(".apk", ignoreCase = true)) clean else "RuBooks-update.apk"
+        }
+
+        internal fun parseVersionFromApkFileName(fileName: String): String? {
+            val clean = fileName.trim()
+            if (!clean.endsWith(".apk", ignoreCase = true)) return null
+            val match = Regex("(?:^|[-_vV])(\\d+(?:\\.\\d+)+)(?=\\.apk$|[-_])", RegexOption.IGNORE_CASE)
+                .find(clean)
+                ?: return null
+            return match.groupValues[1]
+        }
+
+        internal fun pickBestSmbRelease(
+            candidates: List<SmbApkCandidate>,
+            smbUncLabel: String,
+        ): RemoteAppReleaseInfo? {
+            if (candidates.isEmpty()) return null
+            val withVer = candidates.map { it to parseVersionFromApkFileName(it.fileName) }
+            val best = withVer.maxWithOrNull { (a, va), (b, vb) ->
+                when {
+                    va != null && vb == null -> 1
+                    va == null && vb != null -> -1
+                    va != null && vb != null -> {
+                        val cmp = AppVersionComparator.compareVersions(va, vb)
+                        if (cmp != 0) cmp else a.modifiedAtMs.compareTo(b.modifiedAtMs)
+                    }
+                    else -> a.modifiedAtMs.compareTo(b.modifiedAtMs)
+                }
+            } ?: return null
+
+            val (cand, ver) = best
+            val resolvedVer = ver ?: "0.0"
+            val tag = if (ver != null) "v$ver" else cand.fileName.removeSuffix(".apk")
+            return RemoteAppReleaseInfo(
+                tagName = tag,
+                versionName = resolvedVer,
+                apkName = cand.fileName,
+                apkUrl = "",
+                apkSizeBytes = cand.sizeBytes,
+                releaseNotes = "Локальная SMB-папка разработчика: $smbUncLabel",
+                htmlUrl = "",
+                smbRelativePath = cand.relativePath,
+                isFromDevSmb = true,
+                modifiedAtMs = cand.modifiedAtMs,
+            )
         }
 
         internal fun parseReleaseObject(obj: JsonObject): RemoteAppReleaseInfo? {

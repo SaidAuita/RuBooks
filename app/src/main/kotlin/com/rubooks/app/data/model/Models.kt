@@ -411,6 +411,9 @@ data class RemoteAppReleaseInfo(
     val apkSizeBytes: Long,
     val releaseNotes: String = "",
     val htmlUrl: String = "",
+    val smbRelativePath: String? = null,
+    val isFromDevSmb: Boolean = false,
+    val modifiedAtMs: Long = 0L,
 )
 
 data class AppUpdateState(
@@ -444,17 +447,23 @@ object AppVersionComparator {
         }
     }
 
+    fun compareVersions(a: String, b: String): Int {
+        val va = normalizeVersion(a)
+        val vb = normalizeVersion(b)
+        val len = maxOf(va.size, vb.size)
+        for (i in 0 until len) {
+            val ia = va.getOrElse(i) { 0 }
+            val ib = vb.getOrElse(i) { 0 }
+            if (ia != ib) return ia.compareTo(ib)
+        }
+        return 0
+    }
+
     fun isRemoteNewer(remoteTagOrVersion: String, currentVersionName: String): Boolean {
         val remote = normalizeVersion(remoteTagOrVersion)
         val current = normalizeVersion(currentVersionName)
         if (remote.isEmpty() || current.isEmpty()) return false
-        val len = maxOf(remote.size, current.size)
-        for (i in 0 until len) {
-            val r = remote.getOrElse(i) { 0 }
-            val c = current.getOrElse(i) { 0 }
-            if (r != c) return r > c
-        }
-        return false
+        return compareVersions(remoteTagOrVersion, currentVersionName) > 0
     }
 }
 

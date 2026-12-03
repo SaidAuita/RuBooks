@@ -32,6 +32,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 import kotlin.math.abs
 
@@ -134,6 +135,7 @@ class AudioPlayerController(
     private val smbCoverLookup: (suspend (folderRelPath: String, sourceId: String?) -> SmbCoverKey?)? = null,
     private val catalogBookLookup: (suspend (LocalBook) -> CatalogBook?)? = null,
 ) {
+    var onCoverResolved: (suspend (book: LocalBook, topicId: String?, coverModel: Any) -> Unit)? = null
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
     private var controller: MediaController? = null
@@ -249,6 +251,9 @@ class AudioPlayerController(
         _state.value = _state.value.copy(codecLabel = label)
     }
 
+    private fun sanitizeCoverModel(model: Any?): Any? =
+        model?.takeUnless { it is File && (!it.exists() || it.length() <= 0L) }
+
     fun playLocalBook(
         book: LocalBook,
         startChapter: Int = book.lastChapterIndex,
@@ -256,79 +261,100 @@ class AudioPlayerController(
         autoPlay: Boolean = true,
     ) {
         if (book.chapters.isEmpty()) return
-        activeBook = book
-        val isSmb = book.chapters.firstOrNull()?.filePath?.let { SmbStreamUri.isSmbUri(it) } == true
-        val safeIdx = startChapter.coerceIn(0, book.chapters.lastIndex)
+        val initialCover = sanitizeCoverModel(book.coverModel)
+        val sanitizedBook = if (initialCover != book.coverModel) book.copy(coverModel = initialCover) else book
+        activeBook = sanitizedBook
+        val isSmb = sanitizedBook.chapters.firstOrNull()?.filePath?.let { SmbStreamUri.isSmbUri(it) } == true
+        val safeIdx = startChapter.coerceIn(0, sanitizedBook.chapters.lastIndex)
         val initialPos = startPositionMs.coerceAtLeast(0L)
-        val initialCodec = BookProgressHelper.formatCodecFromMime(null, -1, book.chapters[safeIdx].filePath)
+        val initialCodec = BookProgressHelper.formatCodecFromMime(null, -1, sanitizedBook.chapters[safeIdx].filePath)
         _state.value = _state.value.copy(
-            activeBookId = book.id,
-            title = book.title,
-            author = book.author,
-            performer = book.performer,
-            coverModel = book.coverModel,
-            chapters = book.chapters,
+            activeBookId = sanitizedBook.id,
+            title = sanitizedBook.title,
+            author = sanitizedBook.author,
+            performer = sanitizedBook.performer,
+            coverModel = initialCover,
+            chapters = sanitizedBook.chapters,
             currentChapterIndex = safeIdx,
             positionMs = initialPos,
             isPlaying = false,
             isBuffering = isSmb && autoPlay,
             bufferedPositionMs = 0L,
             bufferedFraction = 0f,
-            isIncompleteTorrent = book.isIncompleteTorrent,
+            isIncompleteTorrent = sanitizedBook.isIncompleteTorrent,
             isSmbStream = isSmb,
             codecLabel = initialCodec,
             playerError = null,
             volumePercent = readSystemVolumePercent(),
         )
         coverResolveJob?.cancel()
-        if (book.coverModel == null || book.author.isBlank() || book.performer.isBlank()) {
+        if (initialCover == null || sanitizedBook.author.isBlank() || sanitizedBook.performer.isBlank()) {
             coverResolveJob = scope.launch(Dispatchers.IO) {
-                var foundCover: Any? = book.coverModel
-                if (foundCover == null) {
-                    foundCover = if (isSmb) {
-                        val srcId = book.chapters.firstOrNull()?.filePath?.let { SmbStreamUri.parseSourceId(it) }
-                        smbCoverLookup?.invoke(book.folderPath, srcId)
-                    } else {
-                        EmbeddedCoverExtractor.resolveLocalOrEmbeddedCover(
-                            context = context,
-                            bookDir = book.folderPath.takeIf { it.isNotBlank() }?.let { File(it) },
-                            firstAudioPath = book.chapters.firstOrNull()?.filePath,
-                            bookKey = book.id,
-                        )
-                    }
+                var foundCover: Any? = initialCover
+                if (!isSmb && foundCover == null) {
+                    foundCover = EmbeddedCoverExtractor.resolveLocalOrEmbeddedCover(
+                        context = context,
+                        bookDir = sanitizedBook.folderPath.takeIf { it.isNotBlank() }?.let { File(it) },
+                        firstAudioPath = sanitizedBook.chapters.firstOrNull()?.filePath,
+                        bookKey = sanitizedBook.id,
+                    )
                 }
-                val matchedCatalog = if (foundCover == null || book.author.isBlank() || book.performer.isBlank()) {
-                    catalogBookLookup?.invoke(book)
+                val needCatalog = foundCover == null ||
+                    sanitizedBook.author.isBlank() ||
+                    sanitizedBook.performer.isBlank() ||
+                    sanitizedBook.matchedTopicId.isNullOrBlank()
+                val matchedCatalog = if (needCatalog) {
+                    catalogBookLookup?.invoke(sanitizedBook)
                 } else {
                     null
                 }
-                val finalCover = foundCover ?: matchedCatalog?.coverModel
-                val resolvedAuthor = book.author.ifBlank { matchedCatalog?.author.orEmpty() }
-                val resolvedPerformer = book.performer.ifBlank { matchedCatalog?.performer.orEmpty() }
-                if ((finalCover != null || resolvedAuthor.isNotBlank() || resolvedPerformer.isNotBlank()) && activeBook?.id == book.id) {
-                    launch(Dispatchers.Main) {
-                        if (activeBook?.id == book.id) {
-                            val cur = _state.value
-                            val nextCover = cur.coverModel ?: finalCover
-                            val nextAuthor = cur.author.ifBlank { resolvedAuthor }
-                            val nextPerformer = cur.performer.ifBlank { resolvedPerformer }
-                            if (nextCover != cur.coverModel || nextAuthor != cur.author || nextPerformer != cur.performer) {
-                                activeBook = activeBook?.copy(
-                                    coverModel = nextCover,
-                                    author = nextAuthor,
-                                    performer = nextPerformer,
-                                )
-                                _state.value = cur.copy(
-                                    coverModel = nextCover,
-                                    author = nextAuthor,
-                                    performer = nextPerformer,
-                                )
-                            }
-                        }
-                    }
+                val fastCover = sanitizeCoverModel(foundCover ?: matchedCatalog?.coverModel)
+                val resolvedAuthor = sanitizedBook.author.ifBlank { matchedCatalog?.author.orEmpty() }
+                val resolvedPerformer = sanitizedBook.performer.ifBlank { matchedCatalog?.performer.orEmpty() }
+                if ((fastCover != null || resolvedAuthor.isNotBlank() || resolvedPerformer.isNotBlank()) &&
+                    activeBook?.id == sanitizedBook.id
+                ) {
+                    pushResolvedMetadataToState(
+                        expectedBookId = sanitizedBook.id,
+                        resolvedCover = fastCover,
+                        resolvedAuthor = resolvedAuthor,
+                        resolvedPerformer = resolvedPerformer,
+                        resolvedTopicId = matchedCatalog?.topicId,
+                    )
+                }
+                // Only hit slow SMB folder scan if fast local/DB catalog lookup did not yield a cover
+                val finalCover = fastCover ?: if (isSmb) {
+                    val srcId = sanitizedBook.chapters.firstOrNull()?.filePath?.let { SmbStreamUri.parseSourceId(it) }
+                    smbCoverLookup?.invoke(sanitizedBook.folderPath, srcId)
+                } else {
+                    null
+                }
+                val resolvedTopicId = sanitizedBook.matchedTopicId
+                    ?: sanitizedBook.id.takeIf { it.all(Char::isDigit) }
+                    ?: matchedCatalog?.topicId
+                if (finalCover != null && !resolvedTopicId.isNullOrBlank()) {
+                    runCatching { onCoverResolved?.invoke(sanitizedBook, resolvedTopicId, finalCover) }
+                }
+                if (finalCover != null && finalCover != fastCover && activeBook?.id == sanitizedBook.id) {
+                    pushResolvedMetadataToState(
+                        expectedBookId = sanitizedBook.id,
+                        resolvedCover = finalCover,
+                        resolvedAuthor = resolvedAuthor,
+                        resolvedPerformer = resolvedPerformer,
+                        resolvedTopicId = resolvedTopicId,
+                    )
+                }
+            }
+        } else {
+            val existingCover = initialCover
+            val existingTopicId = sanitizedBook.matchedTopicId ?: sanitizedBook.id.takeIf { it.all(Char::isDigit) }
+            if (existingTopicId != null) {
+                coverResolveJob = scope.launch(Dispatchers.IO) {
+                    runCatching { onCoverResolved?.invoke(sanitizedBook, existingTopicId, existingCover) }
                 }
             }
         }
+        val book = sanitizedBook
         connectController {
             val mc = controller ?: return@connectController
             val items = book.chapters.map { chapter ->
@@ -416,6 +442,67 @@ class AudioPlayerController(
         playLocalBook(book, startChapter = 0, startPositionMs = 0L)
     }
 
+    private fun pushResolvedMetadataToState(
+        expectedBookId: String,
+        resolvedCover: Any?,
+        resolvedAuthor: String,
+        resolvedPerformer: String,
+        resolvedTopicId: String?,
+        forceCoverReplace: Boolean = false,
+    ) {
+        scope.launch(Dispatchers.Main) {
+            val active = activeBook ?: return@launch
+            if (active.id != expectedBookId) return@launch
+            val cur = _state.value
+            val currentHealthyCover = sanitizeCoverModel(cur.coverModel)
+            val nextCover = if (forceCoverReplace && resolvedCover != null) {
+                resolvedCover
+            } else {
+                currentHealthyCover ?: resolvedCover
+            }
+            val nextAuthor = cur.author.ifBlank { resolvedAuthor }
+            val nextPerformer = cur.performer.ifBlank { resolvedPerformer }
+            val nextTopicId = active.matchedTopicId ?: resolvedTopicId
+            if (nextCover != cur.coverModel || nextAuthor != cur.author || nextPerformer != cur.performer || nextTopicId != active.matchedTopicId) {
+                activeBook = active.copy(
+                    coverModel = nextCover,
+                    author = nextAuthor,
+                    performer = nextPerformer,
+                    matchedTopicId = nextTopicId,
+                )
+                _state.value = cur.copy(
+                    coverModel = nextCover,
+                    author = nextAuthor,
+                    performer = nextPerformer,
+                )
+            }
+        }
+    }
+
+    fun updateActiveBookCoverIfMatches(
+        matchingIdsOrPaths: Set<String>,
+        topicId: String?,
+        coverModel: Any?,
+        author: String = "",
+        performer: String = "",
+    ) {
+        val active = activeBook ?: return
+        val hits = active.id in matchingIdsOrPaths ||
+            (active.folderPath.isNotBlank() && active.folderPath in matchingIdsOrPaths) ||
+            (!topicId.isNullOrBlank() && active.matchedTopicId == topicId)
+        if (!hits) return
+        val healthyCover = sanitizeCoverModel(coverModel) ?: return
+        val forceReplace = sanitizeCoverModel(_state.value.coverModel) == null
+        pushResolvedMetadataToState(
+            expectedBookId = active.id,
+            resolvedCover = healthyCover,
+            resolvedAuthor = author,
+            resolvedPerformer = performer,
+            resolvedTopicId = topicId,
+            forceCoverReplace = forceReplace,
+        )
+    }
+
     fun refreshActiveBookFromLibrary(books: List<LocalBook>) {
         val active = activeBook ?: return
         val matched = books.firstOrNull {
@@ -423,7 +510,9 @@ class AudioPlayerController(
                 (active.folderPath.isNotBlank() && it.folderPath == active.folderPath)
         } ?: return
         val cur = _state.value
-        val nextCover = matched.coverModel ?: cur.coverModel
+        val curHealthy = sanitizeCoverModel(cur.coverModel)
+        val matchedHealthy = sanitizeCoverModel(matched.coverModel)
+        val nextCover = curHealthy ?: matchedHealthy
         val nextAuthor = cur.author.ifBlank { matched.author }
         val nextPerformer = cur.performer.ifBlank { matched.performer }
         if (nextCover != cur.coverModel || nextAuthor != cur.author || nextPerformer != cur.performer) {
@@ -555,6 +644,37 @@ class AudioPlayerController(
                 coverPath = (book.coverModel as? File)?.absolutePath,
                 chapterIndex = st.currentChapterIndex,
                 positionMs = st.positionMs,
+                totalChapters = book.chapters.size,
+            )
+        }
+    }
+
+    /**
+     * Синхронно сбрасывает текущую позицию активной книги в базу (например, перед переносом на сервер).
+     */
+    suspend fun persistCurrentPositionNow() {
+        val book = activeBook ?: return
+        val (idx, pos) = withContext(Dispatchers.Main) {
+            val mc = controller
+            if (mc != null) {
+                syncFromPlayer()
+                val curIdx = mc.currentMediaItemIndex.coerceIn(0, (book.chapters.size - 1).coerceAtLeast(0))
+                val curPos = mc.currentPosition.coerceAtLeast(0L)
+                curIdx to curPos
+            } else {
+                val st = _state.value
+                st.currentChapterIndex to st.positionMs
+            }
+        }
+        withContext(Dispatchers.IO) {
+            userDatabase.savePlaybackProgress(
+                bookId = book.id,
+                title = book.title,
+                author = book.author,
+                folderPath = book.folderPath,
+                coverPath = (book.coverModel as? File)?.absolutePath,
+                chapterIndex = idx,
+                positionMs = pos,
                 totalChapters = book.chapters.size,
             )
         }

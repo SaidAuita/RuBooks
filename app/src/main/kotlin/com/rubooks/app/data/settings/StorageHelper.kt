@@ -1,5 +1,6 @@
 package com.rubooks.app.data.settings
 
+import android.content.ContentUris
 import android.content.ContentValues
 import android.content.Context
 import android.net.Uri
@@ -7,6 +8,7 @@ import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
 import com.rubooks.app.data.diagnostics.AppDebugLog
+import com.rubooks.app.data.library.AudioFileFormats
 import java.io.File
 import java.io.FileOutputStream
 import java.io.OutputStream
@@ -158,6 +160,116 @@ object StorageAccessHelper {
                 break
             }
         }
+    }
+
+    /**
+     * Deletes [file] via direct filesystem call or MediaStore fallback.
+     */
+    fun deleteFileRobust(context: Context, file: File): Boolean {
+        if (!file.exists()) return true
+        if (runCatching { file.delete() }.getOrDefault(false)) return true
+        if (!file.exists()) return true
+        val path = file.absolutePath
+        for (uri in listOf(
+            MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
+            MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+            MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+            MediaStore.Files.getContentUri("external"),
+        )) {
+            val rows = runCatching {
+                context.contentResolver.delete(uri, "_data = ?", arrayOf(path))
+            }.getOrDefault(0)
+            if (rows > 0 || !file.exists()) return true
+        }
+        return !file.exists()
+    }
+
+    /**
+     * Deletes remaining non-audio files and empty directories under [dir] if no audio tracks remain.
+     */
+    fun cleanupBookDirIfEmptyOfAudio(
+        context: Context,
+        dir: File,
+        stopAtRoots: Set<String> = emptySet(),
+    ) {
+        if (!dir.exists() || !dir.isDirectory) return
+        val dirCanon = runCatching { dir.canonicalPath }.getOrDefault(dir.absolutePath)
+        if (dirCanon in stopAtRoots) return
+        val hasAudio = dir.walkTopDown().any { it.isFile && AudioFileFormats.isAudioFile(it.name) }
+        if (hasAudio) return
+        dir.listFiles()?.forEach { child ->
+            if (child.isFile) {
+                deleteFileRobust(context, child)
+            } else if (child.isDirectory) {
+                cleanupBookDirIfEmptyOfAudio(context, child, stopAtRoots)
+            }
+        }
+        runCatching { dir.delete() }
+        pruneEmptyAncestorDirs(dir.parentFile, stopAtRoots)
+    }
+
+    /**
+     * Removes empty parent directories (such as an empty author folder) without deleting any root in [stopAtRoots].
+     */
+    fun pruneEmptyAncestorDirs(startDir: File?, stopAtRoots: Set<String>) {
+        var current = startDir
+        while (current != null) {
+            val canon = runCatching { current.canonicalPath }.getOrDefault(current.absolutePath)
+            if (canon in stopAtRoots) break
+            val children = current.listFiles()
+            if (children != null && children.isEmpty()) {
+                if (!runCatching { current.delete() }.getOrDefault(false)) break
+                current = current.parentFile
+            } else {
+                break
+            }
+        }
+    }
+
+    /**
+     * Resolves MediaStore content URIs for existing files so `MediaStore.createDeleteRequest` can request
+     * user-approved deletion on Android 11+ when `MANAGE_EXTERNAL_STORAGE` is not granted.
+     */
+    fun collectMediaStoreUrisForFiles(context: Context, files: List<File>): List<Uri> {
+        if (files.isEmpty()) return emptyList()
+        val resolver = context.contentResolver
+        val collections = listOf(
+            MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
+            MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+            MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+            MediaStore.Files.getContentUri("external"),
+        )
+        val result = LinkedHashSet<Uri>()
+        for (file in files) {
+            if (!file.exists()) continue
+            val candidates = listOfNotNull(
+                file.absolutePath,
+                runCatching { file.canonicalPath }.getOrNull(),
+            ).distinct()
+            var found = false
+            for (collection in collections) {
+                if (found) break
+                for (path in candidates) {
+                    runCatching {
+                        resolver.query(
+                            collection,
+                            arrayOf(MediaStore.MediaColumns._ID),
+                            "_data = ?",
+                            arrayOf(path),
+                            null,
+                        )?.use { cursor ->
+                            if (cursor.moveToFirst()) {
+                                val id = cursor.getLong(0)
+                                result.add(ContentUris.withAppendedId(collection, id))
+                                found = true
+                            }
+                        }
+                    }
+                    if (found) break
+                }
+            }
+        }
+        return result.toList()
     }
 
     private fun guessMimeType(fileName: String): String = when (fileName.substringAfterLast('.', "").lowercase()) {

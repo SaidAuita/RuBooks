@@ -124,6 +124,7 @@ class SynologyDownloadStationAdapter(
                             infoHash = hashLower,
                             actualSavePath = existing.savePath.ifBlank { destination },
                             verifiedByClient = true,
+                            alreadyExisted = true,
                         )
                     }
                 }
@@ -131,7 +132,8 @@ class SynologyDownloadStationAdapter(
                 // 2. Ensure destination folder hierarchy exists BEFORE calling DownloadStation create
                 val folderCreated = ensureDestinationFolder(profile, session, destination)
                 if (!folderCreated && smbFolderEnsurer != null) {
-                    runCatching { smbFolderEnsurer.invoke(profile, destination) }
+                    val smbRes = runCatching { smbFolderEnsurer.invoke(profile, destination) }
+                    AppDebugLog.i(TAG, "Synology FileStation mkdir failed for '$destination', SMB mkdir ok=${smbRes.isSuccess}")
                 }
 
                 // 3. Create Download Station task (prefer SYNO.DownloadStation2.Task if exposed on DSM 7.x)
@@ -369,7 +371,10 @@ class SynologyDownloadStationAdapter(
         var lastError: Throwable? = null
         for ((label, call) in attempts) {
             val res = runCatching { call() }
-            if (res.isSuccess) return res.getOrThrow()
+            if (res.isSuccess) {
+                AppDebugLog.i(TAG, "Synology $label create succeeded (dest=$destination, hasBytes=${request.torrentBytes != null})")
+                return res.getOrThrow()
+            }
             lastError = res.exceptionOrNull()
             AppDebugLog.w(TAG, "Synology $label create failed: ${lastError?.message}")
         }

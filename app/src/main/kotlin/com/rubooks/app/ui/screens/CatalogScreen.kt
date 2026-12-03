@@ -690,6 +690,7 @@ fun BookDetailSheet(
     onPlayManagedTask: (String) -> Unit = {},
     onCancelCopy: (topicId: String?, jobKey: String?) -> Unit = { _, _ -> },
     onGoToPhoneLibrary: () -> Unit = {},
+    onCaptureBookCoverIfMissing: (String) -> Unit = {},
     onSearchByPerformer: (String) -> Unit = {},
     onSearchByAuthor: (String) -> Unit = {},
 ) {
@@ -698,6 +699,17 @@ fun BookDetailSheet(
         mutableStateOf(activeManagedServerId ?: managedServers.firstOrNull()?.id)
     }
     var showDuplicateLegacyConfirm by remember { mutableStateOf(false) }
+    val hasReadyManaged = managedTasksForBook.any {
+        it.isDispatched && (it.status == ManagedTaskStatus.COMPLETED || it.status == ManagedTaskStatus.SEEDING)
+    }
+    val hasReadyLegacy = homeTracked?.status == HomeBookStatus.READY_ON_SERVER ||
+        homeTracked?.status == HomeBookStatus.COPIED_TO_PHONE ||
+        !homeTracked?.remotePath.isNullOrBlank()
+    LaunchedEffect(book.topicId, hasReadyManaged, hasReadyLegacy, localMatch?.folderPath) {
+        if (hasReadyManaged || hasReadyLegacy || localMatch != null) {
+            onCaptureBookCoverIfMissing(book.topicId)
+        }
+    }
     val effective = remember(book.topicId, book.seeders, book.leechers, savedLiveCheck, catalogBuiltAtMs, seederFreshnessHours) {
         SeederFreshnessHelper.resolve(
             bookSeeders = book.seeders,

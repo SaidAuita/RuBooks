@@ -3,7 +3,8 @@ param(
     [switch]$PublishBase,
     [switch]$PackageDatabases,
     [switch]$IncludeDatabases,
-    [string]$Notes = ""
+    [string]$Notes = "",
+    [string]$CopyToDir = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -66,6 +67,13 @@ $dstApk = Join-Path $releasesDir "RuBooks-v$version.apk"
 Copy-Item -Force $srcApk $dstApk
 $mb = [math]::Round((Get-Item $dstApk).Length / 1MB, 2)
 Write-Host "Saved release APK: $dstApk ($mb MB)"
+
+if ($CopyToDir -and $CopyToDir.Trim() -ne "") {
+    New-Item -ItemType Directory -Force -Path $CopyToDir | Out-Null
+    $mirrorApk = Join-Path $CopyToDir "RuBooks-v$version.apk"
+    Copy-Item -Force $dstApk $mirrorApk
+    Write-Host "Copied release APK to: $mirrorApk"
+}
 
 if ($Publish) {
     $ghCmd = Get-Command gh -ErrorAction SilentlyContinue

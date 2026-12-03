@@ -1,4 +1,4 @@
-﻿param(
+param(
     [string]$DestDir = "w:\_CODE_BIG\Audiobook_base",
     [string]$JabookRoot = "c:\_CODE\Android\jabook",
     [string]$RuBooksScriptsDir = "c:\_CODE\Android\RuBooks\scripts",

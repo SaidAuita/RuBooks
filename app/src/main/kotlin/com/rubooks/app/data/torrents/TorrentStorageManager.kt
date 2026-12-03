@@ -18,6 +18,9 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -65,9 +68,17 @@ class TorrentStorageManager(
     private val _lastSyncAtMs = MutableStateFlow(0L)
     val lastSyncAtMs: StateFlow<Long> = _lastSyncAtMs.asStateFlow()
 
+    private val _liveServerTasks = MutableStateFlow<Map<String, List<ManagedRemoteTaskInfo>>>(emptyMap())
+    val liveServerTasks: StateFlow<Map<String, List<ManagedRemoteTaskInfo>>> = _liveServerTasks.asStateFlow()
+
     fun start() {
         scope.launch {
+            runCatching { userDatabase.deduplicateManagedTasks() }
             reloadTasksFromDb()
+            val activeId = settingsRepository.getSnapshot().activeManagedServer?.id
+            if (!activeId.isNullOrBlank()) {
+                refreshLiveServerTasks(activeId)
+            }
         }
         if (syncJob == null) {
             syncJob = scope.launch {
@@ -161,15 +172,33 @@ class TorrentStorageManager(
             .filter { it.serverId == profile.id }
             .mapTo(hashSetOf()) { it.relativePath }
 
+        val torrentStructure = runCatching {
+            torrentEngine.resolveTorrentStructure(
+                magnet = magnet,
+                infoHashHint = hashHint.ifBlank { null },
+                requireTorrentBytes = profile.sendAsTorrentFile,
+                timeoutSec = if (profile.sendAsTorrentFile) 20 else 10,
+            ).getOrNull()
+        }.getOrNull()
+        val torrentTopFolder = torrentStructure?.let { BookToServerUploader.detectTopFolder(it.files) }
+
         val winRoot = if (profile.clientType == TorrentClientType.QBITTORRENT) profile.libraryRootPath else "D:\\Media"
         val synoRoot = if (profile.clientType == TorrentClientType.SYNOLOGY_DOWNLOAD_STATION) profile.libraryRootPath else "books"
-        val rendered = PathTemplateEngine.render(
+        val baseRendered = PathTemplateEngine.render(
             pattern = template.pattern,
             metadata = metadata,
             missingPolicy = settings.missingValuePolicy,
             windowsLibraryRoot = winRoot,
             synologySharedFolderRoot = synoRoot,
+        )
+        val rendered = PathTemplateEngine.resolveSaveTargetForContent(
+            render = baseRendered,
+            hasOwnTopFolder = !torrentTopFolder.isNullOrBlank(),
+            windowsLibraryRoot = winRoot,
+            synologySharedFolderRoot = synoRoot,
+            fallbackBookFolderName = metadata.title.ifBlank { book.title },
             existingRelativePaths = existingPathsOnServer,
+            topicIdForCollision = metadata.topicId,
         )
         if (!rendered.isValid) {
             return Result.failure(IllegalStateException(rendered.validationError ?: "Не удалось сформировать путь для книги"))
@@ -179,6 +208,12 @@ class TorrentStorageManager(
             rendered.synologyDestination
         } else {
             rendered.windowsFullPath
+        }
+        val baseSmbRel = computeSmbBookRelativePath(profile, targetSavePath, contentPath = "", renderedRelative = rendered.relativePath)
+        val initialSmbRel = if (!torrentTopFolder.isNullOrBlank()) {
+            listOf(baseSmbRel, torrentTopFolder).filter { it.isNotBlank() }.joinToString("\\")
+        } else {
+            baseSmbRel
         }
 
         val now = System.currentTimeMillis()
@@ -197,7 +232,7 @@ class TorrentStorageManager(
             templateId = template.id,
             relativePath = rendered.relativePath,
             targetSavePath = targetSavePath,
-            smbRelativePath = computeSmbBookRelativePath(profile, targetSavePath, contentPath = "", renderedRelative = rendered.relativePath),
+            smbRelativePath = initialSmbRel,
             status = ManagedTaskStatus.QUEUED,
             isDispatched = false,
             createdAtMs = now,
@@ -206,7 +241,7 @@ class TorrentStorageManager(
         userDatabase.upsertManagedTask(initialRecord)
         reloadTasksFromDb()
 
-        return sendRecordToClient(initialRecord, profile, adapter)
+        return sendRecordToClient(initialRecord, profile, adapter, preFetchedTorrentBytes = torrentStructure?.torrentBytes)
     }
 
     suspend fun retryTask(taskUid: String): Result<ManagedTorrentTaskRecord> {
@@ -225,9 +260,12 @@ class TorrentStorageManager(
         record: ManagedTorrentTaskRecord,
         profile: ManagedServerProfile,
         adapter: TorrentClientAdapter,
+        preFetchedTorrentBytes: ByteArray? = null,
     ): Result<ManagedTorrentTaskRecord> {
         val apiPassword = settingsRepository.getManagedServerApiPassword(profile.id)
-        val torrentBytes: ByteArray? = if (profile.sendAsTorrentFile) {
+        val torrentBytes: ByteArray? = if (preFetchedTorrentBytes != null) {
+            preFetchedTorrentBytes
+        } else if (profile.sendAsTorrentFile) {
             val fetchRes = torrentEngine.fetchTorrentFileBytes(record.magnetUrl, timeoutSec = 25)
             if (fetchRes.isFailure) {
                 if (record.magnetUrl.isNotBlank()) {
@@ -282,6 +320,10 @@ class TorrentStorageManager(
                 )
                 userDatabase.upsertManagedTask(updated)
                 reloadTasksFromDb()
+                AppDebugLog.i(
+                    TAG,
+                    "Dispatched ${record.topicId} -> ${profile.name} (${profile.clientType}): dest='${updated.targetSavePath}', id=${updated.remoteTaskId}, hash=${updated.infoHash}",
+                )
                 Result.success(updated)
             },
             onFailure = { err ->
@@ -300,6 +342,36 @@ class TorrentStorageManager(
         )
     }
 
+    suspend fun refreshLiveServerTasks(serverIdFilter: String? = null) {
+        val settings = settingsRepository.getSnapshot()
+        val targets = settings.managedServers.filter {
+            it.dispatchMode != LocationDispatchMode.WATCH_FOLDER &&
+                (serverIdFilter == null || it.id == serverIdFilter)
+        }
+        if (targets.isEmpty()) return
+        val fetched = coroutineScope {
+            targets.map { profile ->
+                async {
+                    val adapter = adapterProvider(profile.clientType) ?: return@async profile.id to null
+                    val apiPwd = settingsRepository.getManagedServerApiPassword(profile.id)
+                    val list = adapter.listTasks(profile, apiPwd, emptySet()).getOrNull()
+                    profile.id to list
+                }
+            }.awaitAll()
+        }
+        val updatedMap = _liveServerTasks.value.toMutableMap()
+        var changed = false
+        for ((srvId, list) in fetched) {
+            if (list != null) {
+                updatedMap[srvId] = list
+                changed = true
+            }
+        }
+        if (changed) {
+            _liveServerTasks.value = updatedMap
+        }
+    }
+
     suspend fun syncTasks(serverIdFilter: String? = null): Result<Int> = syncMutex.withLock {
         _isSyncing.value = true
         try {
@@ -313,64 +385,92 @@ class TorrentStorageManager(
                 return@withLock Result.success(0)
             }
 
-            var updatedCount = 0
             val byServer = targets.groupBy { it.serverId }
-            for ((srvId, serverTasks) in byServer) {
-                val profile = settings.managedServers.firstOrNull { it.id == srvId } ?: continue
-                val adapter = adapterProvider(profile.clientType) ?: continue
-                val apiPwd = settingsRepository.getManagedServerApiPassword(srvId)
-                val lookupKeys = serverTasks.flatMap { listOf(it.remoteTaskId, it.infoHash) }
-                    .map { it.trim() }
-                    .filter { it.isNotEmpty() }
-                    .toSet()
+            val mergedRecords = coroutineScope {
+                byServer.map { (srvId, serverTasks) ->
+                    async {
+                        val profile = settings.managedServers.firstOrNull { it.id == srvId }
+                            ?: return@async emptyList<ManagedTorrentTaskRecord>() to null
+                        val adapter = adapterProvider(profile.clientType)
+                            ?: return@async emptyList<ManagedTorrentTaskRecord>() to null
+                        val apiPwd = settingsRepository.getManagedServerApiPassword(srvId)
 
-                val remoteList = adapter.listTasks(profile, apiPwd, lookupKeys).getOrElse { err ->
-                    AppDebugLog.w(TAG, "Sync skipped for offline server ${profile.name}: ${err.message}")
-                    continue
-                }
+                        val remoteList = adapter.listTasks(profile, apiPwd, emptySet()).getOrElse { err ->
+                            AppDebugLog.w(TAG, "Sync skipped for offline server ${profile.name}: ${err.message}")
+                            return@async emptyList<ManagedTorrentTaskRecord>() to null
+                        }
 
-                for (local in serverTasks) {
-                    val remote = remoteList.firstOrNull { r ->
-                        (local.infoHash.isNotEmpty() && r.infoHash.equals(local.infoHash, ignoreCase = true)) ||
-                            (local.remoteTaskId.isNotEmpty() && r.remoteTaskId.equals(local.remoteTaskId, ignoreCase = true))
-                    } ?: continue
+                        val updates = ArrayList<ManagedTorrentTaskRecord>(serverTasks.size)
+                        for (local in serverTasks) {
+                            val remote = remoteList.firstOrNull { r ->
+                                (local.infoHash.isNotEmpty() && r.infoHash.equals(local.infoHash, ignoreCase = true)) ||
+                                    (local.remoteTaskId.isNotEmpty() && r.remoteTaskId.equals(local.remoteTaskId, ignoreCase = true))
+                            } ?: continue
 
-                    var files = local.files
-                    if ((remote.status == ManagedTaskStatus.COMPLETED || remote.status == ManagedTaskStatus.SEEDING) && files.isEmpty()) {
-                        val lookupKey = remote.infoHash.ifBlank { remote.remoteTaskId }
-                        files = adapter.getTaskFiles(profile, apiPwd, lookupKey).getOrDefault(local.files)
+                            var files = local.files
+                            if ((remote.status == ManagedTaskStatus.COMPLETED || remote.status == ManagedTaskStatus.SEEDING) && files.isEmpty()) {
+                                val lookupKey = remote.infoHash.ifBlank { remote.remoteTaskId }
+                                files = adapter.getTaskFiles(profile, apiPwd, lookupKey).getOrDefault(local.files)
+                            }
+
+                            val smbRel = computeSmbBookRelativePath(
+                                profile = profile,
+                                targetSavePath = remote.savePath.ifBlank { local.targetSavePath },
+                                contentPath = remote.contentPath,
+                                renderedRelative = local.relativePath,
+                            )
+
+                            val now = System.currentTimeMillis()
+                            val cleanNewRel = smbRel.replace('/', '\\').trim('\\')
+                            val cleanLocalRel = local.smbRelativePath.replace('/', '\\').trim('\\')
+                            val preservedSmbRel = if (cleanNewRel.isNotEmpty() &&
+                                cleanLocalRel.startsWith("$cleanNewRel\\", ignoreCase = true)
+                            ) {
+                                local.smbRelativePath
+                            } else {
+                                smbRel.ifBlank { local.smbRelativePath }
+                            }
+                            updates += local.copy(
+                                remoteTaskId = remote.remoteTaskId.ifBlank { local.remoteTaskId },
+                                infoHash = remote.infoHash.ifBlank { local.infoHash }.lowercase(),
+                                targetSavePath = remote.savePath.ifBlank { local.targetSavePath },
+                                contentPath = remote.contentPath.ifBlank { local.contentPath },
+                                smbRelativePath = preservedSmbRel,
+                                files = files,
+                                totalBytes = if (remote.totalBytes > 0L) remote.totalBytes else local.totalBytes,
+                                downloadedBytes = remote.downloadedBytes,
+                                progress = remote.progress,
+                                downloadSpeedBps = remote.downloadSpeedBps,
+                                uploadSpeedBps = remote.uploadSpeedBps,
+                                numSeeds = remote.numSeeds,
+                                numPeers = remote.numPeers,
+                                status = remote.status,
+                                errorMessage = remote.errorMessage,
+                                completedAtMs = if (remote.completedAtMs > 0L) remote.completedAtMs else local.completedAtMs,
+                                updatedAtMs = now,
+                            )
+                        }
+                        updates to (srvId to remoteList)
                     }
+                }.awaitAll()
+            }
 
-                    val smbRel = computeSmbBookRelativePath(
-                        profile = profile,
-                        targetSavePath = remote.savePath.ifBlank { local.targetSavePath },
-                        contentPath = remote.contentPath,
-                        renderedRelative = local.relativePath,
-                    )
-
-                    val now = System.currentTimeMillis()
-                    val merged = local.copy(
-                        remoteTaskId = remote.remoteTaskId.ifBlank { local.remoteTaskId },
-                        infoHash = remote.infoHash.ifBlank { local.infoHash }.lowercase(),
-                        targetSavePath = remote.savePath.ifBlank { local.targetSavePath },
-                        contentPath = remote.contentPath.ifBlank { local.contentPath },
-                        smbRelativePath = smbRel.ifBlank { local.smbRelativePath },
-                        files = files,
-                        totalBytes = if (remote.totalBytes > 0L) remote.totalBytes else local.totalBytes,
-                        downloadedBytes = remote.downloadedBytes,
-                        progress = remote.progress,
-                        downloadSpeedBps = remote.downloadSpeedBps,
-                        uploadSpeedBps = remote.uploadSpeedBps,
-                        numSeeds = remote.numSeeds,
-                        numPeers = remote.numPeers,
-                        status = remote.status,
-                        errorMessage = remote.errorMessage,
-                        completedAtMs = if (remote.completedAtMs > 0L) remote.completedAtMs else local.completedAtMs,
-                        updatedAtMs = now,
-                    )
-                    userDatabase.upsertManagedTask(merged)
-                    updatedCount++
+            val updatedLiveMap = _liveServerTasks.value.toMutableMap()
+            var liveChanged = false
+            mergedRecords.forEach { (_, livePair) ->
+                if (livePair != null) {
+                    updatedLiveMap[livePair.first] = livePair.second
+                    liveChanged = true
                 }
+            }
+            if (liveChanged) {
+                _liveServerTasks.value = updatedLiveMap
+            }
+
+            var updatedCount = 0
+            for (merged in mergedRecords.flatMap { it.first }) {
+                userDatabase.upsertManagedTask(merged)
+                updatedCount++
             }
 
             reloadTasksFromDb()

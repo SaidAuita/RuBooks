@@ -96,6 +96,8 @@ fun DownloadsScreen(
     browserMode: LibraryBrowserMode = LibraryBrowserMode.LIST,
     managedTasks: List<ManagedTorrentTaskRecord> = emptyList(),
     managedServers: List<ManagedServerProfile> = emptyList(),
+    activeManagedServerId: String? = null,
+    liveServerTasks: Map<String, List<com.rubooks.app.data.torrents.ManagedRemoteTaskInfo>> = emptyMap(),
     fetchingFromServerTopicIds: Set<String> = emptySet(),
     isSyncingManagedTasks: Boolean = false,
     onSyncManagedTasks: () -> Unit = {},
@@ -117,6 +119,7 @@ fun DownloadsScreen(
     onPlayRemoteBook: (RemoteServerBook) -> Unit,
     onRemoveHomeTracked: (String) -> Unit,
     onCancelSmbCopy: (topicId: String?, jobKey: String?) -> Unit = { _, _ -> },
+    onLinkRemoteTorrent: ((RemoteServerBook) -> Unit)? = null,
     onOpenLibraryTab: () -> Unit,
     onGoToPhoneLibrary: () -> Unit = onOpenLibraryTab,
 ) {
@@ -212,7 +215,7 @@ fun DownloadsScreen(
                         )
                         Spacer(Modifier.width(4.dp))
                         Text(
-                            text = "Скачанные книги (${managedTasks.size})",
+                            text = "Книги на сервере (${managedTasks.size})",
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.Bold,
                             maxLines = 1,
@@ -239,9 +242,11 @@ fun DownloadsScreen(
                     val srv = managedServers.firstOrNull { it.id == mTask.serverId }
                     val jobForTask = smbCopyJobs.firstOrNull { !it.isFinished && it.topicId == mTask.topicId }
                         ?: smbCopyJobs.firstOrNull { it.topicId == mTask.topicId }
+                    val isActiveServer = activeManagedServerId == null || mTask.serverId == activeManagedServerId
                     ManagedTaskCard(
                         task = mTask,
                         serverName = srv?.name ?: "Сервер",
+                        isActiveServer = isActiveServer,
                         hasSmbShare = srv?.smbShareUnc?.isNotBlank() == true,
                         isCopiedOnPhone = jobForTask?.isFinished == true && jobForTask.errorMessage == null,
                         smbCopyJob = jobForTask,
@@ -397,6 +402,14 @@ fun DownloadsScreen(
                             folderLevel.books,
                             key = { "dl_tree_book_${it.relativePath}" },
                         ) { remote ->
+                            val activeProfile = managedServers.firstOrNull { it.id == activeManagedServerId }
+                            val isLinked = com.rubooks.app.data.torrents.RemoteTorrentLinker.isLinkedToManagedTasks(
+                                remote = remote,
+                                tasks = managedTasks,
+                                activeServerId = activeManagedServerId,
+                                liveTasks = activeManagedServerId?.let { liveServerTasks[it] }.orEmpty(),
+                                activeProfile = activeProfile,
+                            )
                             RemoteBookCard(
                                 remote = remote,
                                 job = copyByPath[RemoteServerBooksHelper.copyJobKey(remote)],
@@ -404,6 +417,12 @@ fun DownloadsScreen(
                                 onCopyRemoteBook = { onCopyRemoteBook(remote) },
                                 onGoToPhone = onGoToPhoneLibrary,
                                 onCancelCopy = { onCancelSmbCopy(remote.matchedTopicId, RemoteServerBooksHelper.copyJobKey(remote)) },
+                                isLinkedToTorrent = isLinked,
+                                onLinkTorrent = if (onLinkRemoteTorrent != null && activeManagedServerId != null) {
+                                    { onLinkRemoteTorrent(remote) }
+                                } else {
+                                    null
+                                },
                             )
                         }
                     }
@@ -421,6 +440,14 @@ fun DownloadsScreen(
                     }
                 } else if (unlinkedRemotes.isNotEmpty()) {
                     items(unlinkedRemotes, key = { "remote_${it.relativePath}" }) { remote ->
+                        val activeProfile = managedServers.firstOrNull { it.id == activeManagedServerId }
+                        val isLinked = com.rubooks.app.data.torrents.RemoteTorrentLinker.isLinkedToManagedTasks(
+                            remote = remote,
+                            tasks = managedTasks,
+                            activeServerId = activeManagedServerId,
+                            liveTasks = activeManagedServerId?.let { liveServerTasks[it] }.orEmpty(),
+                            activeProfile = activeProfile,
+                        )
                         RemoteBookCard(
                             remote = remote,
                             job = copyByPath[RemoteServerBooksHelper.copyJobKey(remote)],
@@ -428,6 +455,12 @@ fun DownloadsScreen(
                             onCopyRemoteBook = { onCopyRemoteBook(remote) },
                             onGoToPhone = onGoToPhoneLibrary,
                             onCancelCopy = { onCancelSmbCopy(remote.matchedTopicId, RemoteServerBooksHelper.copyJobKey(remote)) },
+                            isLinkedToTorrent = isLinked,
+                            onLinkTorrent = if (onLinkRemoteTorrent != null && activeManagedServerId != null) {
+                                { onLinkRemoteTorrent(remote) }
+                            } else {
+                                null
+                            },
                         )
                     }
                 } else if (remoteSearchQuery.isNotBlank()) {

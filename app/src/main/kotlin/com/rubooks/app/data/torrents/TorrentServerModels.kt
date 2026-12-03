@@ -171,6 +171,7 @@ data class AddTorrentReceipt(
     val infoHash: String,
     val actualSavePath: String,
     val verifiedByClient: Boolean = false,
+    val alreadyExisted: Boolean = false,
 )
 
 interface TorrentClientAdapter {

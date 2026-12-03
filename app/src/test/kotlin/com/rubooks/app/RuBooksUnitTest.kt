@@ -10,6 +10,9 @@ import com.rubooks.app.data.catalog.CatalogRepository
 import com.rubooks.app.data.catalog.DescriptionSpanStyle
 import com.rubooks.app.data.catalog.RichDescriptionParser
 import com.rubooks.app.data.library.AudioFileFormats
+import com.rubooks.app.data.library.BookProgressRecord
+import com.rubooks.app.data.library.ManagedTorrentTaskRecord
+import com.rubooks.app.data.library.PlaybackProgressMigrationHelper
 import com.rubooks.app.data.library.RemoteServerCacheStore
 import com.rubooks.app.data.library.SavedSeederCheck
 import com.rubooks.app.data.model.CatalogBook
@@ -2483,5 +2486,723 @@ class RuBooksUnitTest {
             "654321",
             SettingsRepository.remapHistoryBookId("654321", remap),
         )
+    }
+
+    @Test
+    fun `bookToServerUploader detectTopFolder and buildUploadPlan match torrent files accurately`() {
+        val withRoot = listOf(
+            com.rubooks.app.torrent.ParsedTorrentFileEntry("Author - Book\\01.mp3", 10L),
+            com.rubooks.app.torrent.ParsedTorrentFileEntry("Author - Book\\02.mp3", 20L),
+        )
+        assertEquals("Author - Book", com.rubooks.app.data.torrents.BookToServerUploader.detectTopFolder(withRoot))
+
+        val flat = listOf(
+            com.rubooks.app.torrent.ParsedTorrentFileEntry("01.mp3", 10L),
+            com.rubooks.app.torrent.ParsedTorrentFileEntry("02.mp3", 20L),
+        )
+        assertNull(com.rubooks.app.data.torrents.BookToServerUploader.detectTopFolder(flat))
+
+        val tempDir = kotlin.io.path.createTempDirectory("rubooks_upload_plan").toFile()
+        try {
+            val audioDir = java.io.File(tempDir, "12345_MyBook").apply { mkdirs() }
+            val f1 = java.io.File(audioDir, "01.mp3").apply { writeBytes(ByteArray(10) { 1 }) }
+            val f2 = java.io.File(audioDir, "02.mp3").apply { writeBytes(ByteArray(20) { 2 }) }
+            val cov = java.io.File(audioDir, "cover.jpg").apply { writeBytes(ByteArray(600) { 3 }) }
+
+            val plan = com.rubooks.app.data.torrents.BookToServerUploader.buildUploadPlan(
+                localAudioDir = audioDir,
+                searchRootDir = audioDir,
+                remoteBaseDir = "books\\Author\\Book",
+                torrentFiles = withRoot,
+            )
+            assertTrue(plan.torrentMatched)
+            assertEquals("Author - Book", plan.torrentTopFolder)
+            assertEquals(3, plan.specs.size)
+            assertEquals("books\\Author\\Book\\Author - Book\\01.mp3", plan.specs.first { it.localFile == f1 }.remoteRelativePath)
+            assertEquals("books\\Author\\Book\\Author - Book\\02.mp3", plan.specs.first { it.localFile == f2 }.remoteRelativePath)
+            assertEquals("books\\Author\\Book\\Author - Book\\cover.jpg", plan.specs.first { it.localFile == cov }.remoteRelativePath)
+
+            // Size mismatch -> fallback plain upload without torrent match
+            val mismatched = listOf(
+                com.rubooks.app.torrent.ParsedTorrentFileEntry("Author - Book\\01.mp3", 999L),
+                com.rubooks.app.torrent.ParsedTorrentFileEntry("Author - Book\\02.mp3", 20L),
+            )
+            val fallbackPlan = com.rubooks.app.data.torrents.BookToServerUploader.buildUploadPlan(
+                localAudioDir = audioDir,
+                searchRootDir = audioDir,
+                remoteBaseDir = "books\\Author\\Book",
+                torrentFiles = mismatched,
+            )
+            assertFalse(fallbackPlan.torrentMatched)
+            assertNull(fallbackPlan.torrentTopFolder)
+            assertTrue(fallbackPlan.specs.any { it.remoteRelativePath == "books\\Author\\Book\\01.mp3" })
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `appUpdater parses apk filenames and picks newest version or newest mtime from SMB`() {
+        assertEquals("1.41", com.rubooks.app.data.catalog.AppUpdater.parseVersionFromApkFileName("RuBooks-v1.41.apk"))
+        assertEquals("1.41", com.rubooks.app.data.catalog.AppUpdater.parseVersionFromApkFileName("RuBooks-1.41.apk"))
+        assertNull(com.rubooks.app.data.catalog.AppUpdater.parseVersionFromApkFileName("app-release.apk"))
+
+        val list = listOf(
+            com.rubooks.app.data.torrent.SmbApkCandidate("RuBooks-v1.39.apk", "releases\\RuBooks-v1.39.apk", 98_000_000L, 1000L),
+            com.rubooks.app.data.torrent.SmbApkCandidate("RuBooks-v1.41.apk", "releases\\RuBooks-v1.41.apk", 99_000_000L, 2000L),
+            com.rubooks.app.data.torrent.SmbApkCandidate("RuBooks-v1.41-fix.apk", "releases\\RuBooks-v1.41-fix.apk", 99_100_000L, 5000L),
+        )
+        val picked = com.rubooks.app.data.catalog.AppUpdater.pickBestSmbRelease(list, "\\\\PC\\0\\RuBooks\\releases")
+        assertNotNull(picked)
+        assertTrue(picked!!.isFromDevSmb)
+        assertEquals("v1.41", picked.tagName)
+        assertEquals("RuBooks-v1.41-fix.apk", picked.apkName)
+        assertEquals(5000L, picked.modifiedAtMs)
+    }
+
+    @Test
+    fun `developer mode settings and SMB password persist across export and import`() = runTest {
+        val srcStore = InMemoryPreferencesDataStore()
+        val srcSecrets = InMemoryServerSecretStore()
+        val srcRepo = SettingsRepository(
+            store = srcStore,
+            secretStore = srcSecrets,
+            defaultDownloadPathProvider = { "/storage/emulated/0/Download/RuBooks/Books" },
+            defaultWatchPathProvider = { "/storage/emulated/0/Download/RuBooks/WatchFolder" },
+            existingLocalDataChecker = { false },
+        )
+        srcRepo.setDeveloperModeEnabled(true)
+        srcRepo.saveDeveloperApkSmbConfig(
+            useSmb = true,
+            uncPath = "\\\\TEST-PC\\share\\RuBooks\\releases",
+            username = "devuser",
+            password = "devpassword",
+            anonymous = false,
+        )
+
+        val snap = srcRepo.getSnapshot()
+        assertTrue(snap.developerModeEnabled)
+        assertTrue(snap.devApkUseSmb)
+        val smbCfg = srcRepo.resolveDeveloperApkSmbConfig()
+        assertNotNull(smbCfg)
+        assertEquals("TEST-PC", smbCfg?.host)
+        assertEquals("share", smbCfg?.share)
+        assertEquals("RuBooks/releases", smbCfg?.subPath)
+        assertEquals("devpassword", smbCfg?.password)
+
+        val exportedJson = srcRepo.exportSettingsToJson(appVersionName = "1.41", appVersionCode = 141)
+
+        val dstStore = InMemoryPreferencesDataStore()
+        val dstSecrets = InMemoryServerSecretStore()
+        val dstRepo = SettingsRepository(
+            store = dstStore,
+            secretStore = dstSecrets,
+            defaultDownloadPathProvider = { "/storage/emulated/0/Download/RuBooks/Books" },
+            defaultWatchPathProvider = { "/storage/emulated/0/Download/RuBooks/WatchFolder" },
+            existingLocalDataChecker = { false },
+        )
+        dstRepo.importSettingsFromJson(exportedJson).getOrThrow()
+
+        val restoredCfg = dstRepo.resolveDeveloperApkSmbConfig()
+        assertNotNull(restoredCfg)
+        assertEquals("TEST-PC", restoredCfg?.host)
+        assertEquals("devpassword", restoredCfg?.password)
+    }
+
+    @Test
+    fun `smbWatchClient parses multi-homed NBNS response and prioritizes local subnet`() {
+        // Synthetic NBNS positive response with 1 answer containing 2 IPv4 addresses (virtual 192.168.85.1 and LAN 192.168.0.7)
+        val header = byteArrayOf(
+            0x52, 0x42, // txId
+            0x85.toByte(), 0x00, // response, no error
+            0x00, 0x00, // QDCOUNT = 0
+            0x00, 0x01, // ANCOUNT = 1
+            0x00, 0x00, 0x00, 0x00,
+        )
+        val name = byteArrayOf(0x20) + ByteArray(32) { 'A'.code.toByte() } + byteArrayOf(0x00)
+        val rrMeta = byteArrayOf(
+            0x00, 0x20, // TYPE = NB
+            0x00, 0x01, // CLASS = IN
+            0x00, 0x00, 0x01, 0x2C, // TTL
+            0x00, 0x0C, // RDLENGTH = 12 (2 entries x 6 bytes)
+        )
+        val rdata = byteArrayOf(
+            0x00, 0x00, 192.toByte(), 168.toByte(), 85.toByte(), 1,
+            0x00, 0x00, 192.toByte(), 168.toByte(), 0, 7,
+        )
+        val pkt = header + name + rrMeta + rdata
+        val ips = SmbWatchClient.parseNbnsResponseIps(pkt, pkt.size, 0x52, 0x42)
+        assertEquals(listOf("192.168.85.1", "192.168.0.7"), ips)
+
+        val prioritized = SmbWatchClient.prioritizeLocalSubnetCandidates(
+            candidates = listOf("192.168.85.1", "172.19.0.1", "192.168.0.7"),
+            localPrefixes = listOf("192.168.0."),
+        )
+        assertEquals(listOf("192.168.0.7", "192.168.85.1", "172.19.0.1"), prioritized)
+    }
+
+    @Test
+    fun `playbackProgressMigrationHelper selects fallback position and matches migrated smb paths`() {
+        val candidateFromFallback = PlaybackProgressMigrationHelper.selectBestProgressCandidate(
+            all = emptyMap(),
+            oldBookIds = listOf("/storage/emulated/0/Download/RuBooks/Books/Blindsight"),
+            oldFolderPath = "/storage/emulated/0/Download/RuBooks/Books/Blindsight",
+            fallbackChapterIndex = 4,
+            fallbackPositionMs = 123_456L,
+            fallbackTotalChapters = 20,
+            fallbackTitle = "Город в Нигде",
+            fallbackAuthor = "Крауч Блейк",
+            nowMs = 5000L,
+        )
+        assertNotNull(candidateFromFallback)
+        assertEquals(4, candidateFromFallback?.lastChapterIndex)
+        assertEquals(123_456L, candidateFromFallback?.lastPositionMs)
+
+        val migratedRecord = BookProgressRecord(
+            bookId = "smb:srv1:_AudioBook\\Крауч\\Город в Нигде\\Крауч Блейк – Город в Нигде [Олег Булдаков]",
+            title = "Город в Нигде",
+            author = "Крауч Блейк",
+            folderPath = "_AudioBook\\Крауч\\Город в Нигде\\Крауч Блейк – Город в Нигде [Олег Булдаков]",
+            coverPath = null,
+            lastChapterIndex = 4,
+            lastPositionMs = 123_456L,
+            totalChapters = 20,
+            updatedAtMs = 9999L,
+        )
+        val allProgress = mapOf(migratedRecord.bookId to migratedRecord)
+
+        // Case 1: Opened from ManagedTaskCard whose smbRelativePath lost torrentTopFolder during syncTasks
+        val remoteFromTask = RemoteServerBook(
+            name = "Город в Нигде",
+            relativePath = "_AudioBook\\Крауч\\Город в Нигде",
+            isDirectory = true,
+            totalSizeBytes = 1024L,
+            sourceId = "srv1",
+            files = listOf(
+                RemoteServerAudioFile(
+                    relativePath = "_AudioBook\\Крауч\\Город в Нигде\\Крауч Блейк – Город в Нигде [Олег Булдаков]\\01.mp3",
+                    name = "01.mp3",
+                    sizeBytes = 1024L,
+                ),
+            ),
+        )
+        val foundFromTask = PlaybackProgressMigrationHelper.findProgressForRemoteBook(remoteFromTask, allProgress)
+        assertNotNull(foundFromTask)
+        assertEquals(4, foundFromTask?.lastChapterIndex)
+        assertEquals(123_456L, foundFromTask?.lastPositionMs)
+
+        // Case 2: Opened from HomeServer (sourceId == null, different root subPath prefix)
+        val remoteFromHome = RemoteServerBook(
+            name = "Крауч Блейк – Город в Нигде [Олег Булдаков]",
+            relativePath = "Крауч\\Город в Нигде\\Крауч Блейк – Город в Нигде [Олег Булдаков]",
+            isDirectory = true,
+            totalSizeBytes = 1024L,
+            sourceId = null,
+            files = emptyList(),
+        )
+        val foundFromHome = PlaybackProgressMigrationHelper.findProgressForRemoteBook(remoteFromHome, allProgress)
+        assertNotNull(foundFromHome)
+        assertEquals(4, foundFromHome?.lastChapterIndex)
+        assertEquals(123_456L, foundFromHome?.lastPositionMs)
+    }
+
+    @Test
+    fun `bookFolderMatcher matches nested author book torrent folders and managed tasks`() {
+        val task = ManagedTorrentTaskRecord(
+            taskUid = "uid-1",
+            topicId = "5551234",
+            serverId = "srv1",
+            clientType = com.rubooks.app.data.torrents.TorrentClientType.SYNOLOGY_DOWNLOAD_STATION,
+            title = "Мертвые души",
+            author = "Гоголь Николай",
+            magnetUrl = "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567",
+            templateId = "author_title",
+            relativePath = "Гоголь\\Гоголь Николай - Мертвые души",
+            targetSavePath = "toorent_ready/_AudioBook/Гоголь/Гоголь Николай - Мертвые души",
+            smbRelativePath = "Гоголь\\Гоголь Николай - Мертвые души",
+        )
+
+        val unwrappedRemote = RemoteServerBook(
+            name = "Николай Гоголь - Мертвые души (чит. Иван Литвинов)",
+            relativePath = "_AudioBook\\Гоголь\\Гоголь Николай - Мертвые души\\Николай Гоголь - Мертвые души (чит. Иван Литвинов)",
+            isDirectory = true,
+            totalSizeBytes = 2048L,
+            files = listOf(
+                RemoteServerAudioFile(
+                    relativePath = "_AudioBook\\Гоголь\\Гоголь Николай - Мертвые души\\Николай Гоголь - Мертвые души (чит. Иван Литвинов)\\01. Мертвые души.mp3",
+                    name = "01. Мертвые души.mp3",
+                    sizeBytes = 2048L,
+                ),
+            ),
+        )
+        assertEquals(task, BookFolderMatcher.findManagedMatch(unwrappedRemote, listOf(task)))
+
+        // Even if collapsed to top-level author folder, nested audio file path still links to task and tracked book
+        val collapsedRemote = RemoteServerBook(
+            name = "Гоголь",
+            relativePath = "_AudioBook\\Гоголь",
+            isDirectory = true,
+            totalSizeBytes = 2048L,
+            files = unwrappedRemote.files,
+        )
+        assertEquals(task, BookFolderMatcher.findManagedMatch(collapsedRemote, listOf(task)))
+
+        val tracked = HomeTrackedBook(
+            topicId = "5551234",
+            title = "Мертвые души",
+            author = "Гоголь Николай",
+        )
+        assertEquals(unwrappedRemote, BookFolderMatcher.findMatch(tracked, listOf(unwrappedRemote)))
+    }
+
+    @Test
+    fun `bookToServerUploader avoids self-collision suffix when re-uploading same book`() {
+        val existingPelevin = ManagedTorrentTaskRecord(
+            taskUid = "uid-pelevin",
+            topicId = "6849136",
+            serverId = "srv1",
+            clientType = com.rubooks.app.data.torrents.TorrentClientType.QBITTORRENT,
+            infoHash = "428822f21cc00ed60ccfe3cd3776f3a6510da969",
+            title = "Возвращение Синей Бороды",
+            author = "Пелевин",
+            magnetUrl = "magnet:?xt=urn:btih:428822f21cc00ed60ccfe3cd3776f3a6510da969",
+            templateId = PathTemplateEngine.PRESET_AUTHOR_ID,
+            relativePath = "Пелевин/Пелевин Виктор - Возвращение Синей Бороды",
+            targetSavePath = "T:\\toorent_ready\\_AudioBook\\Пелевин\\Пелевин Виктор - Возвращение Синей Бороды",
+        )
+        val otherBook = ManagedTorrentTaskRecord(
+            taskUid = "uid-other",
+            topicId = "9999999",
+            serverId = "srv1",
+            clientType = com.rubooks.app.data.torrents.TorrentClientType.QBITTORRENT,
+            infoHash = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            title = "Другая книга",
+            author = "Пелевин",
+            magnetUrl = "magnet:?xt=urn:btih:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            templateId = PathTemplateEngine.PRESET_AUTHOR_ID,
+            relativePath = "Пелевин/Другая книга",
+            targetSavePath = "T:\\toorent_ready\\_AudioBook\\Пелевин\\Другая книга",
+        )
+
+        val matched = com.rubooks.app.data.torrents.BookToServerUploader.findExistingManagedTask(
+            serverTasks = listOf(existingPelevin, otherBook),
+            topicId = "6849136",
+            infoHash = "428822f21cc00ed60ccfe3cd3776f3a6510da969",
+        )
+        assertEquals(existingPelevin, matched)
+
+        val otherPaths = com.rubooks.app.data.torrents.BookToServerUploader.collectOtherRelativePaths(
+            serverTasks = listOf(existingPelevin, otherBook),
+            existingSame = matched,
+            topicId = "6849136",
+            infoHash = "428822f21cc00ed60ccfe3cd3776f3a6510da969",
+        )
+        assertEquals(setOf("Пелевин/Другая книга"), otherPaths)
+
+        val metaSame = com.rubooks.app.data.torrents.BookPathMetadata(
+            topicId = "6849136",
+            author = "Пелевин",
+            title = "Пелевин Виктор - Возвращение Синей Бороды",
+            rawTitle = "Пелевин Виктор - Возвращение Синей Бороды",
+            genre = "",
+            yearWritten = "",
+            yearRelease = "",
+            yearTorrent = "",
+            reader = "",
+            series = "",
+            sequence = "",
+            bookType = com.rubooks.app.data.torrents.BookMediaType.AUDIOBOOK,
+            language = "",
+            publisher = "",
+            format = "",
+        )
+        val renderedSame = PathTemplateEngine.render(
+            pattern = "{author}/{title}",
+            metadata = metaSame,
+            windowsLibraryRoot = "T:\\toorent_ready\\_AudioBook",
+            existingRelativePaths = otherPaths,
+        )
+        assertEquals("Пелевин/Пелевин Виктор - Возвращение Синей Бороды", renderedSame.relativePath)
+
+        // Genuine collision with a DIFFERENT book (different topicId) still gets [topicId]
+        val metaCollision = metaSame.copy(topicId = "1234567", title = "Другая книга", rawTitle = "Другая книга")
+        val renderedCollision = PathTemplateEngine.render(
+            pattern = "{author}/{title}",
+            metadata = metaCollision,
+            windowsLibraryRoot = "T:\\toorent_ready\\_AudioBook",
+            existingRelativePaths = otherPaths,
+        )
+        assertEquals("Пелевин/Другая книга [1234567]", renderedCollision.relativePath)
+    }
+
+    @Test
+    fun `libraryScanner merges multi-disc subfolders into single book directory and preserves natural track order`() {
+        val tempRoot = kotlin.io.path.createTempDirectory("rubooks_multidisc").toFile()
+        try {
+            val authorDir = java.io.File(tempRoot, "Булгаков").apply { mkdirs() }
+            val begDir = java.io.File(authorDir, "Булгаков Михаил - Бег [Александр Клюквин]").apply { mkdirs() }
+            val d1 = java.io.File(begDir, "001").apply { mkdirs() }
+            val d2 = java.io.File(begDir, "002").apply { mkdirs() }
+            java.io.File(d1, "00002.mp3").writeBytes(byteArrayOf(1, 2, 3))
+            java.io.File(d1, "00010.mp3").writeBytes(byteArrayOf(1, 2, 3))
+            java.io.File(d2, "00093.mp3").writeBytes(byteArrayOf(1, 2, 3))
+
+            val otherBookDir = java.io.File(authorDir, "Мастер и Маргарита").apply { mkdirs() }
+            java.io.File(otherBookDir, "01.mp3").writeBytes(byteArrayOf(1, 2, 3))
+
+            val foundDirs = linkedSetOf<java.io.File>()
+            com.rubooks.app.data.library.LibraryScanner.collectAudioDirectories(tempRoot, depth = 0, out = foundDirs)
+
+            assertEquals(setOf(begDir.absolutePath, otherBookDir.absolutePath), foundDirs.map { it.absolutePath }.toSet())
+
+            val collectedFiles = com.rubooks.app.data.library.LibraryScanner.collectLocalBookAudioFiles(begDir)
+            assertEquals(listOf("00002.mp3", "00010.mp3", "00093.mp3"), collectedFiles.map { it.name })
+        } finally {
+            tempRoot.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `default catalog settings use recent torrent sort newest first and persist across reload`() = kotlinx.coroutines.runBlocking {
+        val store = InMemoryPreferencesDataStore()
+        val secretStore = InMemoryServerSecretStore()
+        val repo = SettingsRepository(
+            store = store,
+            secretStore = secretStore,
+            defaultDownloadPathProvider = { "/storage/emulated/0/Download/RuBooks/Books" },
+            defaultWatchPathProvider = { "/storage/emulated/0/Download/RuBooks/WatchFolder" },
+            existingLocalDataChecker = { false },
+        )
+        val initial = repo.getSnapshot()
+        assertEquals(SortOrder.RECENT, initial.catalogSortOrder)
+        assertFalse(initial.catalogSortAscending)
+        assertTrue(initial.catalogOnlyWithMagnet)
+        assertFalse(initial.catalogOnlyWithCover)
+        assertEquals(com.rubooks.app.data.model.CatalogSearchScope.ALL, initial.catalogSearchScope)
+        assertNull(initial.catalogSelectedCategory)
+
+        repo.setCatalogFilterPreferences(
+            selectedCategory = "Фантастика",
+            onlyWithMagnet = false,
+            onlyWithCover = true,
+            sortOrder = SortOrder.SIZE,
+            sortAscending = true,
+            searchScope = com.rubooks.app.data.model.CatalogSearchScope.PERFORMER,
+        )
+        val updated = repo.getSnapshot()
+        assertEquals("Фантастика", updated.catalogSelectedCategory)
+        assertFalse(updated.catalogOnlyWithMagnet)
+        assertTrue(updated.catalogOnlyWithCover)
+        assertEquals(SortOrder.SIZE, updated.catalogSortOrder)
+        assertTrue(updated.catalogSortAscending)
+        assertEquals(com.rubooks.app.data.model.CatalogSearchScope.PERFORMER, updated.catalogSearchScope)
+
+        val repo2 = SettingsRepository(
+            store = store,
+            secretStore = secretStore,
+            defaultDownloadPathProvider = { "/storage/emulated/0/Download/RuBooks/Books" },
+            defaultWatchPathProvider = { "/storage/emulated/0/Download/RuBooks/WatchFolder" },
+            existingLocalDataChecker = { false },
+        )
+        val restored = repo2.getSnapshot()
+        assertEquals("Фантастика", restored.catalogSelectedCategory)
+        assertFalse(restored.catalogOnlyWithMagnet)
+        assertTrue(restored.catalogOnlyWithCover)
+        assertEquals(SortOrder.SIZE, restored.catalogSortOrder)
+        assertTrue(restored.catalogSortAscending)
+        assertEquals(com.rubooks.app.data.model.CatalogSearchScope.PERFORMER, restored.catalogSearchScope)
+    }
+
+    @Test
+    fun `remoteTorrentLinker evaluates file byte sizes computes save path and checks linked state`() {
+        val remoteFiles = listOf(
+            RemoteServerAudioFile(relativePath = "Audiobook\\Пратчетт\\Правда\\01.mp3", name = "01.mp3", sizeBytes = 10_000L),
+            RemoteServerAudioFile(relativePath = "Audiobook\\Пратчетт\\Правда\\02.mp3", name = "02.mp3", sizeBytes = 20_000L),
+            RemoteServerAudioFile(relativePath = "Audiobook\\Пратчетт\\Правда\\03.mp3", name = "03.mp3", sizeBytes = 30_000L),
+        )
+        val torrentEntries = listOf(
+            com.rubooks.app.torrent.ParsedTorrentFileEntry("Терри Пратчетт. Правда/cover.jpg", 500L),
+            com.rubooks.app.torrent.ParsedTorrentFileEntry("Терри Пратчетт. Правда/01.mp3", 10_000L),
+            com.rubooks.app.torrent.ParsedTorrentFileEntry("Терри Пратчетт. Правда/02.mp3", 20_000L),
+            com.rubooks.app.torrent.ParsedTorrentFileEntry("Терри Пратчетт. Правда/03.mp3", 30_000L),
+        )
+        val stats = com.rubooks.app.data.torrents.RemoteTorrentLinker.evaluateCandidateFiles(remoteFiles, torrentEntries)
+        assertEquals(3, stats.matchedAudioCount)
+        assertEquals(3, stats.torrentAudioCount)
+        assertEquals(1.0f, stats.sizeMatchRatio, 0.001f)
+
+        val synoProfile = com.rubooks.app.data.torrents.ManagedServerProfile(
+            id = "dom",
+            name = "Дом",
+            clientType = com.rubooks.app.data.torrents.TorrentClientType.SYNOLOGY_DOWNLOAD_STATION,
+            libraryRootPath = "install/Audiobook",
+            smbShareUnc = "\\\\192.168.1.30\\install\\Audiobook",
+        )
+        val exactPlan = com.rubooks.app.data.torrents.RemoteTorrentLinker.computeTargetSavePathForRemote(
+            profile = synoProfile,
+            remoteRelativePath = "Audiobook\\Терри Пратчетт\\Терри Пратчетт. Правда",
+            remoteIsDirectory = true,
+            remoteName = "Терри Пратчетт. Правда",
+            smbSubRoot = "Audiobook",
+            torrentTopFolder = "Терри Пратчетт. Правда",
+        )
+        assertEquals("install/Audiobook/Терри Пратчетт", exactPlan.targetSavePath)
+        assertFalse(exactPlan.needsFolderRename)
+
+        val mismatchSynoPlan = com.rubooks.app.data.torrents.RemoteTorrentLinker.computeTargetSavePathForRemote(
+            profile = synoProfile,
+            remoteRelativePath = "Audiobook\\Терри Пратчетт\\Правда",
+            remoteIsDirectory = true,
+            remoteName = "Правда",
+            smbSubRoot = "Audiobook",
+            torrentTopFolder = "Терри Пратчетт - Правда [Олег Булдаков]",
+        )
+        assertTrue(mismatchSynoPlan.needsFolderRename)
+        assertFalse(mismatchSynoPlan.supportsAutoRename)
+
+        val qbitProfile = com.rubooks.app.data.torrents.ManagedServerProfile(
+            id = "work",
+            name = "Работа",
+            clientType = com.rubooks.app.data.torrents.TorrentClientType.QBITTORRENT,
+            libraryRootPath = "T:\\toorent_ready\\_AudioBook",
+            smbShareUnc = "\\\\server\\toorent_ready\\_AudioBook",
+        )
+        val qbitPlan = com.rubooks.app.data.torrents.RemoteTorrentLinker.computeTargetSavePathForRemote(
+            profile = qbitProfile,
+            remoteRelativePath = "_AudioBook\\Терри Пратчетт\\Правда",
+            remoteIsDirectory = true,
+            remoteName = "Правда",
+            smbSubRoot = "_AudioBook",
+            torrentTopFolder = "Терри Пратчетт - Правда [Олег Булдаков]",
+        )
+        assertEquals("T:\\toorent_ready\\_AudioBook\\Терри Пратчетт", qbitPlan.targetSavePath)
+        assertTrue(qbitPlan.needsFolderRename)
+        assertTrue(qbitPlan.supportsAutoRename)
+
+        val remote = RemoteServerBook(
+            name = "Правда",
+            relativePath = "Audiobook\\Терри Пратчетт\\Правда",
+            isDirectory = true,
+            totalSizeBytes = 60_000L,
+            files = remoteFiles,
+            matchedTopicId = "55555",
+        )
+        val taskOnOther = ManagedTorrentTaskRecord(
+            taskUid = "u1",
+            topicId = "55555",
+            serverId = "work",
+            clientType = com.rubooks.app.data.torrents.TorrentClientType.QBITTORRENT,
+            title = "Правда",
+            magnetUrl = "magnet:?xt=urn:btih:1234567890abcdef1234567890abcdef12345678",
+            templateId = PathTemplateEngine.PRESET_AUTHOR_ID,
+            relativePath = "Терри Пратчетт/Правда",
+            targetSavePath = "T:\\toorent_ready\\_AudioBook\\Терри Пратчетт",
+            smbRelativePath = "Терри Пратчетт\\Правда",
+            isDispatched = true,
+        )
+        val taskOnDom = taskOnOther.copy(
+            taskUid = "u2",
+            serverId = "dom",
+            clientType = com.rubooks.app.data.torrents.TorrentClientType.SYNOLOGY_DOWNLOAD_STATION,
+            isDispatched = true,
+        )
+        assertFalse(com.rubooks.app.data.torrents.RemoteTorrentLinker.isLinkedToManagedTasks(remote, listOf(taskOnOther), "dom"))
+        assertFalse(com.rubooks.app.data.torrents.RemoteTorrentLinker.isLinkedToManagedTasks(remote, listOf(taskOnDom.copy(isDispatched = false)), "dom"))
+        assertTrue(com.rubooks.app.data.torrents.RemoteTorrentLinker.isLinkedToManagedTasks(remote, listOf(taskOnDom), "dom"))
+
+        // Nested wrapper folder on SMB: exact suffix match avoids rename & avoids re-downloading
+        val trofimovRemoteFiles = listOf(
+            RemoteServerAudioFile(
+                name = "01.mp3",
+                relativePath = "_AudioBook\\Audiobook\\Трофимов\\Трофимов Ерофей - Свет волчьей луны. Книга первая\\Трофимов Ерофей_Свет волчьей луны 1 _[Пожилой Ксеноморф]\\01.mp3",
+                sizeBytes = 55_000L,
+            ),
+        )
+        val trofimovTorrentEntries = listOf(
+            com.rubooks.app.torrent.ParsedTorrentFileEntry(
+                relativePath = "Трофимов Ерофей_Свет волчьей луны 1 _[Пожилой Ксеноморф]/01.mp3",
+                sizeBytes = 55_000L,
+            ),
+        )
+        val trofimovPlan = com.rubooks.app.data.torrents.RemoteTorrentLinker.computeTargetSavePathForRemote(
+            profile = qbitProfile,
+            remoteRelativePath = "_AudioBook\\Audiobook\\Трофимов\\Трофимов Ерофей - Свет волчьей луны. Книга первая",
+            remoteIsDirectory = true,
+            remoteName = "Трофимов Ерофей - Свет волчьей луны. Книга первая",
+            smbSubRoot = "_AudioBook",
+            torrentTopFolder = "Трофимов Ерофей_Свет волчьей луны 1 _[Пожилой Ксеноморф]",
+            remoteFiles = trofimovRemoteFiles,
+            torrentFiles = trofimovTorrentEntries,
+        )
+        assertEquals(
+            "T:\\toorent_ready\\_AudioBook\\Audiobook\\Трофимов\\Трофимов Ерофей - Свет волчьей луны. Книга первая",
+            trofimovPlan.targetSavePath,
+        )
+        assertFalse(trofimovPlan.needsFolderRename)
+
+        // Live qBittorrent seeding torrent (even if missing from RuBooks DB) is detected as already linked
+        val crouchRemote = RemoteServerBook(
+            name = "Крауч Блейк – Город в Нигде [Олег Булдаков]",
+            relativePath = "_AudioBook\\Крауч Блейк – Город в Нигде [Олег Булдаков]",
+            isDirectory = true,
+            totalSizeBytes = 789_700_000L,
+            files = listOf(
+                RemoteServerAudioFile(
+                    relativePath = "_AudioBook\\Крауч Блейк – Город в Нигде [Олег Булдаков]\\01.mp3",
+                    name = "01.mp3",
+                    sizeBytes = 789_700_000L,
+                ),
+            ),
+        )
+        val liveQbitTask = com.rubooks.app.data.torrents.ManagedRemoteTaskInfo(
+            remoteTaskId = "f80f2ca91c11608739d5afa8205c809cf28d5b64",
+            infoHash = "f80f2ca91c11608739d5afa8205c809cf28d5b64",
+            title = "Крауч Блейк – Город в Нигде [Олег Булдаков]",
+            savePath = "\\\\server\\toorent_ready\\_AudioBook",
+            contentPath = "\\\\server\\toorent_ready\\_AudioBook\\Крауч Блейк – Город в Нигде [Олег Булдаков]",
+            status = com.rubooks.app.data.torrents.ManagedTaskStatus.SEEDING,
+            progress = 1f,
+            totalBytes = 789_700_000L,
+            downloadedBytes = 789_700_000L,
+            downloadSpeedBps = 0L,
+            uploadSpeedBps = 0L,
+        )
+        assertTrue(
+            com.rubooks.app.data.torrents.RemoteTorrentLinker.isLinkedToManagedTasks(
+                remote = crouchRemote,
+                tasks = emptyList(),
+                activeServerId = "work",
+                liveTasks = listOf(liveQbitTask),
+                activeProfile = qbitProfile,
+            ),
+        )
+
+        // Translit folder on SMB suggests clean Russian catalog/torrent name for in-place SMB rename
+        val translitFiles = listOf(
+            RemoteServerAudioFile(
+                relativePath = "Audiobook\\01. Shekli Robert - Osobyj staratelskij\\01.mp3",
+                name = "01.mp3",
+                sizeBytes = 52_900_000L,
+            ),
+        )
+        val flatPlan = com.rubooks.app.data.torrents.RemoteTorrentLinker.computeTargetSavePathForRemote(
+            profile = synoProfile,
+            remoteRelativePath = "Audiobook\\01. Shekli Robert - Osobyj staratelskij",
+            remoteIsDirectory = true,
+            remoteName = "01. Shekli Robert - Osobyj staratelskij",
+            smbSubRoot = "Audiobook",
+            torrentTopFolder = null,
+            remoteFiles = translitFiles,
+            torrentFiles = listOf(com.rubooks.app.torrent.ParsedTorrentFileEntry("01.mp3", 52_900_000L)),
+            suggestedCatalogName = "Роберт Шекли - Особый старательский",
+        )
+        assertEquals("Роберт Шекли - Особый старательский", flatPlan.suggestedRenameName)
+        assertEquals("01. Shekli Robert - Osobyj staratelskij", flatPlan.actualDiskBookRel)
+
+        val wrappedPlan = com.rubooks.app.data.torrents.RemoteTorrentLinker.computeTargetSavePathForRemote(
+            profile = synoProfile,
+            remoteRelativePath = "Audiobook\\01. Shekli Robert - Osobyj staratelskij",
+            remoteIsDirectory = true,
+            remoteName = "01. Shekli Robert - Osobyj staratelskij",
+            smbSubRoot = "Audiobook",
+            torrentTopFolder = "Шекли Роберт - Особый старательский [Иван Литвинов]",
+            remoteFiles = translitFiles,
+            torrentFiles = listOf(
+                com.rubooks.app.torrent.ParsedTorrentFileEntry(
+                    "Шекли Роберт - Особый старательский [Иван Литвинов]/01.mp3",
+                    52_900_000L,
+                ),
+            ),
+            suggestedCatalogName = "Роберт Шекли - Особый старательский",
+        )
+        assertEquals("Шекли Роберт - Особый старательский [Иван Литвинов]", wrappedPlan.suggestedRenameName)
+        assertTrue(wrappedPlan.needsFolderRename)
+    }
+
+    @Test
+    fun `resolveSaveTargetForContent avoids double nesting and protects flat files from spilling into shared root`() {
+        val meta = com.rubooks.app.data.torrents.BookPathMetadata(
+            topicId = "6837078",
+            author = "Каменистый",
+            title = "Каменистый Артем - Альфа-ноль 11",
+            rawTitle = "Каменистый Артем - Альфа-ноль 11",
+            genre = "Фантастика",
+            yearWritten = "",
+            yearRelease = "",
+            yearTorrent = "",
+            reader = "Игорь Ященко",
+            series = "",
+            sequence = "",
+            bookType = BookMediaType.AUDIOBOOK,
+            language = "",
+            publisher = "",
+            format = "",
+        )
+        val winRoot = "T:\\toorent_ready\\_AudioBook"
+        val synoRoot = "install/Audiobook"
+
+        // 1. {author}/{title} + torrent with own root folder -> drops redundant {title}
+        val renderedAuthorTitle = PathTemplateEngine.render(
+            pattern = "{author}/{title}",
+            metadata = meta,
+            windowsLibraryRoot = winRoot,
+            synologySharedFolderRoot = synoRoot,
+        )
+        val wrappedRes = PathTemplateEngine.resolveSaveTargetForContent(
+            render = renderedAuthorTitle,
+            hasOwnTopFolder = true,
+            windowsLibraryRoot = winRoot,
+            synologySharedFolderRoot = synoRoot,
+            fallbackBookFolderName = meta.title,
+        )
+        assertEquals("Каменистый", wrappedRes.relativePath)
+        assertEquals("T:\\toorent_ready\\_AudioBook\\Каменистый", wrappedRes.windowsFullPath)
+        assertEquals("install/Audiobook/Каменистый", wrappedRes.synologyDestination)
+
+        // 2. {author}/{title} + flat torrent -> keeps dedicated book folder {author}/{title}
+        val flatRes = PathTemplateEngine.resolveSaveTargetForContent(
+            render = renderedAuthorTitle,
+            hasOwnTopFolder = false,
+            windowsLibraryRoot = winRoot,
+            synologySharedFolderRoot = synoRoot,
+            fallbackBookFolderName = meta.title,
+        )
+        assertEquals("Каменистый/Каменистый Артем - Альфа-ноль 11", flatRes.relativePath)
+        assertEquals("T:\\toorent_ready\\_AudioBook\\Каменистый\\Каменистый Артем - Альфа-ноль 11", flatRes.windowsFullPath)
+
+        // 3. {title} + torrent with own root folder -> goes directly under library root (single folder)
+        val renderedTitleOnly = PathTemplateEngine.render(
+            pattern = "{title}",
+            metadata = meta,
+            windowsLibraryRoot = winRoot,
+            synologySharedFolderRoot = synoRoot,
+        )
+        val titleWrappedRes = PathTemplateEngine.resolveSaveTargetForContent(
+            render = renderedTitleOnly,
+            hasOwnTopFolder = true,
+            windowsLibraryRoot = winRoot,
+            synologySharedFolderRoot = synoRoot,
+            fallbackBookFolderName = meta.title,
+        )
+        assertEquals("", titleWrappedRes.relativePath)
+        assertEquals("T:\\toorent_ready\\_AudioBook", titleWrappedRes.windowsFullPath)
+        assertEquals("install/Audiobook", titleWrappedRes.synologyDestination)
+
+        // 4. {author} (organizational only) + flat files -> auto-appends book folder so files do not mix in author dir
+        val renderedAuthorOnly = PathTemplateEngine.render(
+            pattern = "{author}",
+            metadata = meta,
+            windowsLibraryRoot = winRoot,
+            synologySharedFolderRoot = synoRoot,
+        )
+        val authorFlatRes = PathTemplateEngine.resolveSaveTargetForContent(
+            render = renderedAuthorOnly,
+            hasOwnTopFolder = false,
+            windowsLibraryRoot = winRoot,
+            synologySharedFolderRoot = synoRoot,
+            fallbackBookFolderName = meta.title,
+        )
+        assertEquals("Каменистый/Каменистый Артем - Альфа-ноль 11", authorFlatRes.relativePath)
+        assertEquals("T:\\toorent_ready\\_AudioBook\\Каменистый\\Каменистый Артем - Альфа-ноль 11", authorFlatRes.windowsFullPath)
     }
 }

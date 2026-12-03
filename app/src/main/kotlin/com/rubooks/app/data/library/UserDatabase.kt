@@ -104,7 +104,117 @@ private data class RemoteServerCachePayload(
     val serverKey: String,
     val cachedAtMs: Long,
     val books: List<RemoteServerBook>,
+    val schemaVersion: Int = 1,
 )
+
+private const val REMOTE_CACHE_SCHEMA_VERSION = 2
+
+object PlaybackProgressMigrationHelper {
+    internal fun normalizePathForMatch(path: String): String =
+        path.trim().replace('/', '\\').trim('\\').lowercase()
+
+    internal fun pathsOverlapOrMatch(a: String, b: String): Boolean {
+        val normA = normalizePathForMatch(a)
+        val normB = normalizePathForMatch(b)
+        if (normA.isEmpty() || normB.isEmpty()) return false
+        if (normA == normB) return true
+        if (normA.startsWith("$normB\\") || normB.startsWith("$normA\\")) return true
+        val shorter = if (normA.length <= normB.length) normA else normB
+        val longer = if (normA.length <= normB.length) normB else normA
+        val hasMultiSegments = shorter.contains('\\')
+        return (hasMultiSegments || shorter.length >= 10) && longer.endsWith("\\$shorter")
+    }
+
+    internal fun selectBestProgressCandidate(
+        all: Map<String, BookProgressRecord>,
+        oldBookIds: List<String>,
+        oldFolderPath: String,
+        fallbackChapterIndex: Int = 0,
+        fallbackPositionMs: Long = 0L,
+        fallbackTotalChapters: Int = 0,
+        fallbackTitle: String = "",
+        fallbackAuthor: String = "",
+        nowMs: Long = System.currentTimeMillis(),
+    ): BookProgressRecord? {
+        val candidates = buildList {
+            oldBookIds.filter { it.isNotBlank() }.forEach { id -> all[id]?.let(::add) }
+            val normOld = normalizePathForMatch(oldFolderPath)
+            if (normOld.isNotEmpty()) {
+                all.values.filter {
+                    val normRec = normalizePathForMatch(it.folderPath)
+                    normRec == normOld || normRec.startsWith("$normOld\\") || normOld.startsWith("$normRec\\")
+                }.forEach(::add)
+            }
+        }
+        val bestDb = candidates.maxByOrNull { it.updatedAtMs }
+        val hasFallback = fallbackChapterIndex > 0 || fallbackPositionMs > 0L
+        if (bestDb == null) {
+            if (!hasFallback) return null
+            return BookProgressRecord(
+                bookId = oldBookIds.firstOrNull { it.isNotBlank() }.orEmpty(),
+                title = fallbackTitle,
+                author = fallbackAuthor,
+                folderPath = oldFolderPath,
+                coverPath = null,
+                lastChapterIndex = fallbackChapterIndex.coerceAtLeast(0),
+                lastPositionMs = fallbackPositionMs.coerceAtLeast(0L),
+                totalChapters = fallbackTotalChapters.coerceAtLeast(0),
+                updatedAtMs = nowMs,
+            )
+        }
+        if (bestDb.lastChapterIndex == 0 && bestDb.lastPositionMs <= 0L && hasFallback) {
+            return bestDb.copy(
+                lastChapterIndex = fallbackChapterIndex.coerceAtLeast(0),
+                lastPositionMs = fallbackPositionMs.coerceAtLeast(0L),
+                totalChapters = if (fallbackTotalChapters > 0) fallbackTotalChapters else bestDb.totalChapters,
+                updatedAtMs = maxOf(bestDb.updatedAtMs, nowMs),
+            )
+        }
+        return bestDb
+    }
+
+    fun findProgressForRemoteBook(
+        remote: RemoteServerBook,
+        allProgress: Map<String, BookProgressRecord>,
+    ): BookProgressRecord? {
+        if (allProgress.isEmpty()) return null
+        val srcId = remote.sourceId?.takeIf { it.isNotBlank() }
+        if (srcId != null) {
+            allProgress["smb:$srcId:${remote.relativePath}"]?.let { return it }
+        }
+        allProgress["smb:${remote.relativePath}"]?.let { return it }
+
+        val remNorm = normalizePathForMatch(remote.relativePath)
+        val firstFileDirNorm = remote.files.firstOrNull()?.relativePath
+            ?.replace('/', '\\')
+            ?.substringBeforeLast('\\', "")
+            ?.let(::normalizePathForMatch)
+            .orEmpty()
+
+        val smbRecords = allProgress.values.filter { it.bookId.startsWith("smb:") }
+        val exactNormMatch = smbRecords
+            .filter {
+                val recNorm = normalizePathForMatch(it.folderPath)
+                recNorm.isNotEmpty() && (recNorm == remNorm || (firstFileDirNorm.isNotEmpty() && recNorm == firstFileDirNorm))
+            }
+            .maxByOrNull { it.updatedAtMs }
+        if (exactNormMatch != null) return exactNormMatch
+
+        val overlapMatch = smbRecords
+            .filter { rec ->
+                pathsOverlapOrMatch(rec.folderPath, remote.relativePath) ||
+                    (firstFileDirNorm.isNotEmpty() && pathsOverlapOrMatch(rec.folderPath, firstFileDirNorm))
+            }
+            .maxByOrNull { it.updatedAtMs }
+        if (overlapMatch != null) return overlapMatch
+
+        val topicId = remote.matchedTopicId?.takeIf { it.isNotBlank() }
+        if (topicId != null) {
+            allProgress[topicId]?.let { return it }
+        }
+        return null
+    }
+}
 
 /**
  * File-backed gzipped JSON cache for remote server book listings.
@@ -124,7 +234,12 @@ class RemoteServerCacheStore(
         cacheDir.mkdirs()
         val target = fileForKey(serverKey)
         val tmp = File(cacheDir, "${target.name}.tmp")
-        val payload = RemoteServerCachePayload(serverKey = serverKey, cachedAtMs = cachedAtMs, books = books)
+        val payload = RemoteServerCachePayload(
+            serverKey = serverKey,
+            cachedAtMs = cachedAtMs,
+            books = books,
+            schemaVersion = REMOTE_CACHE_SCHEMA_VERSION,
+        )
         runCatching {
             GZIPOutputStream(tmp.outputStream().buffered()).use { gz ->
                 cacheJson.encodeToStream(payload, gz)
@@ -147,6 +262,10 @@ class RemoteServerCacheStore(
         return runCatching {
             val payload = GZIPInputStream(file.inputStream().buffered()).use { gz ->
                 cacheJson.decodeFromStream<RemoteServerCachePayload>(gz)
+            }
+            if (payload.schemaVersion < REMOTE_CACHE_SCHEMA_VERSION) {
+                runCatching { file.delete() }
+                return null
             }
             CachedServerLibrary(
                 serverKey = serverKey,
@@ -447,6 +566,80 @@ class UserDatabase(context: Context) : SQLiteOpenHelper(context, "rubooks_user.d
         val deleted = writableDatabase.delete("book_progress", null, null)
         if (deleted > 0) _progressChanged.tryEmit(Unit)
         deleted
+    }
+
+    suspend fun migrateBookProgressToServer(
+        oldBookIds: List<String>,
+        oldFolderPath: String,
+        newBookId: String,
+        newFolderPath: String,
+        title: String,
+        author: String,
+        fallbackChapterIndex: Int = 0,
+        fallbackPositionMs: Long = 0L,
+        fallbackTotalChapters: Int = 0,
+    ) = withContext(Dispatchers.IO) {
+        if (newBookId.isBlank()) return@withContext
+        val all = getAllProgress()
+        val best = PlaybackProgressMigrationHelper.selectBestProgressCandidate(
+            all = all,
+            oldBookIds = oldBookIds,
+            oldFolderPath = oldFolderPath,
+            fallbackChapterIndex = fallbackChapterIndex,
+            fallbackPositionMs = fallbackPositionMs,
+            fallbackTotalChapters = fallbackTotalChapters,
+            fallbackTitle = title,
+            fallbackAuthor = author,
+        ) ?: return@withContext
+        val normOld = PlaybackProgressMigrationHelper.normalizePathForMatch(oldFolderPath)
+        val matchedOldIds = buildSet {
+            oldBookIds.filter { it.isNotBlank() && all.containsKey(it) }.forEach(::add)
+            if (normOld.isNotEmpty()) {
+                all.values.filter {
+                    PlaybackProgressMigrationHelper.normalizePathForMatch(it.folderPath) == normOld
+                }.forEach { add(it.bookId) }
+            }
+        }
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            db.execSQL(
+                """
+                INSERT INTO book_progress(
+                    book_id, title, author, folder_path, cover_path,
+                    last_chapter_index, last_position_ms, total_chapters, updated_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(book_id) DO UPDATE SET
+                    title = excluded.title,
+                    author = excluded.author,
+                    folder_path = excluded.folder_path,
+                    last_chapter_index = excluded.last_chapter_index,
+                    last_position_ms = excluded.last_position_ms,
+                    total_chapters = excluded.total_chapters,
+                    updated_at = excluded.updated_at
+                WHERE excluded.updated_at >= book_progress.updated_at
+                """.trimIndent(),
+                arrayOf<Any?>(
+                    newBookId,
+                    title.ifBlank { best.title },
+                    author.ifBlank { best.author },
+                    newFolderPath,
+                    null,
+                    best.lastChapterIndex,
+                    best.lastPositionMs,
+                    best.totalChapters,
+                    best.updatedAtMs,
+                ),
+            )
+            matchedOldIds.filter { it != newBookId }.forEach { oldId ->
+                db.delete("book_progress", "book_id = ?", arrayOf(oldId))
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+        _progressChanged.tryEmit(Unit)
     }
 
     suspend fun getAllProgress(): Map<String, BookProgressRecord> = withContext(Dispatchers.IO) {
@@ -870,5 +1063,49 @@ class UserDatabase(context: Context) : SQLiteOpenHelper(context, "rubooks_user.d
 
     suspend fun deleteManagedTask(taskUid: String) = withContext(Dispatchers.IO) {
         writableDatabase.delete("managed_torrent_tasks", "task_uid = ?", arrayOf(taskUid))
+    }
+
+    /**
+     * Removes accidental duplicate managed_torrent_tasks rows for the same (server_id, topic_id/info_hash),
+     * preferring the canonical record without `[topicId]` suffix and then the most recently updated one.
+     */
+    suspend fun deduplicateManagedTasks(): Int = withContext(Dispatchers.IO) {
+        val all = getManagedTasks()
+        if (all.size <= 1) return@withContext 0
+        val deleteUids = HashSet<String>()
+        val byServerTopic = all
+            .filter { it.topicId.isNotBlank() && !it.topicId.startsWith("local_") }
+            .groupBy { "${it.serverId}|topic|${it.topicId}" }
+        for ((_, group) in byServerTopic) {
+            if (group.size <= 1) continue
+            val winner = group.sortedWith(
+                compareBy<ManagedTorrentTaskRecord> {
+                    it.relativePath.endsWith("[${it.topicId}]")
+                }.thenByDescending { it.updatedAtMs }
+                    .thenByDescending { it.createdAtMs },
+            ).first()
+            group.filter { it.taskUid != winner.taskUid }.forEach { deleteUids.add(it.taskUid) }
+        }
+        val remaining = all.filter { it.taskUid !in deleteUids }
+        val byServerHash = remaining
+            .filter { it.infoHash.isNotBlank() }
+            .groupBy { "${it.serverId}|hash|${it.infoHash.lowercase()}" }
+        for ((_, group) in byServerHash) {
+            if (group.size <= 1) continue
+            val winner = group.maxByOrNull { it.updatedAtMs } ?: continue
+            group.filter { it.taskUid != winner.taskUid }.forEach { deleteUids.add(it.taskUid) }
+        }
+        if (deleteUids.isEmpty()) return@withContext 0
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            for (uid in deleteUids) {
+                db.delete("managed_torrent_tasks", "task_uid = ?", arrayOf(uid))
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+        deleteUids.size
     }
 }

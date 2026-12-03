@@ -1,0 +1,146 @@
+<p align="center">
+  <img src="ico/rubooks2.png" width="96" alt="RuBooks" />
+</p>
+
+# RuBooks
+
+[Русский](README.md) | **English**
+
+An Android application (Android 11+) for searching, downloading, and listening to audiobooks featuring an offline catalog database, an embedded streaming torrent engine, a full-screen audio player, multi-server torrent routing, and read-only SMB network libraries ("Shelves").
+
+> [!NOTE]
+> The offline catalog database (`rubooks_catalog.db`, **104,073** entries / **104,007** detailed cards) and cover archives (**`covers.db`** 240 px ~366 MB or optional **`covers_400q25.db`** HiRes 400 px ~1003 MB, **75,937** covers) are hosted in the persistent [**`BASE`**](https://github.com/SaidAuita/RuBooks/releases/tag/BASE) release, while monthly and 6-month cumulative deltas live in [**`UPDATES`**](https://github.com/SaidAuita/RuBooks/releases/tag/UPDATES) and are automatically checked and merged inside the app. The app also works completely standalone without any remote server.
+
+---
+
+## Screenshots
+
+<table>
+  <tr>
+    <td align="center"><img src="docs/screenshots/01_catalog.png" width="210" alt="Catalog"/><br/><sub><b>Catalog & Search</b></sub></td>
+    <td align="center"><img src="docs/screenshots/02_book_detail.png" width="210" alt="Book details and server dispatch"/><br/><sub><b>Book Card & Server Dispatch</b></sub></td>
+    <td align="center"><img src="docs/screenshots/11_book_managed_dispatch.png" width="210" alt="Live server seeding status"/><br/><sub><b>Live Seeding Status</b></sub></td>
+    <td align="center"><img src="docs/screenshots/08_downloads_managed.png" width="210" alt="Downloads and SMB streaming"/><br/><sub><b>Downloads & SMB Streaming</b></sub></td>
+  </tr>
+  <tr>
+    <td align="center"><img src="docs/screenshots/03_library.png" width="210" alt="My Books on Phone"/><br/><sub><b>My Books (Phone)</b></sub></td>
+    <td align="center"><img src="docs/screenshots/13_library_smb.png" width="210" alt="Server library and linking"/><br/><sub><b>Server Library & ∞ Link</b></sub></td>
+    <td align="center"><img src="docs/screenshots/12_link_torrent_dialog.png" width="210" alt="Link folder to catalog torrent"/><br/><sub><b>Link Folder to Torrent</b></sub></td>
+    <td align="center"><img src="docs/screenshots/04_player.png" width="210" alt="Audio Player"/><br/><sub><b>Audio Player</b></sub></td>
+  </tr>
+  <tr>
+    <td align="center"><img src="docs/screenshots/14_playback_history.png" width="210" alt="Playback History"/><br/><sub><b>Playback History</b></sub></td>
+    <td align="center"><img src="docs/screenshots/05_settings_home.png" width="210" alt="Settings"/><br/><sub><b>Settings (v1.52)</b></sub></td>
+    <td align="center"><img src="docs/screenshots/09_torrent_storage_servers.png" width="210" alt="qBittorrent and Synology locations"/><br/><sub><b>Locations & Seed Recovery</b></sub></td>
+    <td align="center"><img src="docs/screenshots/10_torrent_storage_folders.png" width="210" alt="Folder template builder"/><br/><sub><b>Folder Template Builder</b></sub></td>
+  </tr>
+</table>
+
+---
+
+## Quick Windows Setup (No Typing Long Paths on Phone)
+
+A detailed step-by-step guide for configuring both locations (**Windows + qBittorrent** and **Synology NAS DSM 7.1+**) is available in:
+👉 [**Connecting qBittorrent & Synology NAS (`docs/CONNECTION.md`)**](docs/CONNECTION.md)
+
+To avoid typing IP addresses, UNC paths, and templates on a phone keyboard:
+1. Open the offline configurator [**`tools/RuBooks-Configurator.html`**](tools/RuBooks-Configurator.html) in any browser on your PC (or load an exported `rubooks-settings-*.json` / clean sample [**`docs/examples/rubooks-settings.example.json`**](docs/examples/rubooks-settings.example.json)).
+2. Configure **qBittorrent (Win) / Synology (DSM)** locations (username/password + 2 paths), pick the optimal folder scheme or build a custom one, and add read-only **"Shelves"** if needed.
+3. Click **Download `rubooks-settings.json`** and copy it to the phone's `Download` folder (or drag-and-drop onto [`tools/push_settings_adb.bat`](tools/push_settings_adb.bat) over USB).
+4. On the phone, open **Settings → General Settings → Import JSON**.
+
+---
+
+## What's New (in v1.52)
+
+* **Link Existing SMB Audiobooks to Torrents (`∞`) & Library Seed Recovery**:
+  * unlinked books on a server SMB share display an **`∞`** ("Link to torrent") button — verifies size, narrator, and file list against the catalog and attaches the torrent on qBittorrent / Synology without re-downloading;
+  * if a folder is named in transliteration or differently from the catalog, **«Уточнить книгу в каталоге»** (*Find matching book in catalog*) lets you search manually and optionally rename the server folder via SMB;
+  * **Settings → Locations & Servers** includes batch **Seed Recovery across the library**.
+* **Live Seeding Status, Persisted Catalog Filters & Folder Deduplication**:
+  * book cards and the **Downloads** tab immediately reflect active seeding state (`Раздаётся • <path>`), while catalog filters and sort order persist across launches (defaulting to torrent date, newest first);
+  * unified path-template target resolution prevents nested duplicate author/book folders when dispatching or uploading books to a server.
+
+## Key Features
+
+### Offline Catalog & Tracker Availability Checks
+* **Local SQLite Catalog (`rubooks_catalog.db`)**: Cyrillic case-insensitive search (`е` = `ё`), scope filter (Everywhere / Narrator / Author / Title), genre filters, sorting by torrent date, seeds, narrator, size, bitrate, or title, clickable narrator/author chips, and expandable long titles.
+* **Single & Bulk Live Peer Checks**: query trackers and DHT directly from the list or book detail card, with configurable freshness intervals and full `dd.MM.yyyy` timestamps.
+* **Multi-Source Updates (`GitHub BASE/UPDATES` & Hugging Face Mirror)**: transactional SQLite delta merges (`ATTACH DATABASE`), optional automatic update checks, and HiRes 400 px WebP cover support (`covers_400q25.db`).
+
+### Streaming Torrent Engine & Media3 Player
+* **Listen While Downloading (`libtorrent4j`, `SEQUENTIAL_DOWNLOAD`)**: natural-order chapter prioritization lets playback begin right after the first chapter finishes downloading.
+* **Full-Screen Audio Player (`Media3 ExoPlayer`)**: background playback, notification/lockscreen controls, auto-saved chapters & positions, playback history list with cleanup/export, speed selector (`1.0x`–`2.0x`), sleep timer, Wi-Fi SMB streaming buffer progress, and automatic cover capture into local `covers.db`.
+
+### Multi-Server NAS / PC Integration (SMB + API)
+* **Independent Server Profiles (e.g. Home / Work)** with encrypted credentials (`Android Keystore AES-256-GCM`), auto-switching by LAN reachability, and read-only **SMB Shelves** with gzip-cached recursive scanning and file-tree browser.
+* **Direct Folder Dispatch & Local-to-Server Upload**:
+  * native API adapters for **qBittorrent Web API v2** (`autoTMM=false`) and **Synology Download Station (DSM 6 / 7.1+)** (`X-SYNO-TOKEN`, `SYNO.FileStation.CreateFolder`) plus fallback SMB Watch Folder;
+  * **13-variable Folder Template Builder** (`{author}`, `{title}`, `{series}`, `{sequence}`, `{reader}`, etc.);
+  * upload local phone books back to the server with torrent metadata verification & `recheck` while migrating playback history seamlessly.
+
+---
+
+## Installation & Quick Start
+
+1. Download **`RuBooks-v1.52.apk`** from [GitHub Releases](https://github.com/SaidAuita/RuBooks/releases) and install it on Android 11+ (built-in updater in **Settings → About** handles subsequent updates automatically).
+2. Run the initial setup wizard to pick your download folder and optionally connect a server or use **Phone only** mode.
+3. On the **Catalog** tab, download **`Catalog DB + Covers`** (or DB only) directly from Releases, or import `.db` files manually via USB/SMB.
+
+---
+
+## Tech Stack
+
+* **Language & UI**: Kotlin, Jetpack Compose, Material 3
+* **Audio**: AndroidX Media3 (`media3-exoplayer`, `media3-session`)
+* **Torrents**: `org.libtorrent4j:libtorrent4j` (`arm64-v8a`, `armeabi-v7a`)
+* **Networking & SMB**: `com.hierynomus:smbj` (SMB2/SMB3), OkHttp, custom NBNS/mDNS multi-interface resolver
+* **Storage & Security**: SQLite (`SQLiteOpenHelper`), `covers.db` BLOB archive + custom Coil 3 `Fetcher`, Jetpack DataStore, Android Keystore (`AES-256-GCM`), WorkManager
+
+---
+
+## Build from Source
+
+Requirements: Android SDK (`compileSdk 37`, `minSdk 30`, `targetSdk 36`), JDK 17+.
+
+```powershell
+# Run unit tests + assemble release APK + save to releases/
+.\scripts\build_release.ps1
+
+# Also publish GitHub Release via gh CLI
+.\scripts\build_release.ps1 -Publish
+```
+
+---
+
+## License
+
+Licensed under the [MIT License](LICENSE).
+
+---
+
+### 🧩 Companion Browser Extension (Desktop & NAS)
+
+**[TrackerPath](https://github.com/SaidAuita/TrackerPath/blob/main/README.md)** ([Русский](https://github.com/SaidAuita/TrackerPath/blob/main/README.ru.md))
+* A browser extension (**Chrome / Edge / Brave / Vivaldi MV3**) that complements RuBooks on desktop: intercepts `.torrent` files and `magnet:` links on trackers and routes them **directly into the right destination folder** on **Synology Download Station** or **qBittorrent** using custom presets (compatible with RuBooks' folder hierarchy), alongside a full-screen **Torrent Organizer** for bulk sorting, moving without breaking seeding, and disk cleanup.
+
+---
+
+### 🛠️ Other Projects
+
+**[AI-Clipboard-Paste](https://github.com/SaidAuita/AI-Clipboard-Paste)**
+* Instant copy-and-paste of vector artwork in place across layers and documents in Adobe Illustrator bypassing the system clipboard.
+
+**[CropMarksAI](https://github.com/SaidAuita/CropMarksAI)**
+* High-speed native C++ Adobe Illustrator plugin for professional vector print trim/crop marks generation.
+
+**[AI Dimension](https://github.com/SaidAuita/AI-Dimension)**
+* Automated technical dimensioning, clearances, and extension lines for Adobe Illustrator.
+
+**[ID Dimension](https://github.com/SaidAuita/ID-Dimension)**
+* Engineering dimensioning and annotation tool for Adobe InDesign (CEP panel + ScriptUI).
+
+**[ComfyUI Photoshop Plugin (PH-CU-S)](https://github.com/SaidAuita/ComfyUI_PH-CU-S)**
+* Photoshop plugin powered by ComfyUI providing direct integration with local generative AI models with no subscriptions or cloud dependencies.
+
+* **Author:** Said Auita ([GitHub: @SaidAuita](https://github.com/SaidAuita)) • [ph-cu-s.com/tools](https://ph-cu-s.com/tools)

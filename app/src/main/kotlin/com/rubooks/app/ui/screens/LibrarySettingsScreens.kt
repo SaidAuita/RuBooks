@@ -26,6 +26,7 @@ import androidx.compose.material.icons.automirrored.rounded.DriveFileMove
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.CloudUpload
 import androidx.compose.material.icons.rounded.CreateNewFolder
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Edit
@@ -36,9 +37,11 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
@@ -71,12 +74,14 @@ import com.rubooks.app.data.model.SmbCopyProgress
 import com.rubooks.app.data.settings.RemoteLibraryProfile
 import com.rubooks.app.data.settings.SmbWatchConfig
 import com.rubooks.app.data.torrent.RemoteLibraryState
+import com.rubooks.app.data.torrents.BookUploadProgressState
 import com.rubooks.app.ui.components.BookCoverImage
 import com.rubooks.app.ui.components.FolderBreadcrumbsBar
 import com.rubooks.app.ui.components.RemoteBookCard
 import com.rubooks.app.ui.components.RemoteFolderRowCard
 import com.rubooks.app.ui.components.RemoteSourceHeaderCard
 import com.rubooks.app.ui.components.buildRemoteStatusLine
+import com.rubooks.app.ui.components.formatBytes
 import com.rubooks.app.ui.components.formatDurationMs
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -103,6 +108,14 @@ fun LibraryScreen(
     remoteSearchQuery: String = "",
     browserMode: LibraryBrowserMode = LibraryBrowserMode.LIST,
     knownMoveDestinations: List<String> = emptyList(),
+    canUploadToServer: Boolean = false,
+    uploadTargetLabel: String = "",
+    uploadProgress: BookUploadProgressState = BookUploadProgressState(),
+    hasAllFilesAccess: Boolean = true,
+    managedTasks: List<com.rubooks.app.data.library.ManagedTorrentTaskRecord> = emptyList(),
+    activeManagedServerId: String? = null,
+    activeManagedServer: com.rubooks.app.data.torrents.ManagedServerProfile? = null,
+    liveServerTasks: Map<String, List<com.rubooks.app.data.torrents.ManagedRemoteTaskInfo>> = emptyMap(),
     onSubTabChange: (Int) -> Unit = {},
     onSelectedLibraryIdChange: (String?) -> Unit = {},
     onRemoteSearchQueryChange: (String) -> Unit = {},
@@ -111,6 +124,7 @@ fun LibraryScreen(
     onRefresh: () -> Unit,
     onAddFolder: () -> Unit,
     onPlayBook: (LocalBook) -> Unit,
+    onUploadLocalBooksToServer: (books: List<LocalBook>, connectTorrent: Boolean, deleteFromPhone: Boolean) -> Unit = { _, _, _ -> },
     onDeleteLocalBooks: (List<LocalBook>) -> Unit = {},
     onMoveLocalBooksToPath: (List<LocalBook>, String) -> Unit = { _, _ -> },
     onPickMoveFolderForBooks: (List<LocalBook>) -> Unit = {},
@@ -120,6 +134,7 @@ fun LibraryScreen(
     onCopyRemoteBook: (RemoteServerBook) -> Unit,
     onCancelSmbCopy: (topicId: String?, jobKey: String?) -> Unit = { _, _ -> },
     onRemoveHomeTracked: (String) -> Unit,
+    onLinkRemoteTorrent: ((RemoteServerBook) -> Unit)? = null,
 ) {
     var currentTreePath by rememberSaveable(selectedSubTab, selectedLibraryId) { mutableStateOf("") }
     var localTreePath by rememberSaveable { mutableStateOf("") }
@@ -127,6 +142,9 @@ fun LibraryScreen(
     var selectedBookIds by rememberSaveable { mutableStateOf<List<String>>(emptyList()) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
     var showMoveDialog by remember { mutableStateOf(false) }
+    var booksPendingUpload by remember { mutableStateOf<List<LocalBook>>(emptyList()) }
+    var uploadConnectTorrent by remember { mutableStateOf(true) }
+    var uploadDeleteFromPhone by remember { mutableStateOf(true) }
 
     val hasLibraries = enabledLibraries.isNotEmpty()
     LaunchedEffect(hasLibraries) {
@@ -372,8 +390,20 @@ fun LibraryScreen(
                                 shape = RoundedCornerShape(12.dp),
                             ) {
                                 Icon(Icons.AutoMirrored.Rounded.DriveFileMove, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text("Переместить", maxLines = 1)
+                                Spacer(Modifier.width(4.dp))
+                                Text("Папка", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                            if (canUploadToServer) {
+                                OutlinedButton(
+                                    onClick = { booksPendingUpload = selectedBooks },
+                                    enabled = selectedBooks.isNotEmpty() && !uploadProgress.isRunning,
+                                    modifier = Modifier.weight(1f),
+                                    shape = RoundedCornerShape(12.dp),
+                                ) {
+                                    Icon(Icons.Rounded.CloudUpload, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("На сервер", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
                             }
                             Button(
                                 onClick = { showDeleteConfirm = true },
@@ -383,10 +413,46 @@ fun LibraryScreen(
                                 shape = RoundedCornerShape(12.dp),
                             ) {
                                 Icon(Icons.Rounded.Delete, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text("Удалить", maxLines = 1)
+                                Spacer(Modifier.width(4.dp))
+                                Text("Удалить", maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
                         }
+                    }
+                }
+            }
+
+            if (uploadProgress.isRunning) {
+                Surface(
+                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 4.dp),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Text(
+                            text = "Перенос на сервер (${uploadProgress.currentIndex}/${uploadProgress.totalBooks}): ${uploadProgress.currentBookTitle}",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        LinearProgressIndicator(
+                            progress = { uploadProgress.progress },
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        val pct = (uploadProgress.progress * 100f).toInt()
+                        val speedPart = if (uploadProgress.speedBps > 0L) " • ${formatBytes(uploadProgress.speedBps)}/с" else ""
+                        Text(
+                            text = "${uploadProgress.stageText} $pct% (${formatBytes(uploadProgress.uploadedBytes)} / ${formatBytes(uploadProgress.totalBytes)})$speedPart",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                     }
                 }
             }
@@ -457,6 +523,7 @@ fun LibraryScreen(
                                 book = book,
                                 isEditMode = isEditMode,
                                 isChecked = selectedSet.contains(book.id),
+                                showUploadAction = canUploadToServer && !uploadProgress.isRunning,
                                 onClick = {
                                     if (isEditMode) {
                                         selectedBookIds = if (selectedSet.contains(book.id)) {
@@ -468,6 +535,7 @@ fun LibraryScreen(
                                         onPlayBook(book)
                                     }
                                 },
+                                onUploadClick = { booksPendingUpload = listOf(book) },
                                 onPlayClick = { onPlayBook(book) },
                             )
                         }
@@ -634,6 +702,13 @@ fun LibraryScreen(
                             key = { "tree_book_${sourceKey}_${it.relativePath}" },
                         ) { remote ->
                             val job = copyByKey[RemoteServerBooksHelper.copyJobKey(remote)]
+                            val isLinked = com.rubooks.app.data.torrents.RemoteTorrentLinker.isLinkedToManagedTasks(
+                                remote = remote,
+                                tasks = managedTasks,
+                                activeServerId = activeManagedServerId,
+                                liveTasks = activeManagedServerId?.let { liveServerTasks[it] }.orEmpty(),
+                                activeProfile = activeManagedServer,
+                            )
                             RemoteBookCard(
                                 remote = remote,
                                 job = job,
@@ -641,6 +716,12 @@ fun LibraryScreen(
                                 onCopyRemoteBook = { onCopyRemoteBook(remote) },
                                 onGoToPhone = { onSubTabChange(0) },
                                 onCancelCopy = { onCancelSmbCopy(remote.matchedTopicId, RemoteServerBooksHelper.copyJobKey(remote)) },
+                                isLinkedToTorrent = isLinked,
+                                onLinkTorrent = if (onLinkRemoteTorrent != null && activeManagedServerId != null) {
+                                    { onLinkRemoteTorrent(remote) }
+                                } else {
+                                    null
+                                },
                             )
                         }
                     }
@@ -662,6 +743,13 @@ fun LibraryScreen(
                         key = { "list_${sourceKey}_${it.sourceId.orEmpty()}_${it.relativePath}" },
                     ) { remote ->
                         val job = copyByKey[RemoteServerBooksHelper.copyJobKey(remote)]
+                        val isLinked = com.rubooks.app.data.torrents.RemoteTorrentLinker.isLinkedToManagedTasks(
+                            remote = remote,
+                            tasks = managedTasks,
+                            activeServerId = activeManagedServerId,
+                            liveTasks = activeManagedServerId?.let { liveServerTasks[it] }.orEmpty(),
+                            activeProfile = activeManagedServer,
+                        )
                         RemoteBookCard(
                             remote = remote,
                             job = job,
@@ -669,6 +757,12 @@ fun LibraryScreen(
                             onCopyRemoteBook = { onCopyRemoteBook(remote) },
                             onGoToPhone = { onSubTabChange(0) },
                             onCancelCopy = { onCancelSmbCopy(remote.matchedTopicId, RemoteServerBooksHelper.copyJobKey(remote)) },
+                            isLinkedToTorrent = isLinked,
+                            onLinkTorrent = if (onLinkRemoteTorrent != null && activeManagedServerId != null) {
+                                { onLinkRemoteTorrent(remote) }
+                            } else {
+                                null
+                            },
                         )
                     }
                 } else if (sourceConfigured && !sourceScanning && sourceError == null) {
@@ -777,6 +871,88 @@ fun LibraryScreen(
             },
         )
     }
+
+    if (booksPendingUpload.isNotEmpty()) {
+        val countLabel = if (booksPendingUpload.size == 1) {
+            "«${booksPendingUpload.first().title}»"
+        } else {
+            "${booksPendingUpload.size} книг"
+        }
+        AlertDialog(
+            onDismissRequest = { booksPendingUpload = emptyList() },
+            title = { Text("Перенести на сервер") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "Перенести $countLabel в библиотеку ($uploadTargetLabel)?",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { uploadConnectTorrent = !uploadConnectTorrent },
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Checkbox(
+                            checked = uploadConnectTorrent,
+                            onCheckedChange = { uploadConnectTorrent = it },
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Text(
+                            text = "Подключить раздачу (рехеш на сервере без перекачивания)",
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { uploadDeleteFromPhone = !uploadDeleteFromPhone },
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Checkbox(
+                            checked = uploadDeleteFromPhone,
+                            onCheckedChange = { uploadDeleteFromPhone = it },
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Text(
+                            text = "Удалить с телефона после успешного переноса и проверки",
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
+                    Text(
+                        text = "Позиция прослушивания в «Истории» автоматически переедет на сервер.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    if (uploadDeleteFromPhone && !hasAllFilesAccess) {
+                        Text(
+                            text = "Доступ ко всем файлам не выдан — после переноса Android покажет системный запрос на удаление файлов с телефона.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val targets = booksPendingUpload
+                        booksPendingUpload = emptyList()
+                        isEditMode = false
+                        selectedBookIds = emptyList()
+                        onUploadLocalBooksToServer(targets, uploadConnectTorrent, uploadDeleteFromPhone)
+                    },
+                ) {
+                    Text("Перенести")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { booksPendingUpload = emptyList() }) {
+                    Text("Отмена")
+                }
+            },
+        )
+    }
 }
 
 @Composable
@@ -784,7 +960,9 @@ private fun LocalBookCard(
     book: LocalBook,
     isEditMode: Boolean,
     isChecked: Boolean,
+    showUploadAction: Boolean = false,
     onClick: () -> Unit,
+    onUploadClick: () -> Unit = {},
     onPlayClick: () -> Unit,
 ) {
     Card(
@@ -860,6 +1038,15 @@ private fun LocalBookCard(
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+            }
+            if (!isEditMode && showUploadAction) {
+                IconButton(onClick = onUploadClick) {
+                    Icon(
+                        imageVector = Icons.Rounded.CloudUpload,
+                        contentDescription = "Перенести на сервер",
+                        tint = MaterialTheme.colorScheme.primary,
+                    )
+                }
             }
             IconButton(onClick = onPlayClick) {
                 Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, contentDescription = "Открыть плеер")

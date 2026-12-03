@@ -49,6 +49,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
@@ -56,6 +57,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -65,6 +67,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -1217,10 +1220,35 @@ fun AboutSettingsSubScreen(
     onCheckAppUpdate: () -> Unit = {},
     onDownloadAndInstallAppUpdate: () -> Unit = {},
     onInstallDownloadedApk: () -> Unit = {},
+    onSetDeveloperModeEnabled: (Boolean) -> Unit = {},
+    getDeveloperApkSmbPassword: () -> String = { "" },
+    onSaveDeveloperApkSmbConfig: (useSmb: Boolean, uncPath: String, username: String, password: String, anonymous: Boolean) -> Unit = { _, _, _, _, _ -> },
+    onTestDeveloperApkSmbFolder: (uncPath: String, username: String, password: String, anonymous: Boolean, onResult: (Boolean, String) -> Unit) -> Unit = { _, _, _, _, cb -> cb(false, "Недоступно") },
 ) {
     val nf = remember { NumberFormat.getIntegerInstance(Locale("ru", "RU")) }
     val uriHandler = LocalUriHandler.current
     val githubUrl = "https://github.com/SaidAuita/RuBooks"
+    var devTapCount by remember { mutableIntStateOf(0) }
+    val isUsingDevSmb = settings.developerModeEnabled && settings.devApkUseSmb && settings.devApkSmbUnc.isNotBlank()
+
+    var devUseSmb by remember(settings.devApkUseSmb, settings.developerModeEnabled) {
+        mutableStateOf(settings.devApkUseSmb)
+    }
+    var devSmbUnc by remember(settings.devApkSmbUnc) {
+        mutableStateOf(settings.devApkSmbUnc)
+    }
+    var devSmbUser by remember(settings.devApkSmbUsername) {
+        mutableStateOf(settings.devApkSmbUsername)
+    }
+    var devSmbPwd by remember(settings.developerModeEnabled) {
+        mutableStateOf(getDeveloperApkSmbPassword())
+    }
+    var devSmbAnon by remember(settings.devApkSmbAnonymous) {
+        mutableStateOf(settings.devApkSmbAnonymous)
+    }
+    var devTestOk by remember { mutableStateOf<Boolean?>(null) }
+    var devTestMessage by remember { mutableStateOf<String?>(null) }
+    var devTesting by remember { mutableStateOf(false) }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -1239,7 +1267,7 @@ fun AboutSettingsSubScreen(
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     Text(
-                        text = "Обновление приложения (GitHub)",
+                        text = if (isUsingDevSmb) "Обновление приложения (SMB разработчика)" else "Обновление приложения (GitHub)",
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.SemiBold,
                     )
@@ -1379,7 +1407,28 @@ fun AboutSettingsSubScreen(
                     Text(
                         text = "Версия: ${BuildConfig.VERSION_NAME} (сборка ${BuildConfig.VERSION_CODE})",
                         style = MaterialTheme.typography.bodyMedium,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                if (!settings.developerModeEnabled) {
+                                    val next = devTapCount + 1
+                                    if (next >= 7) {
+                                        devTapCount = 0
+                                        onSetDeveloperModeEnabled(true)
+                                    } else {
+                                        devTapCount = next
+                                    }
+                                }
+                            }
+                            .padding(vertical = 2.dp),
                     )
+                    if (!settings.developerModeEnabled && devTapCount in 2..6) {
+                        Text(
+                            text = "До открытия режима разработчика осталось нажатий: ${7 - devTapCount}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                    }
                     Text(
                         text = "Автономный каталог аудиокниг, встроенный торрент-клиент, аудиоплеер и синхронизация с несколькими домашними или рабочими SMB-серверами.",
                         style = MaterialTheme.typography.bodySmall,
@@ -1417,6 +1466,143 @@ fun AboutSettingsSubScreen(
                         text = "Обложек в covers.db: ${nf.format(stats.coversDbCount)}",
                         style = MaterialTheme.typography.labelMedium,
                     )
+                }
+            }
+        }
+        if (settings.developerModeEnabled) {
+            item {
+                Card(
+                    shape = RoundedCornerShape(18.dp),
+                    colors = CardDefaults.cardColors(
+                        containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                    ),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(18.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = "Режим разработчика",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            TextButton(
+                                onClick = {
+                                    devTapCount = 0
+                                    onSetDeveloperModeEnabled(false)
+                                },
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                            ) {
+                                Text("Выключить", color = MaterialTheme.colorScheme.error)
+                            }
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                                Text(
+                                    text = "Обновлять APK из локальной SMB-папки",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.Medium,
+                                )
+                                Text(
+                                    text = "Кнопка обновления будет брать свежий RuBooks-v*.apk из указанной шары вместо GitHub",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            Switch(
+                                checked = devUseSmb,
+                                onCheckedChange = { checked ->
+                                    devUseSmb = checked
+                                    onSaveDeveloperApkSmbConfig(checked, devSmbUnc, devSmbUser, devSmbPwd, devSmbAnon)
+                                },
+                            )
+                        }
+                        OutlinedTextField(
+                            value = devSmbUnc,
+                            onValueChange = { devSmbUnc = it },
+                            label = { Text("SMB-путь к папке релизов") },
+                            placeholder = { Text("\\\\PC\\share\\RuBooks\\releases") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { devSmbAnon = !devSmbAnon },
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Checkbox(
+                                checked = devSmbAnon,
+                                onCheckedChange = { devSmbAnon = it },
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            Text("Гостевой вход (без логина/пароля)", style = MaterialTheme.typography.bodySmall)
+                        }
+                        if (!devSmbAnon) {
+                            OutlinedTextField(
+                                value = devSmbUser,
+                                onValueChange = { devSmbUser = it },
+                                label = { Text("Логин SMB") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            OutlinedTextField(
+                                value = devSmbPwd,
+                                onValueChange = { devSmbPwd = it },
+                                label = { Text("Пароль SMB") },
+                                visualTransformation = PasswordVisualTransformation(),
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
+                        devTestMessage?.let { msg ->
+                            Text(
+                                text = msg,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (devTestOk == true) Color(0xFF4CAF50) else MaterialTheme.colorScheme.error,
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            OutlinedButton(
+                                onClick = {
+                                    devTesting = true
+                                    devTestMessage = "Проверяю SMB-папку..."
+                                    onTestDeveloperApkSmbFolder(devSmbUnc, devSmbUser, devSmbPwd, devSmbAnon) { ok, msg ->
+                                        devTesting = false
+                                        devTestOk = ok
+                                        devTestMessage = msg
+                                        if (ok) {
+                                            onSaveDeveloperApkSmbConfig(devUseSmb, devSmbUnc, devSmbUser, devSmbPwd, devSmbAnon)
+                                        }
+                                    }
+                                },
+                                enabled = !devTesting,
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Text(if (devTesting) "Проверка..." else "Проверить", maxLines = 1)
+                            }
+                            Button(
+                                onClick = {
+                                    onSaveDeveloperApkSmbConfig(devUseSmb, devSmbUnc, devSmbUser, devSmbPwd, devSmbAnon)
+                                },
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Text("Сохранить", maxLines = 1)
+                            }
+                        }
+                    }
                 }
             }
         }

@@ -49,6 +49,7 @@ fun ManagedTaskCard(
     task: ManagedTorrentTaskRecord,
     serverName: String,
     hasSmbShare: Boolean,
+    isActiveServer: Boolean = true,
     isCopiedOnPhone: Boolean = false,
     smbCopyJob: SmbCopyProgress? = null,
     isPreparingCopy: Boolean = false,
@@ -64,15 +65,16 @@ fun ManagedTaskCard(
     var expandedFiles by remember { mutableStateOf(false) }
     val isDark = isSystemInDarkTheme()
     val isReady = task.status == ManagedTaskStatus.COMPLETED || task.status == ManagedTaskStatus.SEEDING
+    val highlightReadyGreen = isReady && isActiveServer
     val isError = task.status == ManagedTaskStatus.ERROR
 
     val bg = when {
-        isReady -> if (isDark) Color(0xFF13261E).copy(alpha = 0.85f) else Color(0xFFEAF7ED)
+        highlightReadyGreen -> if (isDark) Color(0xFF13261E).copy(alpha = 0.85f) else Color(0xFFEAF7ED)
         isError -> MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.35f)
         else -> MaterialTheme.colorScheme.surface
     }
     val border = when {
-        isReady -> BorderStroke(1.dp, if (isDark) Color(0xFF2E6F4E) else Color(0xFF81C784))
+        highlightReadyGreen -> BorderStroke(1.dp, if (isDark) Color(0xFF2E6F4E) else Color(0xFF81C784))
         isError -> BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.6f))
         else -> BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
     }
@@ -111,8 +113,9 @@ fun ManagedTaskCard(
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
+                    val locationLabel = if (isActiveServer) serverName else "$serverName (другая локация)"
                     Text(
-                        text = "$serverName • ${task.relativePath}",
+                        text = "$locationLabel • ${task.relativePath}",
                         style = MaterialTheme.typography.labelSmall,
                         fontFamily = FontFamily.Monospace,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -163,7 +166,7 @@ fun ManagedTaskCard(
                 style = MaterialTheme.typography.bodySmall,
                 color = when {
                     isError -> MaterialTheme.colorScheme.error
-                    isReady -> if (isDark) Color(0xFF81C784) else Color(0xFF1B5E20)
+                    highlightReadyGreen -> if (isDark) Color(0xFF81C784) else Color(0xFF1B5E20)
                     else -> MaterialTheme.colorScheme.onSurfaceVariant
                 },
             )

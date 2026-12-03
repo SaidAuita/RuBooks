@@ -111,6 +111,10 @@ fun SettingsNavRoot(
     onCheckAppUpdate: () -> Unit = {},
     onDownloadAndInstallAppUpdate: () -> Unit = {},
     onInstallDownloadedApk: () -> Unit = {},
+    onSetDeveloperModeEnabled: (Boolean) -> Unit = {},
+    getDeveloperApkSmbPassword: () -> String = { "" },
+    onSaveDeveloperApkSmbConfig: (useSmb: Boolean, uncPath: String, username: String, password: String, anonymous: Boolean) -> Unit = { _, _, _, _, _ -> },
+    onTestDeveloperApkSmbFolder: (uncPath: String, username: String, password: String, anonymous: Boolean, onResult: (Boolean, String) -> Unit) -> Unit = { _, _, _, _, cb -> cb(false, "Недоступно") },
     serverVerification: ServerVerificationState,
     verifyingServerId: String?,
     libraryVerification: RemoteLibraryVerificationState,
@@ -190,6 +194,7 @@ fun SettingsNavRoot(
     onGoToPhoneLibrary: () -> Unit = {},
     onRemoveManagedTask: (String) -> Unit = {},
     onRunManagedServerDiagnostics: suspend (ManagedServerProfile, CatalogBook) -> ServerDiagnosticsReport? = { _, _ -> null },
+    onOpenBatchTorrentLink: () -> Unit = {},
     onExportSettings: () -> Unit,
     onImportSettings: () -> Unit,
     onExportDebugLog: () -> Unit,
@@ -496,6 +501,7 @@ fun SettingsNavRoot(
                     onToggleAutoSwitch = onToggleAutoSwitch,
                     onRunAutoSwitchNow = onRunAutoSwitchNow,
                     onOpenShelvesAndLegacy = { section = SettingsSection.SERVERS },
+                    onOpenBatchTorrentLink = onOpenBatchTorrentLink,
                 )
                 SettingsSection.GENERAL -> GeneralSettingsSubScreen(
                     settings = settings,
@@ -515,6 +521,10 @@ fun SettingsNavRoot(
                     onCheckAppUpdate = onCheckAppUpdate,
                     onDownloadAndInstallAppUpdate = onDownloadAndInstallAppUpdate,
                     onInstallDownloadedApk = onInstallDownloadedApk,
+                    onSetDeveloperModeEnabled = onSetDeveloperModeEnabled,
+                    getDeveloperApkSmbPassword = getDeveloperApkSmbPassword,
+                    onSaveDeveloperApkSmbConfig = onSaveDeveloperApkSmbConfig,
+                    onTestDeveloperApkSmbFolder = onTestDeveloperApkSmbFolder,
                 )
             }
         }

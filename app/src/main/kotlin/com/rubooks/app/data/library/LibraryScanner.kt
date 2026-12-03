@@ -1,6 +1,7 @@
 package com.rubooks.app.data.library
 
 import android.content.Context
+import android.graphics.BitmapFactory
 import android.media.MediaMetadataRetriever
 import android.os.Environment
 import com.rubooks.app.data.catalog.CatalogRepository
@@ -16,6 +17,17 @@ object AudioFileFormats {
     val AUDIO_EXTENSIONS = setOf("mp3", "m4b", "m4a", "ogg", "opus", "flac", "wav", "aac", "wma")
     private val COVER_NAMES = listOf("cover", "folder", "front", "art", "poster")
     private val COVER_EXTS = listOf("webp", "jpg", "jpeg", "png")
+    val PART_DIR_REGEX = Regex(
+        "^(?:cd|disc|disk|part|диск|часть|том)\\s*[-_.]?\\s*\\d+|\\d{1,3}$",
+        RegexOption.IGNORE_CASE,
+    )
+
+    fun isArtworkDirName(name: String): Boolean {
+        val clean = name.trim()
+        return clean.equals("covers", ignoreCase = true) ||
+            clean.equals("artwork", ignoreCase = true) ||
+            clean.equals("обложка", ignoreCase = true)
+    }
 
     fun isAudioFile(name: String): Boolean {
         val ext = name.substringAfterLast('.', "").lowercase()
@@ -142,11 +154,7 @@ class LibraryScanner(
 
         val books = mutableListOf<LocalBook>()
         for (dir in bookDirs) {
-            val audioFiles = dir.listFiles()
-                ?.filter { it.isFile && AudioFileFormats.isAudioFile(it.name) && it.length() > 0 }
-                ?.sortedWith { f1, f2 -> AudioFileFormats.naturalCompare(f1.name, f2.name) }
-                .orEmpty()
-
+            val audioFiles = collectLocalBookAudioFiles(dir)
             if (audioFiles.isEmpty()) continue
 
             val dirName = dir.name
@@ -222,18 +230,31 @@ class LibraryScanner(
             )
             val catalogCover = resolvedTopicId?.let { catalogRepository.resolveLocalCoverModel(it) }
                 ?: catalogMatch?.coverModel
+                ?: resolvedTopicId?.let { catalogRepository.resolveBestCoverModel(it, catalogMatch?.coverUrl) }
 
             val savedProgress = progressMap[bookId] ?: progressMap[dir.absolutePath]
 
+            val dirNorm = dir.absolutePath.trimEnd(File.separatorChar) + File.separatorChar
             val chapters = audioFiles.mapIndexed { idx, file ->
+                val relDir = file.parentFile?.absolutePath
+                    ?.removePrefix(dirNorm)
+                    ?.replace('\\', '/')
+                    ?.trim('/')
+                    .orEmpty()
+                val chapterTitle = if (relDir.isEmpty() || relDir == dir.absolutePath) {
+                    file.nameWithoutExtension
+                } else {
+                    "$relDir / ${file.nameWithoutExtension}"
+                }
                 LocalChapter(
                     index = idx,
-                    title = file.nameWithoutExtension,
+                    title = chapterTitle,
                     filePath = file.absolutePath,
                     sizeBytes = file.length(),
                 )
             }
 
+            val latestFileMtime = audioFiles.maxOfOrNull { it.lastModified() } ?: 0L
             books.add(
                 LocalBook(
                     id = bookId,
@@ -245,7 +266,7 @@ class LibraryScanner(
                     chapters = chapters,
                     lastChapterIndex = savedProgress?.lastChapterIndex?.coerceIn(0, (chapters.size - 1).coerceAtLeast(0)) ?: 0,
                     lastPositionMs = savedProgress?.lastPositionMs ?: 0L,
-                    updatedAtMs = savedProgress?.updatedAtMs ?: dir.lastModified(),
+                    updatedAtMs = savedProgress?.updatedAtMs ?: maxOf(dir.lastModified(), latestFileMtime),
                     matchedTopicId = resolvedTopicId,
                 ),
             )
@@ -254,16 +275,87 @@ class LibraryScanner(
         books.sortedByDescending { it.updatedAtMs }
     }
 
-    private fun collectAudioDirectories(dir: File, depth: Int, out: MutableSet<File>) {
-        if (depth > 3) return
-        val children = dir.listFiles() ?: return
-        val hasDirectAudio = children.any { it.isFile && AudioFileFormats.isAudioFile(it.name) }
-        if (hasDirectAudio) {
-            out.add(dir)
+    companion object {
+        private fun hasAudioInside(dir: File, maxDepth: Int): Boolean {
+            if (maxDepth < 0 || !dir.isDirectory) return false
+            val children = dir.listFiles() ?: return false
+            if (children.any { it.isFile && AudioFileFormats.isAudioFile(it.name) && it.length() > 0 }) {
+                return true
+            }
+            if (maxDepth == 0) return false
+            return children.any { child ->
+                child.isDirectory &&
+                    !child.name.startsWith(".") &&
+                    hasAudioInside(child, maxDepth - 1)
+            }
         }
-        for (child in children) {
-            if (child.isDirectory && !child.name.startsWith(".")) {
-                collectAudioDirectories(child, depth + 1, out)
+
+        internal fun collectAudioDirectories(dir: File, depth: Int, out: MutableSet<File>) {
+            if (depth > 4) return
+            val children = dir.listFiles() ?: return
+            val hasDirectAudio = children.any {
+                it.isFile && AudioFileFormats.isAudioFile(it.name) && it.length() > 0
+            }
+            val subDirs = children.filter {
+                it.isDirectory && !it.name.startsWith(".") && !it.name.equals("@eaDir", ignoreCase = true)
+            }
+            val partSubs = subDirs.filter { AudioFileFormats.PART_DIR_REGEX.matches(it.name.trim()) }
+            val nonPartSubs = subDirs.filterNot {
+                AudioFileFormats.PART_DIR_REGEX.matches(it.name.trim()) || AudioFileFormats.isArtworkDirName(it.name)
+            }
+            val treatAsMultiDiscBook = depth >= 1 &&
+                !hasDirectAudio &&
+                partSubs.isNotEmpty() &&
+                nonPartSubs.isEmpty() &&
+                partSubs.any { hasAudioInside(it, maxDepth = 2) }
+
+            if (hasDirectAudio || treatAsMultiDiscBook) {
+                out.add(dir)
+                for (sub in nonPartSubs) {
+                    collectAudioDirectories(sub, depth + 1, out)
+                }
+            } else {
+                for (sub in subDirs) {
+                    if (AudioFileFormats.isArtworkDirName(sub.name)) continue
+                    collectAudioDirectories(sub, depth + 1, out)
+                }
+            }
+        }
+
+        internal fun collectLocalBookAudioFiles(bookDir: File): List<File> {
+            val children = bookDir.listFiles() ?: return emptyList()
+            val collected = mutableListOf<File>()
+            children.filterTo(collected) {
+                it.isFile && AudioFileFormats.isAudioFile(it.name) && it.length() > 0
+            }
+            val partSubs = children.filter {
+                it.isDirectory &&
+                    !it.name.startsWith(".") &&
+                    AudioFileFormats.PART_DIR_REGEX.matches(it.name.trim())
+            }
+            for (sub in partSubs) {
+                collectSubAudioFiles(sub, maxDepth = 2, out = collected)
+            }
+            val rootPrefix = bookDir.absolutePath.trimEnd(File.separatorChar) + File.separatorChar
+            return collected
+                .distinctBy { it.absolutePath }
+                .sortedWith { f1, f2 ->
+                    val r1 = f1.absolutePath.removePrefix(rootPrefix)
+                    val r2 = f2.absolutePath.removePrefix(rootPrefix)
+                    AudioFileFormats.naturalCompare(r1, r2)
+                }
+        }
+
+        private fun collectSubAudioFiles(dir: File, maxDepth: Int, out: MutableList<File>) {
+            val children = dir.listFiles() ?: return
+            children.filterTo(out) {
+                it.isFile && AudioFileFormats.isAudioFile(it.name) && it.length() > 0
+            }
+            if (maxDepth <= 0) return
+            for (child in children) {
+                if (child.isDirectory && !child.name.startsWith(".") && !AudioFileFormats.isArtworkDirName(child.name)) {
+                    collectSubAudioFiles(child, maxDepth - 1, out)
+                }
             }
         }
     }
@@ -305,13 +397,16 @@ object EmbeddedCoverExtractor {
         val cacheDir = File(context.cacheDir, "embedded_covers").apply { mkdirs() }
         val hash = sha256Hex("${cacheKey}|${file.length()}")
         val cached = File(cacheDir, "$hash.jpg")
-        if (cached.exists() && cached.length() > 0L) return cached
+        if (cached.exists() && cached.length() > 0L) {
+            if (isValidImageFile(cached)) return cached
+            runCatching { cached.delete() }
+        }
 
         val retriever = MediaMetadataRetriever()
         return try {
             retriever.setDataSource(file.absolutePath)
             val bytes = retriever.embeddedPicture
-            if (bytes != null && bytes.size > 256) {
+            if (bytes != null && bytes.size > 256 && isValidImageBytes(bytes)) {
                 val tmp = File(cacheDir, "$hash.tmp")
                 FileOutputStream(tmp).use { it.write(bytes) }
                 if (cached.exists()) cached.delete()
@@ -329,6 +424,18 @@ object EmbeddedCoverExtractor {
             runCatching { retriever.release() }
         }
     }
+
+    private fun isValidImageBytes(bytes: ByteArray): Boolean = runCatching {
+        val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
+        opts.outWidth > 0 && opts.outHeight > 0
+    }.getOrDefault(false)
+
+    private fun isValidImageFile(file: File): Boolean = runCatching {
+        val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(file.absolutePath, opts)
+        opts.outWidth > 0 && opts.outHeight > 0
+    }.getOrDefault(false)
 
     fun readAudioMetadataHint(audioPath: String?): Pair<String, String> {
         if (audioPath.isNullOrBlank()) return "" to ""

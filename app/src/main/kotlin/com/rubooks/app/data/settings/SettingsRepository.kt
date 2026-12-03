@@ -15,9 +15,11 @@ import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.rubooks.app.data.library.BookProgressRecord
 import com.rubooks.app.data.model.CatalogMirrorMode
+import com.rubooks.app.data.model.CatalogSearchScope
 import com.rubooks.app.data.model.CatalogUpdateInterval
 import com.rubooks.app.data.model.CoversQualityPreset
 import com.rubooks.app.data.model.ServerBookSortOrder
+import com.rubooks.app.data.model.SortOrder
 import com.rubooks.app.data.model.TorrentSeedingMode
 import com.rubooks.app.data.torrents.BookMediaType
 import com.rubooks.app.data.torrents.DownloadIntegrationMode
@@ -162,6 +164,12 @@ data class AppSettings(
     val serverSortOrder: ServerBookSortOrder = ServerBookSortOrder.RECENT,
     val serverSortAscending: Boolean = false,
     val serverOnlyFolders: Boolean = false,
+    val catalogSelectedCategory: String? = null,
+    val catalogOnlyWithMagnet: Boolean = true,
+    val catalogOnlyWithCover: Boolean = false,
+    val catalogSortOrder: SortOrder = SortOrder.RECENT,
+    val catalogSortAscending: Boolean = false,
+    val catalogSearchScope: CatalogSearchScope = CatalogSearchScope.ALL,
     val autoSwitchServersByNetwork: Boolean = false,
     val libraryServers: List<RemoteLibraryProfile> = emptyList(),
     // Isolated Torrent Server & Storage Manager (v3+, disabled/legacy by default)
@@ -173,7 +181,23 @@ data class AppSettings(
     val missingValuePolicy: MissingValuePolicyConfig = MissingValuePolicyConfig(),
     val managedServers: List<ManagedServerProfile> = emptyList(),
     val activeManagedServerId: String? = null,
+    val developerModeEnabled: Boolean = false,
+    val devApkUseSmb: Boolean = false,
+    val devApkSmbUnc: String = "",
+    val devApkSmbUsername: String = "",
+    val devApkSmbAnonymous: Boolean = false,
 ) {
+    fun toDevApkSmbConfig(password: String): SmbWatchConfig? {
+        val parsed = SmbWatchConfig.parsePath(devApkSmbUnc) ?: return null
+        return SmbWatchConfig(
+            host = parsed.first,
+            share = parsed.second,
+            subPath = parsed.third,
+            username = devApkSmbUsername.trim(),
+            password = password,
+            anonymous = devApkSmbAnonymous,
+        ).takeIf { it.isValid }
+    }
     val allPathTemplates: List<PathTemplate>
         get() = PathTemplateEngine.BUILTIN_PRESETS + pathTemplates
     val activeManagedServer: ManagedServerProfile?
@@ -482,6 +506,12 @@ data class SettingsBackup(
     val serverSortOrder: String = ServerBookSortOrder.RECENT.name,
     val serverSortAscending: Boolean = false,
     val serverOnlyFolders: Boolean = false,
+    val catalogSelectedCategory: String? = null,
+    val catalogOnlyWithMagnet: Boolean = true,
+    val catalogOnlyWithCover: Boolean = false,
+    val catalogSortOrder: String = SortOrder.RECENT.name,
+    val catalogSortAscending: Boolean = false,
+    val catalogSearchScope: String = CatalogSearchScope.ALL.name,
     val autoSwitchServersByNetwork: Boolean = false,
     val activeServerId: String? = null,
     val servers: List<ExportedServerProfile> = emptyList(),
@@ -496,6 +526,12 @@ data class SettingsBackup(
     val managedServers: List<ExportedManagedServerProfile> = emptyList(),
     val activeManagedServerId: String? = null,
     val playbackHistory: List<ExportedBookProgress> = emptyList(),
+    val developerModeEnabled: Boolean = false,
+    val devApkUseSmb: Boolean = false,
+    val devApkSmbUnc: String = "",
+    val devApkSmbUsername: String = "",
+    val devApkSmbPassword: String = "",
+    val devApkSmbAnonymous: Boolean = false,
 )
 
 data class SettingsImportSummary(
@@ -565,6 +601,12 @@ class SettingsRepository internal constructor(
         val SERVER_SORT_ORDER = stringPreferencesKey("server_sort_order")
         val SERVER_SORT_ASCENDING = booleanPreferencesKey("server_sort_ascending")
         val SERVER_ONLY_FOLDERS = booleanPreferencesKey("server_only_folders")
+        val CATALOG_SELECTED_CATEGORY = stringPreferencesKey("catalog_selected_category")
+        val CATALOG_ONLY_WITH_MAGNET = booleanPreferencesKey("catalog_only_with_magnet")
+        val CATALOG_ONLY_WITH_COVER = booleanPreferencesKey("catalog_only_with_cover")
+        val CATALOG_SORT_ORDER = stringPreferencesKey("catalog_sort_order")
+        val CATALOG_SORT_ASCENDING = booleanPreferencesKey("catalog_sort_ascending")
+        val CATALOG_SEARCH_SCOPE = stringPreferencesKey("catalog_search_scope")
         val AUTO_SWITCH_SERVERS_BY_NETWORK = booleanPreferencesKey("auto_switch_servers_by_network")
         val LIBRARY_PROFILES_JSON = stringPreferencesKey("library_profiles_json")
 
@@ -577,6 +619,11 @@ class SettingsRepository internal constructor(
         val TSM_MISSING_POLICY_JSON = stringPreferencesKey("tsm_missing_policy_json")
         val TSM_MANAGED_SERVERS_JSON = stringPreferencesKey("tsm_managed_servers_json")
         val TSM_ACTIVE_MANAGED_SERVER_ID = stringPreferencesKey("tsm_active_managed_server_id")
+        val DEV_MODE_ENABLED = booleanPreferencesKey("dev_mode_enabled")
+        val DEV_APK_USE_SMB = booleanPreferencesKey("dev_apk_use_smb")
+        val DEV_APK_SMB_UNC = stringPreferencesKey("dev_apk_smb_unc")
+        val DEV_APK_SMB_USERNAME = stringPreferencesKey("dev_apk_smb_username")
+        val DEV_APK_SMB_ANONYMOUS = booleanPreferencesKey("dev_apk_smb_anonymous")
 
         val LEGACY_DETECTION_KEYS = listOf(
             DOWNLOAD_FOLDER,
@@ -764,6 +811,16 @@ class SettingsRepository internal constructor(
             }.getOrDefault(ServerBookSortOrder.RECENT),
             serverSortAscending = prefs[Keys.SERVER_SORT_ASCENDING] ?: false,
             serverOnlyFolders = prefs[Keys.SERVER_ONLY_FOLDERS] ?: false,
+            catalogSelectedCategory = prefs[Keys.CATALOG_SELECTED_CATEGORY]?.takeIf { it.isNotBlank() },
+            catalogOnlyWithMagnet = prefs[Keys.CATALOG_ONLY_WITH_MAGNET] ?: true,
+            catalogOnlyWithCover = prefs[Keys.CATALOG_ONLY_WITH_COVER] ?: false,
+            catalogSortOrder = runCatching {
+                SortOrder.valueOf(prefs[Keys.CATALOG_SORT_ORDER] ?: SortOrder.RECENT.name)
+            }.getOrDefault(SortOrder.RECENT),
+            catalogSortAscending = prefs[Keys.CATALOG_SORT_ASCENDING] ?: false,
+            catalogSearchScope = runCatching {
+                CatalogSearchScope.valueOf(prefs[Keys.CATALOG_SEARCH_SCOPE] ?: CatalogSearchScope.ALL.name)
+            }.getOrDefault(CatalogSearchScope.ALL),
             autoSwitchServersByNetwork = prefs[Keys.AUTO_SWITCH_SERVERS_BY_NETWORK] ?: false,
             libraryServers = decodeLibraryProfiles(prefs[Keys.LIBRARY_PROFILES_JSON]),
             integrationMode = runCatching {
@@ -781,6 +838,11 @@ class SettingsRepository internal constructor(
             missingValuePolicy = decodeMissingPolicy(prefs[Keys.TSM_MISSING_POLICY_JSON]),
             managedServers = decodeManagedServers(prefs[Keys.TSM_MANAGED_SERVERS_JSON]),
             activeManagedServerId = prefs[Keys.TSM_ACTIVE_MANAGED_SERVER_ID]?.takeIf { it.isNotBlank() },
+            developerModeEnabled = prefs[Keys.DEV_MODE_ENABLED] ?: false,
+            devApkUseSmb = prefs[Keys.DEV_APK_USE_SMB] ?: false,
+            devApkSmbUnc = prefs[Keys.DEV_APK_SMB_UNC] ?: "",
+            devApkSmbUsername = prefs[Keys.DEV_APK_SMB_USERNAME] ?: "",
+            devApkSmbAnonymous = prefs[Keys.DEV_APK_SMB_ANONYMOUS] ?: false,
         )
     }
 
@@ -1471,6 +1533,25 @@ class SettingsRepository internal constructor(
         store.edit { it[Keys.SERVER_ONLY_FOLDERS] = onlyFolders }
     }
 
+    suspend fun setCatalogFilterPreferences(
+        selectedCategory: String?,
+        onlyWithMagnet: Boolean,
+        onlyWithCover: Boolean,
+        sortOrder: SortOrder,
+        sortAscending: Boolean,
+        searchScope: CatalogSearchScope,
+    ) {
+        ensureInitialized()
+        store.edit { prefs ->
+            prefs[Keys.CATALOG_SELECTED_CATEGORY] = selectedCategory.orEmpty()
+            prefs[Keys.CATALOG_ONLY_WITH_MAGNET] = onlyWithMagnet
+            prefs[Keys.CATALOG_ONLY_WITH_COVER] = onlyWithCover
+            prefs[Keys.CATALOG_SORT_ORDER] = sortOrder.name
+            prefs[Keys.CATALOG_SORT_ASCENDING] = sortAscending
+            prefs[Keys.CATALOG_SEARCH_SCOPE] = searchScope.name
+        }
+    }
+
     suspend fun setAutoSwitchServersByNetwork(enabled: Boolean) {
         ensureInitialized()
         store.edit { it[Keys.AUTO_SWITCH_SERVERS_BY_NETWORK] = enabled }
@@ -1590,6 +1671,12 @@ class SettingsRepository internal constructor(
             serverSortOrder = snap.serverSortOrder.name,
             serverSortAscending = snap.serverSortAscending,
             serverOnlyFolders = snap.serverOnlyFolders,
+            catalogSelectedCategory = snap.catalogSelectedCategory,
+            catalogOnlyWithMagnet = snap.catalogOnlyWithMagnet,
+            catalogOnlyWithCover = snap.catalogOnlyWithCover,
+            catalogSortOrder = snap.catalogSortOrder.name,
+            catalogSortAscending = snap.catalogSortAscending,
+            catalogSearchScope = snap.catalogSearchScope.name,
             autoSwitchServersByNetwork = snap.autoSwitchServersByNetwork,
             activeServerId = snap.activeServerId,
             servers = exportedServers,
@@ -1613,6 +1700,12 @@ class SettingsRepository internal constructor(
                 .filter { it.bookId.isNotBlank() }
                 .sortedByDescending { it.updatedAtMs }
                 .map { ExportedBookProgress.fromRecord(it) },
+            developerModeEnabled = snap.developerModeEnabled,
+            devApkUseSmb = snap.devApkUseSmb,
+            devApkSmbUnc = snap.devApkSmbUnc,
+            devApkSmbUsername = snap.devApkSmbUsername,
+            devApkSmbPassword = getDeveloperApkSmbPassword(),
+            devApkSmbAnonymous = snap.devApkSmbAnonymous,
         )
         return backupJson.encodeToString(backup)
     }
@@ -1680,6 +1773,10 @@ class SettingsRepository internal constructor(
                 .getOrDefault(WatchExportFormat.MAGNET)
             val sortOrder = runCatching { ServerBookSortOrder.valueOf(backup.serverSortOrder) }
                 .getOrDefault(ServerBookSortOrder.RECENT)
+            val catalogSortOrder = runCatching { SortOrder.valueOf(backup.catalogSortOrder) }
+                .getOrDefault(SortOrder.RECENT)
+            val catalogSearchScope = runCatching { CatalogSearchScope.valueOf(backup.catalogSearchScope) }
+                .getOrDefault(CatalogSearchScope.ALL)
             val seedingMode = runCatching { TorrentSeedingMode.valueOf(backup.torrentSeedingMode) }
                 .getOrDefault(TorrentSeedingMode.STOP_AFTER_DOWNLOAD)
             val integrationMode = runCatching { DownloadIntegrationMode.valueOf(backup.integrationMode) }
@@ -1747,6 +1844,11 @@ class SettingsRepository internal constructor(
                     secretStore.deletePassword(id)
                 }
             }
+            if (backup.devApkSmbPassword.isNotEmpty()) {
+                secretStore.setPassword(DEV_APK_SMB_SECRET_ID, backup.devApkSmbPassword)
+            } else {
+                secretStore.deletePassword(DEV_APK_SMB_SECRET_ID)
+            }
 
             val cleanFolders = backup.extraLibraryFolders
                 .map { it.trim() }
@@ -1779,6 +1881,12 @@ class SettingsRepository internal constructor(
                 prefs[Keys.SERVER_SORT_ORDER] = sortOrder.name
                 prefs[Keys.SERVER_SORT_ASCENDING] = backup.serverSortAscending
                 prefs[Keys.SERVER_ONLY_FOLDERS] = backup.serverOnlyFolders
+                prefs[Keys.CATALOG_SELECTED_CATEGORY] = backup.catalogSelectedCategory.orEmpty()
+                prefs[Keys.CATALOG_ONLY_WITH_MAGNET] = backup.catalogOnlyWithMagnet
+                prefs[Keys.CATALOG_ONLY_WITH_COVER] = backup.catalogOnlyWithCover
+                prefs[Keys.CATALOG_SORT_ORDER] = catalogSortOrder.name
+                prefs[Keys.CATALOG_SORT_ASCENDING] = backup.catalogSortAscending
+                prefs[Keys.CATALOG_SEARCH_SCOPE] = catalogSearchScope.name
                 prefs[Keys.AUTO_SWITCH_SERVERS_BY_NETWORK] = backup.autoSwitchServersByNetwork
                 prefs[Keys.SERVER_PROFILES_JSON] = encodeProfiles(importedProfiles)
                 prefs[Keys.LIBRARY_PROFILES_JSON] = encodeLibraryProfiles(importedLibraries)
@@ -1791,6 +1899,11 @@ class SettingsRepository internal constructor(
                 prefs[Keys.TSM_MISSING_POLICY_JSON] = json.encodeToString(backup.missingValuePolicy)
                 prefs[Keys.TSM_MANAGED_SERVERS_JSON] = encodeManagedServers(importedManagedServers)
                 prefs[Keys.TSM_ACTIVE_MANAGED_SERVER_ID] = resolvedActiveManagedId.orEmpty()
+                prefs[Keys.DEV_MODE_ENABLED] = backup.developerModeEnabled
+                prefs[Keys.DEV_APK_USE_SMB] = backup.devApkUseSmb
+                prefs[Keys.DEV_APK_SMB_UNC] = backup.devApkSmbUnc.trim()
+                prefs[Keys.DEV_APK_SMB_USERNAME] = backup.devApkSmbUsername.trim()
+                prefs[Keys.DEV_APK_SMB_ANONYMOUS] = backup.devApkSmbAnonymous
                 prefs[Keys.LEGACY_MIGRATED] = true
                 if (backup.onboardingCompleted || importedProfiles.isNotEmpty() || importedLibraries.isNotEmpty() || backup.downloadFolderPath.isNotBlank()) {
                     prefs[Keys.ONBOARDING_COMPLETED] = true
@@ -1815,7 +1928,49 @@ class SettingsRepository internal constructor(
         }
     }
 
+    suspend fun setDeveloperModeEnabled(enabled: Boolean) {
+        ensureInitialized()
+        store.edit { prefs ->
+            prefs[Keys.DEV_MODE_ENABLED] = enabled
+            if (!enabled) {
+                prefs[Keys.DEV_APK_USE_SMB] = false
+            }
+        }
+    }
+
+    suspend fun saveDeveloperApkSmbConfig(
+        useSmb: Boolean,
+        uncPath: String,
+        username: String,
+        password: String,
+        anonymous: Boolean,
+    ) {
+        ensureInitialized()
+        val cleanPwd = password
+        if (cleanPwd.isNotEmpty() && !anonymous) {
+            secretStore.setPassword(DEV_APK_SMB_SECRET_ID, cleanPwd)
+        } else if (anonymous || cleanPwd.isEmpty()) {
+            secretStore.deletePassword(DEV_APK_SMB_SECRET_ID)
+        }
+        store.edit { prefs ->
+            prefs[Keys.DEV_APK_USE_SMB] = useSmb
+            prefs[Keys.DEV_APK_SMB_UNC] = uncPath.trim()
+            prefs[Keys.DEV_APK_SMB_USERNAME] = username.trim()
+            prefs[Keys.DEV_APK_SMB_ANONYMOUS] = anonymous
+        }
+    }
+
+    fun getDeveloperApkSmbPassword(): String = secretStore.getPassword(DEV_APK_SMB_SECRET_ID)
+
+    suspend fun resolveDeveloperApkSmbConfig(): SmbWatchConfig? {
+        val snap = getSnapshot()
+        if (!snap.developerModeEnabled || !snap.devApkUseSmb) return null
+        return snap.toDevApkSmbConfig(getDeveloperApkSmbPassword())
+    }
+
     companion object {
+        private const val DEV_APK_SMB_SECRET_ID = "dev_apk_smb"
+
         internal fun remapHistoryBookId(bookId: String, libIdRemap: Map<String, String>): String {
             if (!bookId.startsWith("smb:") || libIdRemap.isEmpty()) return bookId
             val rest = bookId.removePrefix("smb:")

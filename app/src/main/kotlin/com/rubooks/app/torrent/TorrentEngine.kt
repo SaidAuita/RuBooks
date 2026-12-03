@@ -40,6 +40,7 @@ import org.libtorrent4j.SettingsPack
 import org.libtorrent4j.Sha1Hash
 import org.libtorrent4j.TorrentFlags
 import org.libtorrent4j.TorrentHandle
+import org.libtorrent4j.TorrentInfo
 import org.libtorrent4j.TorrentStatus
 import org.libtorrent4j.alerts.Alert
 import org.libtorrent4j.alerts.AlertType
@@ -47,6 +48,18 @@ import org.libtorrent4j.swig.file_progress_flags_t
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
+
+data class ParsedTorrentFileEntry(
+    val relativePath: String,
+    val sizeBytes: Long,
+)
+
+data class ParsedTorrentStructure(
+    val infoHash: String,
+    val name: String,
+    val files: List<ParsedTorrentFileEntry>,
+    val torrentBytes: ByteArray?,
+)
 
 class TorrentEngine(
     private val context: Context,
@@ -373,6 +386,76 @@ class TorrentEngine(
                     runCatching { tmpDir.deleteRecursively() }
                 }
             }
+        }
+    }
+
+    suspend fun resolveTorrentStructure(
+        magnet: String,
+        infoHashHint: String? = null,
+        requireTorrentBytes: Boolean = false,
+        timeoutSec: Int = 25,
+    ): Result<ParsedTorrentStructure> {
+        val hash = (infoHashHint?.takeIf { it.isNotBlank() } ?: extractInfoHash(magnet))?.lowercase().orEmpty()
+        if (hash.isNotEmpty()) {
+            val existingInfo = withContext(torrentDispatcher) {
+                startSessionInternal()
+                findHandle(hash)?.torrentFile()
+            }
+            if (existingInfo != null && !requireTorrentBytes) {
+                return Result.success(structureFromTorrentInfo(existingInfo, torrentBytes = null))
+            }
+        }
+        val bytesRes = fetchTorrentFileBytes(magnet, timeoutSec = timeoutSec)
+        if (bytesRes.isFailure) {
+            // If we at least had existingInfo in memory, fall back to it without raw bytes
+            if (hash.isNotEmpty()) {
+                val existingInfo = withContext(torrentDispatcher) { findHandle(hash)?.torrentFile() }
+                if (existingInfo != null) {
+                    return Result.success(structureFromTorrentInfo(existingInfo, torrentBytes = null))
+                }
+            }
+            return Result.failure(bytesRes.exceptionOrNull() ?: IllegalStateException("Не удалось получить метаданные торрента"))
+        }
+        val bytes = bytesRes.getOrThrow()
+        return withContext(Dispatchers.IO) {
+            runCatching {
+                val ti = TorrentInfo.bdecode(bytes)
+                structureFromTorrentInfo(ti, torrentBytes = bytes)
+            }
+        }
+    }
+
+    private fun structureFromTorrentInfo(ti: TorrentInfo, torrentBytes: ByteArray?): ParsedTorrentStructure {
+        val fs = ti.files()
+        val entries = (0 until fs.numFiles()).map { idx ->
+            ParsedTorrentFileEntry(
+                relativePath = (fs.filePath(idx) ?: "file_$idx").replace('/', '\\').trim('\\'),
+                sizeBytes = fs.fileSize(idx).coerceAtLeast(0L),
+            )
+        }
+        return ParsedTorrentStructure(
+            infoHash = ti.infoHash().toHex().lowercase(),
+            name = ti.name().orEmpty(),
+            files = entries,
+            torrentBytes = torrentBytes,
+        )
+    }
+
+    suspend fun removeTorrentOnlyKeepingHistory(hash: String) {
+        val key = hash.lowercase()
+        pausedHashes.remove(key)
+        policyPausedHashes.remove(key)
+        markedFinishedHashes.remove(key)
+        localAudioCache.remove(key)
+        prioritizedHashes.remove(key)
+        metadataMap.remove(key)
+        withContext(torrentDispatcher) {
+            val h = findHandle(key)
+            if (h != null) {
+                runCatching { session?.remove(h) }
+            }
+            userDatabase.deleteTorrent(key)
+            refreshSnapshotsOnTorrentThread()
         }
     }
 

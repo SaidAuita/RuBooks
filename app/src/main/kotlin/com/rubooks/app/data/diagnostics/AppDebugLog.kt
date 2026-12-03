@@ -159,9 +159,20 @@ object AppDebugLog {
         appendLine()
 
         appendLine("=== Settings Summary (passwords masked) ===")
+        appendLine("integrationMode=${settings.integrationMode}, activeManagedServerId=${settings.activeManagedServerId}, autoSwitchByNet=${settings.autoSwitchServersByNetwork}")
         appendLine("watchTargetMode=${settings.watchTargetMode}, activeServerId=${settings.activeServerId}")
         appendLine("showCovers=${settings.showCovers}, wifiOnly=${settings.wifiOnly}, serverSortOrder=${settings.serverSortOrder}, serverOnlyFolders=${settings.serverOnlyFolders}")
         appendLine("lastHomeServerError=${lastHomeServerError ?: "(none)"}")
+        for (ms in settings.managedServers) {
+            val activeTag = if (ms.id == settings.activeManagedServerId) " [ACTIVE]" else ""
+            appendLine("ManagedServer '${ms.name}'$activeTag:")
+            appendLine("  client=${ms.clientType}, dispatch=${ms.dispatchMode}, url=${ms.baseUrl()}, sendTorrent=${ms.sendAsTorrentFile}, cat='${ms.category}'")
+            appendLine("  libRoot='${ms.libraryRootPath}', smbUnc='${ms.smbShareUnc}', watchUnc='${ms.watchFolderUnc}'")
+            appendLine("  user='${ms.username}', smbAnon=${ms.smbAnonymous}, smbUser='${ms.smbUsername}', lastCheckOk=${ms.lastCheckOk}")
+            if (ms.lastStatusMessage.isNotBlank()) {
+                appendLine("  statusMsg=${ms.lastStatusMessage.replace('\n', ' ')}")
+            }
+        }
         for (srv in settings.servers) {
             val activeTag = if (srv.id == settings.activeServerId) " [ACTIVE]" else ""
             appendLine("Server '${srv.name}'$activeTag:")

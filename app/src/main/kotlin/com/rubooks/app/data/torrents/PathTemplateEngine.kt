@@ -191,4 +191,79 @@ object PathTemplateEngine {
             .replace(Regex("\\s{2,}"), " ")
         return PathSanitizer.sanitizeSegment(tidy)
     }
+
+    /**
+     * Адаптирует путь шаблона под структуру торрента/книги:
+     * - Если [hasOwnTopFolder] == true (торрент уже содержит корневую папку книги) и последний
+     *   сегмент шаблона является именем книги (`{title}`, `{raw_title}`), лишний дублирующий
+     *   уровень удаляется, чтобы файлы не ложились в `Автор/Книга/Книга [Чтец]`.
+     * - Если [hasOwnTopFolder] == false (файлы в корне без корневой папки), гарантирует наличие
+     *   отдельной папки книги в конце пути, чтобы файлы не смешивались в общем/авторском каталоге.
+     */
+    fun resolveSaveTargetForContent(
+        render: PathRenderResult,
+        hasOwnTopFolder: Boolean,
+        windowsLibraryRoot: String,
+        synologySharedFolderRoot: String,
+        fallbackBookFolderName: String,
+        existingRelativePaths: Set<String> = emptySet(),
+        topicIdForCollision: String = "",
+    ): PathRenderResult {
+        if (!render.isValid) return render
+
+        val rawSegs = render.templatePattern
+            .trim()
+            .replace('\\', '/')
+            .split('/')
+            .filter { it.isNotEmpty() }
+        val lastRawSeg = rawSegs.lastOrNull().orEmpty()
+        val lastSegVars = PLACEHOLDER_REGEX.findAll(lastRawSeg)
+            .mapNotNull { PathVariable.fromToken(it.value) }
+            .toSet()
+        val lastIsBookIdentitySeg = PathVariable.TITLE in lastSegVars
+
+        val adjustedSegments = if (hasOwnTopFolder) {
+            if (lastIsBookIdentitySeg && render.segments.isNotEmpty()) {
+                render.segments.dropLast(1)
+            } else {
+                render.segments
+            }
+        } else {
+            val baseSegs = if (!lastIsBookIdentitySeg || render.segments.isEmpty()) {
+                val safeBookLeaf = PathSanitizer.sanitizeSegment(fallbackBookFolderName)
+                    .ifBlank { "Audiobook" }
+                render.segments + safeBookLeaf
+            } else {
+                render.segments
+            }
+            if (existingRelativePaths.isNotEmpty() && topicIdForCollision.isNotBlank()) {
+                PathSanitizer.resolveCollisionIfNeeded(baseSegs, existingRelativePaths, topicIdForCollision)
+            } else {
+                baseSegs
+            }
+        }
+
+        val relSlash = adjustedSegments.joinToString("/")
+        val relBackslash = adjustedSegments.joinToString("\\")
+        val winPath = if (adjustedSegments.isEmpty()) {
+            windowsLibraryRoot.trim().replace('/', '\\').trimEnd('\\')
+        } else {
+            PathSanitizer.joinWithinRoot(windowsLibraryRoot, adjustedSegments, windowsStyle = true)
+                .getOrElse { relBackslash }
+        }
+        val synDest = if (adjustedSegments.isEmpty()) {
+            synologySharedFolderRoot.trim().replace('\\', '/').trimStart('/').trimEnd('/')
+        } else {
+            PathSanitizer.joinWithinRoot(synologySharedFolderRoot, adjustedSegments, windowsStyle = false)
+                .getOrElse { relSlash }
+        }
+
+        return render.copy(
+            segments = adjustedSegments,
+            relativePath = relSlash,
+            smbRelativePath = relBackslash,
+            windowsFullPath = winPath,
+            synologyDestination = synDest,
+        )
+    }
 }

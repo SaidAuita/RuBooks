@@ -1,6 +1,7 @@
 package com.rubooks.app
 
 import android.Manifest
+import android.app.Activity
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
@@ -12,6 +13,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.foundation.clickable
@@ -70,7 +72,9 @@ import com.rubooks.app.data.model.RemoteServerBooksHelper
 import com.rubooks.app.data.model.SeederFreshnessHelper
 import com.rubooks.app.data.model.TorrentStateLabel
 import com.rubooks.app.ui.MainViewModel
+import com.rubooks.app.ui.components.BatchTorrentLinkDialog
 import com.rubooks.app.ui.components.BrowserModeTopBarActions
+import com.rubooks.app.ui.components.LinkRemoteTorrentDialog
 import com.rubooks.app.ui.components.LocalShowCovers
 import com.rubooks.app.ui.screens.BookDetailSheet
 import com.rubooks.app.ui.screens.CatalogScreen
@@ -136,7 +140,9 @@ private fun RuBooksRoot(viewModel: MainViewModel) {
     val homeTrackedBooks by viewModel.homeTrackedBooks.collectAsStateWithLifecycle()
     val remoteServerBooks by viewModel.remoteServerBooks.collectAsStateWithLifecycle()
     val managedTasks by viewModel.managedTasks.collectAsStateWithLifecycle()
+    val liveServerTasks by viewModel.liveServerTasks.collectAsStateWithLifecycle()
     val isSyncingManagedTasks by viewModel.isSyncingManagedTasks.collectAsStateWithLifecycle()
+    val uploadProgressState by viewModel.uploadProgressState.collectAsStateWithLifecycle()
     val smbCopyJobs by viewModel.smbCopyJobs.collectAsStateWithLifecycle()
     val isCheckingHomeServer by viewModel.isCheckingHomeServer.collectAsStateWithLifecycle()
     val homeServerError by viewModel.homeServerError.collectAsStateWithLifecycle()
@@ -150,6 +156,8 @@ private fun RuBooksRoot(viewModel: MainViewModel) {
     val liveSeederChecks by viewModel.liveSeederChecks.collectAsStateWithLifecycle()
     val checkingTopicIds by viewModel.checkingTopicIds.collectAsStateWithLifecycle()
     val batchCheckState by viewModel.batchCheckState.collectAsStateWithLifecycle()
+    val linkTorrentDialogState by viewModel.linkTorrentDialogState.collectAsStateWithLifecycle()
+    val batchTorrentLinkState by viewModel.batchTorrentLinkState.collectAsStateWithLifecycle()
     val catalogBuiltAtMs = remember(stats.builtAt) { SeederFreshnessHelper.parseIsoTimestampMs(stats.builtAt) }
     val homeTrackedMap = remember(homeTrackedBooks) { homeTrackedBooks.associateBy { it.topicId } }
     val watchHostLabel = settings.watchTargetHostLabel()
@@ -215,9 +223,27 @@ private fun RuBooksRoot(viewModel: MainViewModel) {
         }
     }
 
+    var activeMediaDeletePrompt by remember { mutableStateOf<MainViewModel.MediaDeletePrompt?>(null) }
+    val mediaDeleteLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartIntentSenderForResult(),
+    ) { result ->
+        val prompt = activeMediaDeletePrompt
+        activeMediaDeletePrompt = null
+        if (prompt != null) {
+            viewModel.onMediaDeleteResult(result.resultCode == Activity.RESULT_OK, prompt)
+        }
+    }
+
     LaunchedEffect(Unit) {
         viewModel.messages.collect { msg ->
             snackbarHostState.showSnackbar(msg)
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        viewModel.mediaDeletePrompts.collect { prompt ->
+            activeMediaDeletePrompt = prompt
+            mediaDeleteLauncher.launch(IntentSenderRequest.Builder(prompt.intentSender).build())
         }
     }
 
@@ -644,6 +670,8 @@ private fun RuBooksRoot(viewModel: MainViewModel) {
                     browserMode = downloadsBrowserMode,
                     managedTasks = managedTasks,
                     managedServers = settings.managedServers,
+                    activeManagedServerId = settings.activeManagedServer?.id,
+                    liveServerTasks = liveServerTasks,
                     fetchingFromServerTopicIds = fetchingFromServerTopicIds,
                     isSyncingManagedTasks = isSyncingManagedTasks,
                     onSyncManagedTasks = { viewModel.syncManagedTasks() },
@@ -675,6 +703,7 @@ private fun RuBooksRoot(viewModel: MainViewModel) {
                     },
                     onRemoveHomeTracked = viewModel::removeTrackedHomeBook,
                     onCancelSmbCopy = viewModel::cancelCopyBookToPhone,
+                    onLinkRemoteTorrent = viewModel::openLinkTorrentDialog,
                     onOpenLibraryTab = {
                         selectedTab = 2
                         viewModel.refreshLibrary()
@@ -685,45 +714,66 @@ private fun RuBooksRoot(viewModel: MainViewModel) {
                         viewModel.refreshLibrary()
                     },
                 )
-                2 -> LibraryScreen(
-                    books = localBooks,
-                    serverTabLabel = serverTabLabel,
-                    completedSmbConfigured = settings.toCompletedSmbConfig() != null,
-                    smbCompletedUnc = smbCompletedUnc,
-                    homeTrackedBooks = homeTrackedBooks,
-                    remoteServerBooks = remoteServerBooks,
-                    smbCopyJobs = smbCopyJobs,
-                    isCheckingHomeServer = isCheckingHomeServer,
-                    lastHomeCheckedAtMs = lastHomeCheckedAtMs,
-                    isServerBooksFromCache = isServerBooksFromCache,
-                    homeServerError = homeServerError,
-                    serverSortOrder = settings.serverSortOrder,
-                    serverSortAscending = settings.serverSortAscending,
-                    serverOnlyFolders = settings.serverOnlyFolders,
-                    enabledLibraries = settings.enabledLibraries,
-                    libraryStates = libraryStates,
-                    selectedSubTab = librarySubTab,
-                    selectedLibraryId = selectedLibraryId,
-                    remoteSearchQuery = libraryRemoteQuery,
-                    browserMode = libraryBrowserMode,
-                    knownMoveDestinations = remember(settings.downloadFolderPath, settings.extraLibraryFolders) {
-                        buildList {
-                            if (settings.downloadFolderPath.isNotBlank()) add(settings.downloadFolderPath)
-                            addAll(settings.extraLibraryFolders)
-                        }.distinct()
-                    },
-                    onSubTabChange = { librarySubTab = it },
-                    onSelectedLibraryIdChange = { selectedLibraryId = it },
-                    onRemoteSearchQueryChange = { libraryRemoteQuery = it },
-                    onServerSortOrderChange = viewModel::setServerSortOrder,
-                    onServerOnlyFoldersChange = viewModel::setServerOnlyFolders,
-                    onRefresh = viewModel::refreshLibrary,
-                    onAddFolder = { libraryFolderPicker.launch(null) },
-                    onPlayBook = { book ->
-                        viewModel.playLocalBook(book)
-                        showFullPlayer = true
-                    },
-                    onDeleteLocalBooks = viewModel::deleteLocalBooks,
+                2 -> {
+                    val activeManaged = settings.activeManagedServer
+                    val canUpload = if (settings.integrationMode == com.rubooks.app.data.torrents.DownloadIntegrationMode.MANAGED_TORRENT_CLIENT) {
+                        activeManaged != null && activeManaged.smbShareUnc.isNotBlank()
+                    } else {
+                        settings.toCompletedSmbConfig() != null
+                    }
+                    val uploadTarget = if (settings.integrationMode == com.rubooks.app.data.torrents.DownloadIntegrationMode.MANAGED_TORRENT_CLIENT) {
+                        "${activeManaged?.name ?: "сервер"} • по шаблону"
+                    } else {
+                        "$watchHostLabel • общая папка"
+                    }
+                    LibraryScreen(
+                        books = localBooks,
+                        serverTabLabel = serverTabLabel,
+                        completedSmbConfigured = settings.toCompletedSmbConfig() != null,
+                        smbCompletedUnc = smbCompletedUnc,
+                        homeTrackedBooks = homeTrackedBooks,
+                        remoteServerBooks = remoteServerBooks,
+                        smbCopyJobs = smbCopyJobs,
+                        isCheckingHomeServer = isCheckingHomeServer,
+                        lastHomeCheckedAtMs = lastHomeCheckedAtMs,
+                        isServerBooksFromCache = isServerBooksFromCache,
+                        homeServerError = homeServerError,
+                        serverSortOrder = settings.serverSortOrder,
+                        serverSortAscending = settings.serverSortAscending,
+                        serverOnlyFolders = settings.serverOnlyFolders,
+                        enabledLibraries = settings.enabledLibraries,
+                        libraryStates = libraryStates,
+                        selectedSubTab = librarySubTab,
+                        selectedLibraryId = selectedLibraryId,
+                        remoteSearchQuery = libraryRemoteQuery,
+                        browserMode = libraryBrowserMode,
+                        knownMoveDestinations = remember(settings.downloadFolderPath, settings.extraLibraryFolders) {
+                            buildList {
+                                if (settings.downloadFolderPath.isNotBlank()) add(settings.downloadFolderPath)
+                                addAll(settings.extraLibraryFolders)
+                            }.distinct()
+                        },
+                        canUploadToServer = canUpload,
+                        uploadTargetLabel = uploadTarget,
+                        uploadProgress = uploadProgressState,
+                        hasAllFilesAccess = hasAllFilesAccess,
+                        managedTasks = managedTasks,
+                        activeManagedServerId = activeManaged?.id,
+                        activeManagedServer = activeManaged,
+                        liveServerTasks = liveServerTasks,
+                        onSubTabChange = { librarySubTab = it },
+                        onSelectedLibraryIdChange = { selectedLibraryId = it },
+                        onRemoteSearchQueryChange = { libraryRemoteQuery = it },
+                        onServerSortOrderChange = viewModel::setServerSortOrder,
+                        onServerOnlyFoldersChange = viewModel::setServerOnlyFolders,
+                        onRefresh = viewModel::refreshLibrary,
+                        onAddFolder = { libraryFolderPicker.launch(null) },
+                        onPlayBook = { book ->
+                            viewModel.playLocalBook(book)
+                            showFullPlayer = true
+                        },
+                        onUploadLocalBooksToServer = viewModel::uploadLocalBooksToServer,
+                        onDeleteLocalBooks = viewModel::deleteLocalBooks,
                     onMoveLocalBooksToPath = viewModel::moveLocalBooksToPath,
                     onPickMoveFolderForBooks = { toMove ->
                         pendingMoveBooks = toMove
@@ -738,7 +788,9 @@ private fun RuBooksRoot(viewModel: MainViewModel) {
                     onCopyRemoteBook = viewModel::copyRemoteBookToPhone,
                     onCancelSmbCopy = viewModel::cancelCopyBookToPhone,
                     onRemoveHomeTracked = viewModel::removeTrackedHomeBook,
-                )
+                    onLinkRemoteTorrent = viewModel::openLinkTorrentDialog,
+                    )
+                }
                 3 -> SettingsNavRoot(
                     stats = stats,
                     settings = settings,
@@ -747,6 +799,10 @@ private fun RuBooksRoot(viewModel: MainViewModel) {
                     onCheckAppUpdate = { viewModel.checkAppUpdate(isAutomatic = false) },
                     onDownloadAndInstallAppUpdate = viewModel::downloadAndInstallAppUpdate,
                     onInstallDownloadedApk = viewModel::installDownloadedApk,
+                    onSetDeveloperModeEnabled = viewModel::setDeveloperModeEnabled,
+                    getDeveloperApkSmbPassword = viewModel::getDeveloperApkSmbPassword,
+                    onSaveDeveloperApkSmbConfig = viewModel::saveDeveloperApkSmbConfig,
+                    onTestDeveloperApkSmbFolder = viewModel::testDeveloperApkSmbFolder,
                     serverVerification = serverVerification,
                     verifyingServerId = verifyingServerId,
                     libraryVerification = libraryVerification,
@@ -834,6 +890,7 @@ private fun RuBooksRoot(viewModel: MainViewModel) {
                     },
                     onRemoveManagedTask = viewModel::removeManagedTaskRecord,
                     onRunManagedServerDiagnostics = viewModel::runManagedServerDiagnostics,
+                    onOpenBatchTorrentLink = viewModel::openBatchTorrentLinkDialog,
                     onExportSettings = launchExportSettings,
                     onImportSettings = launchImportSettings,
                     onExportDebugLog = launchExportDebugLog,
@@ -914,6 +971,7 @@ private fun RuBooksRoot(viewModel: MainViewModel) {
                 selectedTab = 2
                 viewModel.refreshLibrary()
             },
+            onCaptureBookCoverIfMissing = viewModel::captureBookCoverIfMissing,
             onSearchByPerformer = { performer ->
                 viewModel.searchByPerformer(performer)
                 selectedTab = 0
@@ -953,7 +1011,9 @@ private fun RuBooksRoot(viewModel: MainViewModel) {
         }
         PlaybackHistorySheet(
             history = playbackHistory,
-            resolveCoverModel = historyCoverResolver,
+            resolveCoverModel = { rec ->
+                viewModel.resolveCoverModelForHistory(rec) ?: historyCoverResolver(rec)
+            },
             onDismiss = { showHistorySheet = false },
             onPlayRecord = { record ->
                 viewModel.playFromHistory(record) {
@@ -981,5 +1041,25 @@ private fun RuBooksRoot(viewModel: MainViewModel) {
             onSetVolumePercent = viewModel::setVolumePercent,
         )
     }
+
+    LinkRemoteTorrentDialog(
+        state = linkTorrentDialogState,
+        onDismiss = viewModel::dismissLinkTorrentDialog,
+        onLinkCandidate = viewModel::confirmLinkTorrentCandidate,
+        onToggleManualSearch = viewModel::toggleManualTorrentSearch,
+        onManualQueryChange = viewModel::updateManualTorrentQuery,
+        onRunManualSearch = viewModel::runManualTorrentSearch,
+        onToggleRenameOnServer = viewModel::toggleRenameFolderOnServer,
+    )
+
+    BatchTorrentLinkDialog(
+        state = batchTorrentLinkState,
+        onDismiss = viewModel::closeBatchTorrentLinkDialog,
+        onBatchSizeChange = viewModel::setBatchTorrentLinkSize,
+        onScanCurrentChunk = viewModel::scanBatchTorrentLinkChunk,
+        onNextChunk = viewModel::nextBatchTorrentLinkChunk,
+        onToggleSelect = viewModel::toggleBatchTorrentLinkSelection,
+        onApplySelected = viewModel::applySelectedBatchTorrentLinks,
+    )
     }
 }

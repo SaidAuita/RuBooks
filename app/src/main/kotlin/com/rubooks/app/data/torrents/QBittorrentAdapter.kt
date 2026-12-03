@@ -143,6 +143,7 @@ class QBittorrentAdapter : TorrentClientAdapter {
                             infoHash = existing.infoHash,
                             actualSavePath = existing.savePath.ifBlank { cleanSavePath },
                             verifiedByClient = true,
+                            alreadyExisted = true,
                         )
                     }
                 }
@@ -157,6 +158,7 @@ class QBittorrentAdapter : TorrentClientAdapter {
                     .addFormDataPart("contentLayout", "Original")
                     .addFormDataPart("paused", request.paused.toString())
                     .addFormDataPart("stopped", request.paused.toString())
+                    .addFormDataPart("skip_checking", "false")
 
                 if (profile.tempDownloadPath.isNotBlank()) {
                     bodyBuilder.addFormDataPart("useDownloadPath", "true")
@@ -325,6 +327,40 @@ class QBittorrentAdapter : TorrentClientAdapter {
                     throw e
                 }
             }
+            Unit
+        }
+    }
+
+    suspend fun recheckTask(
+        profile: ManagedServerProfile,
+        apiPassword: String,
+        hashOrId: String,
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            val cleanHash = hashOrId.trim().lowercase()
+            require(cleanHash.isNotEmpty())
+            val form = FormBody.Builder().add("hashes", cleanHash).build()
+            executePostWithAuthRetry(profile, apiPassword, "/api/v2/torrents/recheck") { form }
+            Unit
+        }
+    }
+
+    suspend fun renameFolder(
+        profile: ManagedServerProfile,
+        apiPassword: String,
+        hash: String,
+        oldPath: String,
+        newPath: String,
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            val cleanHash = hash.trim().lowercase()
+            require(cleanHash.isNotEmpty() && oldPath.isNotBlank() && newPath.isNotBlank())
+            val form = FormBody.Builder()
+                .add("hash", cleanHash)
+                .add("oldPath", oldPath)
+                .add("newPath", newPath)
+                .build()
+            executePostWithAuthRetry(profile, apiPassword, "/api/v2/torrents/renameFolder") { form }
             Unit
         }
     }

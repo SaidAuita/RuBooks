@@ -138,14 +138,26 @@ object BookFolderMatcher {
 
         // 1. Exact topic ID inside folder or file name
         remotes.firstOrNull {
-            it.name.contains(tracked.topicId) || it.relativePath.contains(tracked.topicId)
+            val filePath = it.files.firstOrNull()?.relativePath.orEmpty()
+            it.name.contains(tracked.topicId) || it.relativePath.contains(tracked.topicId) || filePath.contains(tracked.topicId)
         }?.let { return it }
 
-        // 2. Compare normalized title + author tokens against remote entry names
+        // 2. Compare normalized title + author tokens against remote entry names and nested paths
         var bestScore = 0.0
         var bestCandidate: RemoteServerBook? = null
         for (remote in remotes) {
-            val score = scoreBookAgainstFolder(tracked.title, tracked.author, remote.name, "${remote.relativePath} ${remote.name}")
+            val nestedDir = remote.files.firstOrNull()?.relativePath
+                ?.replace('/', '\\')
+                ?.substringBeforeLast('\\', "")
+                .orEmpty()
+            val fullHint = listOf(remote.relativePath, remote.name, nestedDir)
+                .filter { it.isNotBlank() }
+                .joinToString(" ")
+            val effectiveName = nestedDir.substringAfterLast('\\').ifBlank { remote.name }
+            val score = maxOf(
+                scoreBookAgainstFolder(tracked.title, tracked.author, remote.name, fullHint),
+                scoreBookAgainstFolder(tracked.title, tracked.author, effectiveName, fullHint),
+            )
             if (score >= 1.0) return remote
             if (score >= 0.5 && score > bestScore) {
                 bestScore = score
@@ -153,6 +165,35 @@ object BookFolderMatcher {
             }
         }
         return bestCandidate
+    }
+
+    internal fun findManagedMatch(
+        remote: RemoteServerBook,
+        managedTasks: List<com.rubooks.app.data.library.ManagedTorrentTaskRecord>,
+    ): com.rubooks.app.data.library.ManagedTorrentTaskRecord? {
+        if (managedTasks.isEmpty()) return null
+        val remoteNorm = com.rubooks.app.data.library.PlaybackProgressMigrationHelper.normalizePathForMatch(remote.relativePath)
+        val firstFileDirNorm = remote.files.firstOrNull()?.relativePath
+            ?.replace('/', '\\')
+            ?.substringBeforeLast('\\', "")
+            ?.let { com.rubooks.app.data.library.PlaybackProgressMigrationHelper.normalizePathForMatch(it) }
+            .orEmpty()
+        val remoteName = remote.name.trim().lowercase()
+        val fullHint = listOf(remoteNorm, firstFileDirNorm, remoteName).filter { it.isNotEmpty() }.joinToString(" ")
+        return managedTasks.firstOrNull { task ->
+            val smbRel = com.rubooks.app.data.library.PlaybackProgressMigrationHelper.normalizePathForMatch(task.smbRelativePath)
+            val tplRel = com.rubooks.app.data.library.PlaybackProgressMigrationHelper.normalizePathForMatch(task.relativePath)
+            (smbRel.isNotEmpty() && (
+                com.rubooks.app.data.library.PlaybackProgressMigrationHelper.pathsOverlapOrMatch(remoteNorm, smbRel) ||
+                    (firstFileDirNorm.isNotEmpty() && com.rubooks.app.data.library.PlaybackProgressMigrationHelper.pathsOverlapOrMatch(firstFileDirNorm, smbRel))
+                )) ||
+                (tplRel.isNotEmpty() && (
+                    com.rubooks.app.data.library.PlaybackProgressMigrationHelper.pathsOverlapOrMatch(remoteNorm, tplRel) ||
+                        (firstFileDirNorm.isNotEmpty() && com.rubooks.app.data.library.PlaybackProgressMigrationHelper.pathsOverlapOrMatch(firstFileDirNorm, tplRel))
+                    )) ||
+                (task.topicId.isNotBlank() && (remote.name.contains(task.topicId) || remoteNorm.contains(task.topicId) || firstFileDirNorm.contains(task.topicId))) ||
+                scoreBookAgainstFolder(task.title, task.author, remoteName, fullHint) >= 0.7
+        }
     }
 }
 
@@ -301,9 +342,20 @@ class HomeServerManager(
             val resolvedTopicId = linkedHome?.topicId
                 ?: linkedManaged?.topicId
                 ?: remote.matchedTopicId
+            val deepHint = listOfNotNull(
+                remote.relativePath.takeIf { it.isNotBlank() },
+                remote.files.firstOrNull()?.relativePath
+                    ?.replace('/', '\\')
+                    ?.substringBeforeLast('\\', "")
+                    ?.takeIf { it.isNotBlank() },
+            ).distinct().joinToString(" ")
             val explicitBook = resolvedTopicId?.let { catalogRepository.getBookById(it) }
                 ?: if (allowCatalogFallbackSearch && remote.coverRelativePath.isNullOrBlank()) {
-                    catalogRepository.findBestMatchByFolderName(remote.name, remote.relativePath)
+                    catalogRepository.findBestMatchByFolderName(remote.name, deepHint)
+                        ?: remote.folderLabel.split(" / ")
+                            .lastOrNull()
+                            ?.takeIf { it.isNotBlank() }
+                            ?.let { parentSeg -> catalogRepository.findBestMatchByFolderName(parentSeg, deepHint) }
                 } else {
                     null
                 }
@@ -326,22 +378,11 @@ class HomeServerManager(
         }
     }
 
-    private fun findManagedMatchForRemote(
+    internal fun findManagedMatchForRemote(
         remote: RemoteServerBook,
         managedTasks: List<com.rubooks.app.data.library.ManagedTorrentTaskRecord>,
-    ): com.rubooks.app.data.library.ManagedTorrentTaskRecord? {
-        if (managedTasks.isEmpty()) return null
-        val remoteNorm = remote.relativePath.replace('/', '\\').trim('\\').lowercase()
-        val remoteName = remote.name.trim().lowercase()
-        return managedTasks.firstOrNull { task ->
-            val smbRel = task.smbRelativePath.replace('/', '\\').trim('\\').lowercase()
-            val tplRel = task.relativePath.replace('/', '\\').trim('\\').lowercase()
-            (smbRel.isNotEmpty() && (remoteNorm == smbRel || remoteNorm.startsWith("$smbRel\\") || remoteNorm.contains("\\$smbRel\\"))) ||
-                (tplRel.isNotEmpty() && (remoteNorm == tplRel || remoteNorm.contains(tplRel))) ||
-                (task.topicId.isNotBlank() && (remote.name.contains(task.topicId) || remoteNorm.contains(task.topicId))) ||
-                BookFolderMatcher.scoreBookAgainstFolder(task.title, task.author, remoteName, remote.relativePath) >= 0.7
-        }
-    }
+    ): com.rubooks.app.data.library.ManagedTorrentTaskRecord? =
+        BookFolderMatcher.findManagedMatch(remote, managedTasks)
 
     suspend fun checkCompletedFolder(
         notifyNewReady: Boolean = false,
@@ -835,6 +876,41 @@ class HomeServerManager(
                 )
             }
             Result.success(enriched.size)
+        }
+    }
+
+    suspend fun refreshMatchingSourcesAfterUpload(uploadedUncs: Set<String>) {
+        val snap = settingsRepository.getSnapshot()
+        val targetHostShares = uploadedUncs
+            .mapNotNull { unc -> SmbWatchConfig.parsePath(unc) }
+            .map { (host, share, _) -> host.trim().lowercase() to share.trim().trim('\\', '/').lowercase() }
+            .toSet()
+
+        coroutineScope {
+            val completedCfg = settingsRepository.resolveEffectiveCompletedSmbConfig()
+            if (completedCfg != null) {
+                val pair = completedCfg.host.trim().lowercase() to completedCfg.share.trim().trim('\\', '/').lowercase()
+                if (targetHostShares.isEmpty() || pair in targetHostShares) {
+                    async {
+                        checkCompletedFolder(
+                            notifyNewReady = false,
+                            waitIfRunning = false,
+                            forceFullScan = false,
+                        )
+                    }
+                }
+            }
+            snap.enabledLibraries.forEach { lib ->
+                val parsed = SmbWatchConfig.parsePath(lib.uncPath)
+                val pair = parsed?.let { (host, share, _) ->
+                    host.trim().lowercase() to share.trim().trim('\\', '/').lowercase()
+                }
+                if (pair != null && (targetHostShares.isEmpty() || pair in targetHostShares)) {
+                    async {
+                        refreshRemoteLibrary(lib.id, forceFullScan = false)
+                    }
+                }
+            }
         }
     }
 

@@ -204,6 +204,9 @@ class CatalogRepository(private val context: Context) {
 
     fun resolveLocalCoverModel(topicId: String): Any? {
         resolveLocalCover(topicId)?.let { return it }
+        if (coversDb == null) {
+            ensureCoversOpenLocked()
+        }
         if (hasCoversDbEntry(topicId)) return com.rubooks.app.data.model.CoversDbKey(topicId)
         return null
     }
@@ -617,6 +620,72 @@ class CatalogRepository(private val context: Context) {
             }
             getStats()
         }.onFailure { runCatching { deltaFile.delete() } }
+    }
+
+    suspend fun upsertCoverToCoversDb(
+        topicId: String,
+        rawImageBytes: ByteArray,
+    ): Boolean = withContext(Dispatchers.IO) {
+        val cleanId = topicId.trim()
+        if (cleanId.isEmpty() || rawImageBytes.isEmpty()) return@withContext false
+        if (hasCoversDbEntry(cleanId)) return@withContext false
+
+        val webpBytes = compressImageToWebp400(rawImageBytes) ?: return@withContext false
+        if (webpBytes.isEmpty()) return@withContext false
+
+        runCatching {
+            synchronized(coversMutex) {
+                if (hasCoversDbEntry(cleanId)) return@synchronized false
+
+                val existing = ensureCoversOpenLocked()
+                val sourceFile = activeCoversDbFile
+                val internalDest = File(catalogDir(), "covers.db")
+                resetCoversStateLocked()
+
+                if (existing != null && sourceFile != null && sourceFile.absolutePath != internalDest.absolutePath) {
+                    val tmpCopy = File(catalogDir(), "covers.copy.tmp")
+                    if (tmpCopy.exists()) tmpCopy.delete()
+                    sourceFile.copyTo(tmpCopy, overwrite = true)
+                    if (internalDest.exists()) internalDest.delete()
+                    check(tmpCopy.renameTo(internalDest)) { "Не удалось перенести базу обложек во внутреннее хранилище" }
+                    val altInternal = File(catalogDir(), CoversQualityPreset.HIGH_RES.assetFileName)
+                    if (altInternal.exists() && sourceFile.absolutePath != altInternal.absolutePath) {
+                        altInternal.delete()
+                    }
+                }
+
+                val rw = SQLiteDatabase.openOrCreateDatabase(internalDest, null)
+                try {
+                    rw.beginTransaction()
+                    try {
+                        rw.execSQL("CREATE TABLE IF NOT EXISTS covers (topic_id TEXT PRIMARY KEY NOT NULL, webp BLOB NOT NULL)")
+                        rw.execSQL("CREATE TABLE IF NOT EXISTS covers_meta (key TEXT PRIMARY KEY NOT NULL, value TEXT NOT NULL)")
+                        rw.execSQL(
+                            "INSERT OR IGNORE INTO covers(topic_id, webp) VALUES (?, ?)",
+                            arrayOf<Any>(cleanId, webpBytes),
+                        )
+                        val count = rw.rawQuery("SELECT COUNT(*) FROM covers", null)
+                            .use { c -> if (c.moveToFirst()) c.getInt(0) else 0 }
+                        rw.execSQL(
+                            "INSERT OR REPLACE INTO covers_meta(key, value) VALUES ('count', ?)",
+                            arrayOf(count.toString()),
+                        )
+                        rw.execSQL("INSERT OR IGNORE INTO covers_meta(key, value) VALUES ('max_px', '400')")
+                        rw.execSQL("INSERT OR IGNORE INTO covers_meta(key, value) VALUES ('quality', '35')")
+                        rw.execSQL("INSERT OR IGNORE INTO covers_meta(key, value) VALUES ('format', 'webp')")
+                        rw.setTransactionSuccessful()
+                    } finally {
+                        rw.endTransaction()
+                    }
+                } finally {
+                    rw.close()
+                }
+                ensureCoversOpenLocked()
+                hasCoversDbEntry(cleanId)
+            }
+        }.onFailure { err ->
+            AppDebugLog.w("RuBooksCatalog", "Failed to upsert cover $cleanId into covers.db: ${err.message}")
+        }.getOrDefault(false)
     }
 
     suspend fun getStats(): CatalogStats = withContext(Dispatchers.IO) {
@@ -1393,6 +1462,45 @@ class CatalogRepository(private val context: Context) {
                 .replace(text) { m -> "\n\n**${m.groupValues[1]}:**\n" }
 
             return text.replace(Regex("\\n{3,}"), "\n\n").trim()
+        }
+
+        fun compressImageToWebp400(rawBytes: ByteArray, maxPx: Int = 400, quality: Int = 35): ByteArray? {
+            if (rawBytes.isEmpty()) return null
+            return runCatching {
+                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, bounds)
+                val srcW = bounds.outWidth
+                val srcH = bounds.outHeight
+                if (srcW <= 0 || srcH <= 0) return@runCatching null
+
+                var sample = 1
+                while (maxOf(srcW / sample, srcH / sample) > maxPx * 2) {
+                    sample *= 2
+                }
+                val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sample }
+                val decoded = BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, decodeOpts)
+                    ?: return@runCatching null
+
+                var scaled: Bitmap = decoded
+                try {
+                    val maxSide = maxOf(decoded.width, decoded.height)
+                    if (maxSide > maxPx) {
+                        val scale = maxPx.toFloat() / maxSide.toFloat()
+                        val targetW = (decoded.width * scale).toInt().coerceAtLeast(1)
+                        val targetH = (decoded.height * scale).toInt().coerceAtLeast(1)
+                        scaled = Bitmap.createScaledBitmap(decoded, targetW, targetH, true)
+                    }
+                    val out = java.io.ByteArrayOutputStream()
+                    val ok = scaled.compress(Bitmap.CompressFormat.WEBP_LOSSY, quality.coerceIn(1, 100), out)
+                    if (!ok) return@runCatching null
+                    out.toByteArray()
+                } finally {
+                    if (scaled !== decoded) {
+                        scaled.recycle()
+                    }
+                    decoded.recycle()
+                }
+            }.getOrNull()
         }
 
         fun writeCoverJpgBytesToFolder(imageBytes: ByteArray, destDir: File): File? {
