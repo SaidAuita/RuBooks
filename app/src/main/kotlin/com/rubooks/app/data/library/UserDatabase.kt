@@ -11,6 +11,9 @@ import com.rubooks.app.data.torrents.ManagedRemoteFile
 import com.rubooks.app.data.torrents.ManagedTaskStatus
 import com.rubooks.app.data.torrents.TorrentClientType
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.Serializable
@@ -178,6 +181,8 @@ class UserDatabase(context: Context) : SQLiteOpenHelper(context, "rubooks_user.d
     private val serverCacheStore = RemoteServerCacheStore(
         File(context.applicationContext.filesDir, "remote_server_cache"),
     )
+    private val _progressChanged = MutableSharedFlow<Unit>(extraBufferCapacity = 4)
+    val progressChanged: SharedFlow<Unit> = _progressChanged.asSharedFlow()
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL(
             """
@@ -345,6 +350,103 @@ class UserDatabase(context: Context) : SQLiteOpenHelper(context, "rubooks_user.d
                 System.currentTimeMillis(),
             ),
         )
+        _progressChanged.tryEmit(Unit)
+    }
+
+    suspend fun getPlaybackHistory(): List<BookProgressRecord> = withContext(Dispatchers.IO) {
+        val list = mutableListOf<BookProgressRecord>()
+        readableDatabase.rawQuery(
+            """
+            SELECT book_id, title, author, folder_path, cover_path, last_chapter_index, last_position_ms, total_chapters, updated_at
+            FROM book_progress
+            ORDER BY updated_at DESC
+            """.trimIndent(),
+            null,
+        ).use { c ->
+            while (c.moveToNext()) {
+                list += BookProgressRecord(
+                    bookId = c.getString(0),
+                    title = c.getString(1),
+                    author = c.getString(2),
+                    folderPath = c.getString(3),
+                    coverPath = c.getString(4),
+                    lastChapterIndex = c.getInt(5),
+                    lastPositionMs = c.getLong(6),
+                    totalChapters = c.getInt(7),
+                    updatedAtMs = c.getLong(8),
+                )
+            }
+        }
+        list
+    }
+
+    suspend fun importPlaybackProgress(records: List<BookProgressRecord>): Int = withContext(Dispatchers.IO) {
+        if (records.isEmpty()) return@withContext 0
+        var applied = 0
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            val sql = """
+                INSERT INTO book_progress(
+                    book_id, title, author, folder_path, cover_path,
+                    last_chapter_index, last_position_ms, total_chapters, updated_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(book_id) DO UPDATE SET
+                    title = excluded.title,
+                    author = excluded.author,
+                    folder_path = excluded.folder_path,
+                    cover_path = COALESCE(excluded.cover_path, book_progress.cover_path),
+                    last_chapter_index = excluded.last_chapter_index,
+                    last_position_ms = excluded.last_position_ms,
+                    total_chapters = excluded.total_chapters,
+                    updated_at = excluded.updated_at
+                WHERE excluded.updated_at >= book_progress.updated_at
+            """.trimIndent()
+            for (rec in records) {
+                if (rec.bookId.isBlank()) continue
+                db.execSQL(
+                    sql,
+                    arrayOf<Any?>(
+                        rec.bookId,
+                        rec.title,
+                        rec.author,
+                        rec.folderPath,
+                        rec.coverPath,
+                        rec.lastChapterIndex.coerceAtLeast(0),
+                        rec.lastPositionMs.coerceAtLeast(0L),
+                        rec.totalChapters.coerceAtLeast(0),
+                        rec.updatedAtMs.coerceAtLeast(0L),
+                    ),
+                )
+                applied++
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+        if (applied > 0) {
+            _progressChanged.tryEmit(Unit)
+        }
+        applied
+    }
+
+    suspend fun deleteProgressByBookId(bookId: String): Int = withContext(Dispatchers.IO) {
+        val deleted = writableDatabase.delete("book_progress", "book_id = ?", arrayOf(bookId))
+        if (deleted > 0) _progressChanged.tryEmit(Unit)
+        deleted
+    }
+
+    suspend fun clearProgressOlderThan(cutoffMs: Long): Int = withContext(Dispatchers.IO) {
+        val deleted = writableDatabase.delete("book_progress", "updated_at < ?", arrayOf(cutoffMs.toString()))
+        if (deleted > 0) _progressChanged.tryEmit(Unit)
+        deleted
+    }
+
+    suspend fun clearAllProgress(): Int = withContext(Dispatchers.IO) {
+        val deleted = writableDatabase.delete("book_progress", null, null)
+        if (deleted > 0) _progressChanged.tryEmit(Unit)
+        deleted
     }
 
     suspend fun getAllProgress(): Map<String, BookProgressRecord> = withContext(Dispatchers.IO) {
@@ -589,7 +691,8 @@ class UserDatabase(context: Context) : SQLiteOpenHelper(context, "rubooks_user.d
     }
 
     suspend fun onLocalBookDeleted(bookId: String, folderPath: String) = withContext(Dispatchers.IO) {
-        writableDatabase.delete("book_progress", "book_id = ? OR folder_path = ?", arrayOf(bookId, folderPath))
+        val deleted = writableDatabase.delete("book_progress", "book_id = ? OR folder_path = ?", arrayOf(bookId, folderPath))
+        if (deleted > 0) _progressChanged.tryEmit(Unit)
         writableDatabase.execSQL(
             """
             UPDATE home_books
@@ -611,6 +714,7 @@ class UserDatabase(context: Context) : SQLiteOpenHelper(context, "rubooks_user.d
             "UPDATE book_progress SET folder_path = ? WHERE folder_path = ?",
             arrayOf<Any?>(newFolderPath, oldFolderPath),
         )
+        _progressChanged.tryEmit(Unit)
         writableDatabase.execSQL(
             "UPDATE home_books SET local_path = ?, updated_at = ? WHERE local_path = ?",
             arrayOf<Any?>(newFolderPath, System.currentTimeMillis(), oldFolderPath),

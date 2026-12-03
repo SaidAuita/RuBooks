@@ -1131,7 +1131,7 @@ fun GeneralSettingsSubScreen(
                         fontWeight = FontWeight.SemiBold,
                     )
                     Text(
-                        text = "Экспорт и импорт серверов (с паролями), папок и фильтров в JSON. Отладочный лог помогает найти причину ошибок копирования и SMB.",
+                        text = "Экспорт и импорт серверов (с паролями), папок, фильтров и истории прослушиваний в JSON. Отладочный лог помогает найти причину ошибок копирования и SMB.",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )

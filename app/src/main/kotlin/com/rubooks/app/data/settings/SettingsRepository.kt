@@ -13,6 +13,7 @@ import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.rubooks.app.data.library.BookProgressRecord
 import com.rubooks.app.data.model.CatalogMirrorMode
 import com.rubooks.app.data.model.CatalogUpdateInterval
 import com.rubooks.app.data.model.CoversQualityPreset
@@ -413,6 +414,45 @@ data class ExportedManagedServerProfile(
 }
 
 @Serializable
+data class ExportedBookProgress(
+    val bookId: String,
+    val title: String,
+    val author: String = "",
+    val folderPath: String = "",
+    val coverPath: String? = null,
+    val lastChapterIndex: Int = 0,
+    val lastPositionMs: Long = 0L,
+    val totalChapters: Int = 0,
+    val updatedAtMs: Long = 0L,
+) {
+    fun toRecord(remappedBookId: String = bookId): BookProgressRecord = BookProgressRecord(
+        bookId = remappedBookId,
+        title = title,
+        author = author,
+        folderPath = folderPath,
+        coverPath = coverPath,
+        lastChapterIndex = lastChapterIndex.coerceAtLeast(0),
+        lastPositionMs = lastPositionMs.coerceAtLeast(0L),
+        totalChapters = totalChapters.coerceAtLeast(0),
+        updatedAtMs = updatedAtMs.coerceAtLeast(0L),
+    )
+
+    companion object {
+        fun fromRecord(rec: BookProgressRecord): ExportedBookProgress = ExportedBookProgress(
+            bookId = rec.bookId,
+            title = rec.title,
+            author = rec.author,
+            folderPath = rec.folderPath,
+            coverPath = rec.coverPath,
+            lastChapterIndex = rec.lastChapterIndex,
+            lastPositionMs = rec.lastPositionMs,
+            totalChapters = rec.totalChapters,
+            updatedAtMs = rec.updatedAtMs,
+        )
+    }
+}
+
+@Serializable
 data class SettingsBackup(
     val app: String = "RuBooks",
     val formatVersion: Int = 1,
@@ -455,6 +495,7 @@ data class SettingsBackup(
     val missingValuePolicy: MissingValuePolicyConfig = MissingValuePolicyConfig(),
     val managedServers: List<ExportedManagedServerProfile> = emptyList(),
     val activeManagedServerId: String? = null,
+    val playbackHistory: List<ExportedBookProgress> = emptyList(),
 )
 
 data class SettingsImportSummary(
@@ -462,6 +503,8 @@ data class SettingsImportSummary(
     val extraFolderCount: Int,
     val activeServerName: String?,
     val libraryCount: Int = 0,
+    val historyCount: Int = 0,
+    val playbackHistory: List<BookProgressRecord> = emptyList(),
 )
 
 class SettingsRepository internal constructor(
@@ -1509,6 +1552,7 @@ class SettingsRepository internal constructor(
     suspend fun exportSettingsToJson(
         appVersionName: String = "",
         appVersionCode: Int = 0,
+        playbackHistory: List<BookProgressRecord> = emptyList(),
     ): String {
         val snap = getSnapshot()
         val exportedServers = snap.servers.map { profile ->
@@ -1565,6 +1609,10 @@ class SettingsRepository internal constructor(
                 )
             },
             activeManagedServerId = snap.activeManagedServerId,
+            playbackHistory = playbackHistory
+                .filter { it.bookId.isNotBlank() }
+                .sortedByDescending { it.updatedAtMs }
+                .map { ExportedBookProgress.fromRecord(it) },
         )
         return backupJson.encodeToString(backup)
     }
@@ -1582,6 +1630,7 @@ class SettingsRepository internal constructor(
                 "watchTargetMode",
                 "showCovers",
                 "wifiOnly",
+                "playbackHistory",
                 "formatVersion",
                 "app",
             )
@@ -1638,12 +1687,16 @@ class SettingsRepository internal constructor(
 
             val importedLibraries = ArrayList<RemoteLibraryProfile>(backup.libraryServers.size)
             val usedLibIds = HashSet<String>()
+            val libIdRemap = HashMap<String, String>()
             for (entry in backup.libraryServers) {
                 val baseId = entry.id.trim().ifBlank { "lib_${UUID.randomUUID()}" }
                 val finalId = if (usedLibIds.add(baseId)) {
                     baseId
                 } else {
                     "lib_${UUID.randomUUID()}".also { usedLibIds.add(it) }
+                }
+                if (entry.id.isNotBlank()) {
+                    libIdRemap[entry.id.trim()] = finalId
                 }
                 importedLibraries.add(entry.toLibraryProfile(finalId))
                 importedPasswords[finalId] = entry.password
@@ -1745,16 +1798,35 @@ class SettingsRepository internal constructor(
                 }
             }
 
+            val remappedHistory = backup.playbackHistory
+                .filter { it.bookId.isNotBlank() }
+                .map { entry ->
+                    entry.toRecord(remappedBookId = remapHistoryBookId(entry.bookId, libIdRemap))
+                }
+
             SettingsImportSummary(
                 serverCount = importedProfiles.size,
                 extraFolderCount = cleanFolders.size,
                 activeServerName = importedProfiles.firstOrNull { it.id == effectiveActiveId }?.name,
                 libraryCount = importedLibraries.size,
+                historyCount = remappedHistory.size,
+                playbackHistory = remappedHistory,
             )
         }
     }
 
     companion object {
+        internal fun remapHistoryBookId(bookId: String, libIdRemap: Map<String, String>): String {
+            if (!bookId.startsWith("smb:") || libIdRemap.isEmpty()) return bookId
+            val rest = bookId.removePrefix("smb:")
+            val colonIdx = rest.indexOf(':')
+            if (colonIdx <= 0) return bookId
+            val oldSourceId = rest.substring(0, colonIdx)
+            val newSourceId = libIdRemap[oldSourceId] ?: return bookId
+            val relPath = rest.substring(colonIdx + 1)
+            return "smb:$newSourceId:$relPath"
+        }
+
         private fun computeDefaultDownloadDir(context: Context): File {
             val publicDownloads = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
             val candidate = File(publicDownloads, "RuBooks/Books")

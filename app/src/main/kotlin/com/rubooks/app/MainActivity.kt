@@ -27,6 +27,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.LibraryBooks
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
@@ -77,6 +78,7 @@ import com.rubooks.app.ui.screens.DownloadsScreen
 import com.rubooks.app.ui.screens.FullPlayerSheet
 import com.rubooks.app.ui.screens.LibraryScreen
 import com.rubooks.app.ui.screens.MiniPlayerBar
+import com.rubooks.app.ui.screens.PlaybackHistorySheet
 import com.rubooks.app.ui.screens.onboarding.OnboardingFlowScreen
 import com.rubooks.app.ui.screens.settings.SettingsNavRoot
 import com.rubooks.app.ui.screens.settings.SettingsSection
@@ -122,6 +124,7 @@ private fun RuBooksRoot(viewModel: MainViewModel) {
     val liveSeeders by viewModel.liveSeeders.collectAsStateWithLifecycle()
     val downloads by viewModel.downloads.collectAsStateWithLifecycle()
     val localBooks by viewModel.localBooks.collectAsStateWithLifecycle()
+    val playbackHistory by viewModel.playbackHistory.collectAsStateWithLifecycle()
     val playerState by viewModel.playerState.collectAsStateWithLifecycle()
     val settings by viewModel.settings.collectAsStateWithLifecycle()
     val serverVerification by viewModel.serverVerificationState.collectAsStateWithLifecycle()
@@ -161,6 +164,7 @@ private fun RuBooksRoot(viewModel: MainViewModel) {
     var downloadsRemoteQuery by rememberSaveable { mutableStateOf("") }
     var downloadsBrowserMode by rememberSaveable { mutableStateOf(LibraryBrowserMode.LIST) }
     var showFullPlayer by remember { mutableStateOf(false) }
+    var showHistorySheet by rememberSaveable { mutableStateOf(false) }
     var pendingMoveBooks by remember { mutableStateOf<List<com.rubooks.app.data.model.LocalBook>>(emptyList()) }
     var requestedSettingsSection by remember { mutableStateOf<SettingsSection?>(null) }
 
@@ -341,7 +345,28 @@ private fun RuBooksRoot(viewModel: MainViewModel) {
             topBar = {
                 if (selectedTab != 3) {
                     TopAppBar(
-                    title = { Text(tabTitles[selectedTab]) },
+                    title = {
+                        if (selectedTab == 2) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(tabTitles[selectedTab])
+                                Spacer(Modifier.width(10.dp))
+                                IconButton(
+                                    onClick = {
+                                        viewModel.refreshPlaybackHistory()
+                                        showHistorySheet = true
+                                    },
+                                    modifier = Modifier.size(36.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.History,
+                                        contentDescription = "История прослушиваний",
+                                    )
+                                }
+                            }
+                        } else {
+                            Text(tabTitles[selectedTab])
+                        }
+                    },
                     actions = {
                         if (selectedTab == 0 && stats.dbPath != null) {
                             val numFmt = java.text.NumberFormat.getIntegerInstance(java.util.Locale("ru", "RU"))
@@ -897,6 +922,48 @@ private fun RuBooksRoot(viewModel: MainViewModel) {
                 viewModel.searchByAuthor(author)
                 selectedTab = 0
             },
+        )
+    }
+
+    if (showHistorySheet) {
+        val historyCoverResolver = remember(localBooks, remoteServerBooks, libraryStates) {
+            val localById = localBooks.associateBy { it.id }
+            val localByFolder = localBooks.associateBy { it.folderPath }
+            val remoteByRel = remoteServerBooks.associateBy { it.relativePath }
+            val libraryBooksById = HashMap<String, com.rubooks.app.data.model.RemoteServerBook>().apply {
+                libraryStates.forEach { (libId, st) ->
+                    st.books.forEach { b -> put("smb:$libId:${b.relativePath}", b) }
+                }
+            }
+            val resolver: (com.rubooks.app.data.library.BookProgressRecord) -> Any? = { rec ->
+                if (rec.bookId.startsWith("smb:")) {
+                    val rest = rec.bookId.removePrefix("smb:")
+                    val remote = libraryBooksById[rec.bookId]
+                        ?: remoteByRel[rest]
+                        ?: remoteByRel[rec.folderPath]
+                    remote?.coverModel
+                        ?: remote?.coverRelativePath?.takeIf { it.isNotBlank() }?.let {
+                            com.rubooks.app.data.model.SmbCoverKey(it, remote.sourceId)
+                        }
+                } else {
+                    (localById[rec.bookId] ?: localByFolder[rec.folderPath])?.coverModel
+                }
+            }
+            resolver
+        }
+        PlaybackHistorySheet(
+            history = playbackHistory,
+            resolveCoverModel = historyCoverResolver,
+            onDismiss = { showHistorySheet = false },
+            onPlayRecord = { record ->
+                viewModel.playFromHistory(record) {
+                    showHistorySheet = false
+                    showFullPlayer = true
+                }
+            },
+            onDeleteRecord = viewModel::deleteHistoryItem,
+            onClearOlderThanDays = viewModel::clearHistoryOlderThanDays,
+            onClearAll = viewModel::clearAllHistory,
         )
     }
 

@@ -2398,4 +2398,90 @@ class RuBooksUnitTest {
         assertEquals(98000000L, parsed.apkSizeBytes)
         assertEquals("Auto-update support", parsed.releaseNotes)
     }
+
+    @Test
+    fun `settings export and import roundtrip preserves playbackHistory and remains backward compatible`() = runTest {
+        val srcStore = InMemoryPreferencesDataStore()
+        val srcSecrets = InMemoryServerSecretStore()
+        val srcRepo = SettingsRepository(
+            store = srcStore,
+            secretStore = srcSecrets,
+            defaultDownloadPathProvider = { "/storage/emulated/0/Download/RuBooks/Books" },
+            defaultWatchPathProvider = { "/storage/emulated/0/Download/RuBooks/WatchFolder" },
+            existingLocalDataChecker = { false },
+        )
+        srcRepo.completeOnboarding()
+
+        val history = listOf(
+            com.rubooks.app.data.library.BookProgressRecord(
+                bookId = "123456",
+                title = "Локальная книга",
+                author = "Иван Автор",
+                folderPath = "/storage/emulated/0/Audiobooks/Book1",
+                coverPath = null,
+                lastChapterIndex = 3,
+                lastPositionMs = 145_000L,
+                totalChapters = 18,
+                updatedAtMs = 1_700_000_000_000L,
+            ),
+            com.rubooks.app.data.library.BookProgressRecord(
+                bookId = "smb:lib_1:Fantasy\\Book2",
+                title = "Книга по Wi-Fi",
+                author = "Петр Чтец",
+                folderPath = "Fantasy\\Book2",
+                coverPath = null,
+                lastChapterIndex = 7,
+                lastPositionMs = 520_000L,
+                totalChapters = 24,
+                updatedAtMs = 1_700_000_500_000L,
+            ),
+        )
+
+        val exportedJson = srcRepo.exportSettingsToJson(
+            appVersionName = "1.39",
+            appVersionCode = 139,
+            playbackHistory = history,
+        )
+        assertTrue(exportedJson.contains("playbackHistory"))
+        assertTrue(exportedJson.contains("smb:lib_1:Fantasy\\\\Book2"))
+
+        val dstStore = InMemoryPreferencesDataStore()
+        val dstSecrets = InMemoryServerSecretStore()
+        val dstRepo = SettingsRepository(
+            store = dstStore,
+            secretStore = dstSecrets,
+            defaultDownloadPathProvider = { "/storage/emulated/0/Download/RuBooks/Books" },
+            defaultWatchPathProvider = { "/storage/emulated/0/Download/RuBooks/WatchFolder" },
+            existingLocalDataChecker = { false },
+        )
+
+        val summary = dstRepo.importSettingsFromJson(exportedJson).getOrThrow()
+        assertEquals(2, summary.historyCount)
+        assertEquals(listOf("smb:lib_1:Fantasy\\Book2", "123456"), summary.playbackHistory.map { it.bookId })
+        assertEquals(7, summary.playbackHistory[0].lastChapterIndex)
+        assertEquals(520_000L, summary.playbackHistory[0].lastPositionMs)
+
+        // Backward compatibility: backup without playbackHistory field
+        val legacyJson = """{"app":"RuBooks","formatVersion":1,"showCovers":true}"""
+        val legacySummary = dstRepo.importSettingsFromJson(legacyJson).getOrThrow()
+        assertEquals(0, legacySummary.historyCount)
+        assertTrue(legacySummary.playbackHistory.isEmpty())
+    }
+
+    @Test
+    fun `remapHistoryBookId updates library source id and keeps local or server ids`() {
+        val remap = mapOf("lib_old" to "lib_new")
+        assertEquals(
+            "smb:lib_new:Author\\Book",
+            SettingsRepository.remapHistoryBookId("smb:lib_old:Author\\Book", remap),
+        )
+        assertEquals(
+            "smb:Author\\Book",
+            SettingsRepository.remapHistoryBookId("smb:Author\\Book", remap),
+        )
+        assertEquals(
+            "654321",
+            SettingsRepository.remapHistoryBookId("654321", remap),
+        )
+    }
 }

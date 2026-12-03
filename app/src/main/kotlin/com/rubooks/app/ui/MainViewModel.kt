@@ -8,6 +8,7 @@ import androidx.lifecycle.viewModelScope
 import com.rubooks.app.BuildConfig
 import com.rubooks.app.RuBooksApp
 import com.rubooks.app.data.catalog.CatalogRawFields
+import com.rubooks.app.data.library.BookProgressRecord
 import com.rubooks.app.data.library.ManagedTorrentTaskRecord
 import com.rubooks.app.data.library.SavedSeederCheck
 import com.rubooks.app.data.torrents.ClientDiagnostics
@@ -123,6 +124,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _localBooks = MutableStateFlow<List<LocalBook>>(emptyList())
     val localBooks: StateFlow<List<LocalBook>> = _localBooks.asStateFlow()
 
+    private val _playbackHistory = MutableStateFlow<List<BookProgressRecord>>(emptyList())
+    val playbackHistory: StateFlow<List<BookProgressRecord>> = _playbackHistory.asStateFlow()
+
     private val _smbTestStatus = MutableStateFlow(SmbTestState())
     val smbTestStatus: StateFlow<SmbTestState> = _smbTestStatus.asStateFlow()
 
@@ -195,6 +199,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         refreshAll()
         viewModelScope.launch {
             _liveSeederChecks.value = container.userDatabase.getAllSeederChecks()
+        }
+        viewModelScope.launch {
+            refreshPlaybackHistory()
+            container.userDatabase.progressChanged.collect {
+                refreshPlaybackHistory()
+            }
         }
         container.torrentEngine.ensureStarted()
         observeActiveTorrentForStreaming()
@@ -796,7 +806,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun playRemoteServerBook(remote: RemoteServerBook) {
+    fun playRemoteServerBook(
+        remote: RemoteServerBook,
+        overrideChapterIndex: Int? = null,
+        overridePositionMs: Long? = null,
+    ) {
         if (remote.files.isEmpty()) {
             _messages.tryEmit("В этой папке нет аудиофайлов")
             return
@@ -819,6 +833,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     sizeBytes = file.sizeBytes,
                 )
             }
+            val targetChapter = overrideChapterIndex ?: saved?.lastChapterIndex ?: 0
+            val targetPos = overridePositionMs ?: saved?.lastPositionMs ?: 0L
             val book = LocalBook(
                 id = bookId,
                 title = remote.matchedTitle ?: remote.name,
@@ -829,10 +845,135 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     com.rubooks.app.data.model.SmbCoverKey(it, remote.sourceId)
                 },
                 chapters = chapters,
-                lastChapterIndex = (saved?.lastChapterIndex ?: 0).coerceIn(0, (chapters.size - 1).coerceAtLeast(0)),
-                lastPositionMs = saved?.lastPositionMs ?: 0L,
+                lastChapterIndex = targetChapter.coerceIn(0, (chapters.size - 1).coerceAtLeast(0)),
+                lastPositionMs = targetPos.coerceAtLeast(0L),
             )
             container.playerController.playLocalBook(book, book.lastChapterIndex, book.lastPositionMs)
+        }
+    }
+
+    fun refreshPlaybackHistory() {
+        viewModelScope.launch {
+            _playbackHistory.value = container.userDatabase.getPlaybackHistory()
+        }
+    }
+
+    fun playFromHistory(record: BookProgressRecord, onReady: () -> Unit = {}) {
+        viewModelScope.launch {
+            if (record.bookId.startsWith("smb:")) {
+                val rest = record.bookId.removePrefix("smb:")
+                val colonIdx = rest.indexOf(':')
+                val parsedSourceId = if (colonIdx > 0) rest.substring(0, colonIdx) else null
+                val parsedRelPath = if (colonIdx > 0) rest.substring(colonIdx + 1) else rest
+
+                val exactLibraryRemote = parsedSourceId?.let { srcId ->
+                    libraryStates.value[srcId]?.books?.firstOrNull { it.relativePath == parsedRelPath }
+                }
+                val exactHomeRemote = if (parsedSourceId == null) {
+                    remoteServerBooks.value.firstOrNull { it.relativePath == rest }
+                } else {
+                    null
+                }
+                val fallbackRemote = exactLibraryRemote
+                    ?: exactHomeRemote
+                    ?: remoteServerBooks.value.firstOrNull {
+                        it.relativePath == record.folderPath || it.relativePath == parsedRelPath
+                    }
+                    ?: libraryStates.value.values.asSequence()
+                        .flatMap { it.books.asSequence() }
+                        .firstOrNull { it.relativePath == record.folderPath || it.relativePath == parsedRelPath }
+
+                if (fallbackRemote != null) {
+                    playRemoteServerBook(
+                        remote = fallbackRemote,
+                        overrideChapterIndex = record.lastChapterIndex,
+                        overridePositionMs = record.lastPositionMs,
+                    )
+                    onReady()
+                    return@launch
+                }
+
+                val managedMatch = managedTasks.value.firstOrNull { task ->
+                    val matchesSource = parsedSourceId == null || task.serverId == parsedSourceId
+                    matchesSource && (
+                        task.smbRelativePath == record.folderPath ||
+                            task.smbRelativePath == parsedRelPath ||
+                            record.folderPath.endsWith(task.smbRelativePath.ifBlank { "\u0000" })
+                        )
+                }
+                if (managedMatch != null) {
+                    val res = container.torrentStorageManager.buildRemoteBookForTask(managedMatch.taskUid)
+                    if (res.isSuccess) {
+                        playRemoteServerBook(
+                            remote = res.getOrThrow(),
+                            overrideChapterIndex = record.lastChapterIndex,
+                            overridePositionMs = record.lastPositionMs,
+                        )
+                        onReady()
+                        return@launch
+                    }
+                }
+
+                _messages.tryEmit("Книга не найдена на сервере или в кэше. Подключитесь к Wi-Fi и обновите список")
+                return@launch
+            }
+
+            if (_localBooks.value.isEmpty()) {
+                val snap = container.settingsRepository.getSnapshot()
+                _localBooks.value = container.libraryScanner.scanBooks(
+                    extraFolders = snap.extraLibraryFolders.toList(),
+                    downloadFolderPath = snap.downloadFolderPath,
+                )
+            }
+            val currentLocal = _localBooks.value
+            val localMatch = currentLocal.firstOrNull {
+                it.id == record.bookId || it.folderPath == record.folderPath || it.matchedTopicId == record.bookId
+            } ?: currentLocal.firstOrNull {
+                record.title.isNotBlank() &&
+                    it.title.equals(record.title, ignoreCase = true) &&
+                    (record.author.isBlank() || it.author.equals(record.author, ignoreCase = true))
+            }
+
+            if (localMatch == null) {
+                _messages.tryEmit("Книга не найдена на устройстве")
+                return@launch
+            }
+            val chapterIdx = record.lastChapterIndex.coerceIn(0, (localMatch.chapters.size - 1).coerceAtLeast(0))
+            val posMs = record.lastPositionMs.coerceAtLeast(0L)
+            container.playerController.playLocalBook(
+                book = localMatch,
+                startChapter = chapterIdx,
+                startPositionMs = posMs,
+                autoPlay = true,
+            )
+            onReady()
+        }
+    }
+
+    fun deleteHistoryItem(bookId: String) {
+        viewModelScope.launch {
+            container.userDatabase.deleteProgressByBookId(bookId)
+        }
+    }
+
+    fun clearHistoryOlderThanDays(days: Int) {
+        viewModelScope.launch {
+            val cutoffMs = System.currentTimeMillis() - days.coerceAtLeast(1).toLong() * 24L * 60L * 60L * 1000L
+            val deleted = container.userDatabase.clearProgressOlderThan(cutoffMs)
+            if (deleted > 0) {
+                _messages.tryEmit("Удалено записей старше $days дн.: $deleted")
+            } else {
+                _messages.tryEmit("Нет записей старше $days дн.")
+            }
+        }
+    }
+
+    fun clearAllHistory() {
+        viewModelScope.launch {
+            val deleted = container.userDatabase.clearAllProgress()
+            if (deleted > 0) {
+                _messages.tryEmit("История прослушиваний очищена ($deleted)")
+            }
         }
     }
 
@@ -2343,9 +2484,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun exportSettingsToUri(uri: Uri) {
         viewModelScope.launch {
             runCatching {
+                val history = container.userDatabase.getPlaybackHistory()
                 val jsonText = container.settingsRepository.exportSettingsToJson(
                     appVersionName = BuildConfig.VERSION_NAME,
                     appVersionCode = BuildConfig.VERSION_CODE,
+                    playbackHistory = history,
                 )
                 withContext(Dispatchers.IO) {
                     getApplication<Application>().contentResolver.openOutputStream(uri)?.use { out ->
@@ -2353,8 +2496,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         out.flush()
                     } ?: error("Не удалось открыть файл для записи")
                 }
-            }.onSuccess {
-                _messages.tryEmit("Настройки экспортированы в JSON")
+                history.size
+            }.onSuccess { historyCount ->
+                val msg = if (historyCount > 0) {
+                    "Настройки и история ($historyCount) экспортированы в JSON"
+                } else {
+                    "Настройки экспортированы в JSON"
+                }
+                _messages.tryEmit(msg)
             }.onFailure { err ->
                 _messages.tryEmit("Ошибка экспорта настроек: ${err.message}")
             }
@@ -2369,17 +2518,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         input.readBytes().toString(Charsets.UTF_8)
                     } ?: error("Не удалось прочитать выбранный файл")
                 }
-                container.settingsRepository.importSettingsFromJson(rawJson).getOrThrow()
+                val summary = container.settingsRepository.importSettingsFromJson(rawJson).getOrThrow()
+                if (summary.playbackHistory.isNotEmpty()) {
+                    container.userDatabase.importPlaybackProgress(summary.playbackHistory)
+                }
+                summary
             }.onSuccess { summary ->
                 val updated = container.settingsRepository.getSnapshot()
                 container.playerController.setPlaybackSpeed(updated.playbackSpeed)
                 _onboardingReopened.value = false
                 refreshLibrary()
+                refreshPlaybackHistory()
                 container.homeServerManager.onActiveServerChanged()
                 val srvPart = if (summary.serverCount > 0) "серверов: ${summary.serverCount}" else "без серверов"
                 val libPart = if (summary.libraryCount > 0) ", библиотек: ${summary.libraryCount}" else ""
                 val foldersPart = if (summary.extraFolderCount > 0) ", доп. папок: ${summary.extraFolderCount}" else ""
-                _messages.tryEmit("Настройки импортированы ($srvPart$libPart$foldersPart)")
+                val historyPart = if (summary.historyCount > 0) ", история: ${summary.historyCount}" else ""
+                _messages.tryEmit("Настройки импортированы ($srvPart$libPart$foldersPart$historyPart)")
             }.onFailure { err ->
                 _messages.tryEmit("Ошибка импорта настроек: ${err.message}")
             }
