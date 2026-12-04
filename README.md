@@ -9,7 +9,7 @@
 Android-приложение (Android 11+) для поиска, скачивания и прослушивания аудиокниг с оффлайн-базой каталога, встроенным потоковым торрент-движком, полноэкранным аудиоплеером, поддержкой нескольких торрент-серверов и сетевых аудиобиблиотек («Полок») по SMB.
 
 > [!NOTE]
-> Оффлайн-база каталога (`rubooks_catalog.db`, **104 073** записей / **104 007** подробных карточек) и архивы обложек (**`covers.db`** 240 px ~366 МБ или альтернативный **`covers_400q25.db`** HiRes 400 px ~1003 МБ, **75 937** обложек) размещаются в постоянном релизе [**`BASE`**](https://github.com/SaidAuita/RuBooks/releases/tag/BASE), а ежемесячные и 6-месячные кумулятивные дельты — в [**`UPDATES`**](https://github.com/SaidAuita/RuBooks/releases/tag/UPDATES) и автоматически проверяются/объединяются прямо внутри приложения. Приложение полностью работает и без удалённого сервера.
+> Базовая оффлайн-база каталога `BASE` ([`rubooks_catalog.db`](https://github.com/SaidAuita/RuBooks/releases/tag/BASE), **104 073** записей / **104 007** карточек и **75 937** обложек в `covers.db` 240 px / `covers_400q25.db` HiRes 400 px) автоматически пополняется новыми книгами через [**`UPDATES`**](https://github.com/SaidAuita/RuBooks/releases/tag/UPDATES). В шапке «Каталога» выводится реальное общее количество записей базы (с подсказкой, сколько из них доступны со ссылкой `magnet` под текущим фильтром). Приложение полностью работает и без удалённого сервера.
 
 ---
 
@@ -18,21 +18,27 @@ Android-приложение (Android 11+) для поиска, скачиван
 <table>
   <tr>
     <td align="center"><img src="docs/screenshots/01_catalog.png" width="210" alt="Каталог"/><br/><sub><b>Каталог и поиск</b></sub></td>
+    <td align="center"><img src="docs/screenshots/15_categories_picker.png" width="210" alt="Список жанров"/><br/><sub><b>Список жанров</b></sub></td>
+    <td align="center"><img src="docs/screenshots/16_categories_edit.png" width="210" alt="Настройка видимости жанров"/><br/><sub><b>Выбор нужных жанров</b></sub></td>
     <td align="center"><img src="docs/screenshots/02_book_detail.png" width="210" alt="Карточка книги и сиды"/><br/><sub><b>Карточка и отправка на сервер</b></sub></td>
+  </tr>
+  <tr>
     <td align="center"><img src="docs/screenshots/11_book_managed_dispatch.png" width="210" alt="Статус раздачи на сервере"/><br/><sub><b>Активная раздача на сервере</b></sub></td>
     <td align="center"><img src="docs/screenshots/08_downloads_managed.png" width="210" alt="Загрузки и раздача по SMB"/><br/><sub><b>Загрузки и SMB-стриминг</b></sub></td>
-  </tr>
-  <tr>
     <td align="center"><img src="docs/screenshots/03_library.png" width="210" alt="Мои книги на телефоне"/><br/><sub><b>Мои книги (Телефон)</b></sub></td>
     <td align="center"><img src="docs/screenshots/13_library_smb.png" width="210" alt="Библиотека сервера и привязка"/><br/><sub><b>Библиотека сервера и ∞</b></sub></td>
-    <td align="center"><img src="docs/screenshots/12_link_torrent_dialog.png" width="210" alt="Привязка книги к раздаче"/><br/><sub><b>Привязка к раздаче</b></sub></td>
-    <td align="center"><img src="docs/screenshots/04_player.png" width="210" alt="Плеер"/><br/><sub><b>Аудиоплеер</b></sub></td>
   </tr>
   <tr>
+    <td align="center"><img src="docs/screenshots/12_link_torrent_dialog.png" width="210" alt="Привязка книги к раздаче"/><br/><sub><b>Привязка к раздаче</b></sub></td>
+    <td align="center"><img src="docs/screenshots/04_player.png" width="210" alt="Плеер"/><br/><sub><b>Аудиоплеер</b></sub></td>
     <td align="center"><img src="docs/screenshots/14_playback_history.png" width="210" alt="История прослушиваний"/><br/><sub><b>История прослушиваний</b></sub></td>
-    <td align="center"><img src="docs/screenshots/05_settings_home.png" width="210" alt="Настройки"/><br/><sub><b>Настройки (v1.52)</b></sub></td>
+    <td align="center"><img src="docs/screenshots/05_settings_home.png" width="210" alt="Настройки"/><br/><sub><b>Настройки</b></sub></td>
+  </tr>
+  <tr>
     <td align="center"><img src="docs/screenshots/09_torrent_storage_servers.png" width="210" alt="Локации qBittorrent и Synology"/><br/><sub><b>Локации и восстановление</b></sub></td>
     <td align="center"><img src="docs/screenshots/10_torrent_storage_folders.png" width="210" alt="Конструктор шаблона папок"/><br/><sub><b>Конструктор папок</b></sub></td>
+    <td></td>
+    <td></td>
   </tr>
 </table>
 
@@ -51,7 +57,10 @@ Android-приложение (Android 11+) для поиска, скачиван
 
 ---
 
-## Что нового (к v1.54)
+## Что нового (к v1.55)
+
+* **Реальный счётчик книг в шапке Каталога (`v1.55`)**:
+  * в заголовке «Каталога» теперь отображается реальное общее число книг в локальной базе (`stats.totalBooks`, с учётом всех патчей `UPDATES`), а под фильтрами — уточнение, сколько из них имеют `magnet`-ссылку (`С magnet-ссылкой: N из M • показано 120`);
 
 * **Мгновенное открытие и сортировка каталога (`v1.54`)**:
   * добавлена индексированная колонка `origin_minutes` (`idx_rubooks_origin`, `idx_rubooks_cat_origin`) с автоматическим одноразовым обновлением базы при первом открытии и поддержанием при каждом патче `UPDATES`, а также пропуск повторного `SELECT COUNT(*)` — сортировка «По дате раздачи» работает за миллисекунды вместо нескольких секунд;
@@ -166,8 +175,8 @@ Android-приложение (Android 11+) для поиска, скачиван
 ## Установка и первый запуск
 
 ### Шаг 1. Установка APK на телефон
-1. Откройте раздел [Releases](https://github.com/SaidAuita/RuBooks/releases) и скачайте **`RuBooks-v1.54.apk`**.
-2. Установите `.apk` (разрешив установку из браузера / «Файлов», если потребуется). *(Если стояла старая debug-сборка `<= v1.18`, сначала экспортируйте настройки в JSON, удалите старую версию и установите `v1.54`. Начиная с `v1.38`, следующие версии можно проверять и устанавливать прямо внутри приложения через **Настройки → О приложении**.)*
+1. Откройте раздел [Releases](https://github.com/SaidAuita/RuBooks/releases) и скачайте **`RuBooks-v1.55.apk`**.
+2. Установите `.apk` (разрешив установку из браузера / «Файлов», если потребуется). *(Если стояла старая debug-сборка `<= v1.18`, сначала экспортируйте настройки в JSON, удалите старую версию и установите `v1.55`. Начиная с `v1.38`, следующие версии можно проверять и устанавливать прямо внутри приложения через **Настройки → О приложении**.)*
 3. При первом запуске откроется **Мастер первоначальной настройки**:
    * выберите папку загрузок и при желании добавьте дополнительные папки с аудиокнигами;
    * выберите режим: **«Без сервера — только телефон»** (по умолчанию) или подключите домашний/рабочий NAS/ПК по SMB (можно пропустить и настроить позже);

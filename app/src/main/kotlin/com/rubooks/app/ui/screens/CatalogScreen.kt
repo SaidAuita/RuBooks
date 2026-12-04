@@ -313,12 +313,19 @@ fun CatalogScreen(
         }
 
         if (stats.dbPath != null && (query.isNotBlank() || selectedCategory != null || books.size < totalFilteredCount)) {
-            Text(
-                text = if (books.size < totalFilteredCount) {
+            val isUnfilteredMagnetSubset = query.isBlank() &&
+                selectedCategory == null &&
+                stats.totalBooks > totalFilteredCount
+            val summaryText = when {
+                isUnfilteredMagnetSubset && books.size < totalFilteredCount ->
+                    "С magnet-ссылкой: $totalFilteredCount из ${stats.totalBooks} • показано ${books.size}"
+                books.size < totalFilteredCount ->
                     "Найдено: $totalFilteredCount • показано ${books.size}"
-                } else {
+                else ->
                     "Найдено: $totalFilteredCount"
-                },
+            }
+            Text(
+                text = summaryText,
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(horizontal = 18.dp, vertical = 2.dp),

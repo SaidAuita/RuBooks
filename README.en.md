@@ -9,7 +9,7 @@
 An Android application (Android 11+) for searching, downloading, and listening to audiobooks featuring an offline catalog database, an embedded streaming torrent engine, a full-screen audio player, multi-server torrent routing, and read-only SMB network libraries ("Shelves").
 
 > [!NOTE]
-> The offline catalog database (`rubooks_catalog.db`, **104,073** entries / **104,007** detailed cards) and cover archives (**`covers.db`** 240 px ~366 MB or optional **`covers_400q25.db`** HiRes 400 px ~1003 MB, **75,937** covers) are hosted in the persistent [**`BASE`**](https://github.com/SaidAuita/RuBooks/releases/tag/BASE) release, while monthly and 6-month cumulative deltas live in [**`UPDATES`**](https://github.com/SaidAuita/RuBooks/releases/tag/UPDATES) and are automatically checked and merged inside the app. The app also works completely standalone without any remote server.
+> The offline catalog base `BASE` ([`rubooks_catalog.db`](https://github.com/SaidAuita/RuBooks/releases/tag/BASE), **104,073** entries / **104,007** cards and **75,937** covers in `covers.db` 240 px / `covers_400q25.db` HiRes 400 px) receives incremental updates from [**`UPDATES`**](https://github.com/SaidAuita/RuBooks/releases/tag/UPDATES) directly inside the app. The **Catalog** header shows the real total record count in your local DB (while the summary line clarifies how many have `magnet` links under the active filter). The app also works completely standalone without any remote server.
 
 ---
 
@@ -18,21 +18,27 @@ An Android application (Android 11+) for searching, downloading, and listening t
 <table>
   <tr>
     <td align="center"><img src="docs/screenshots/01_catalog.png" width="210" alt="Catalog"/><br/><sub><b>Catalog & Search</b></sub></td>
+    <td align="center"><img src="docs/screenshots/15_categories_picker.png" width="210" alt="Category Picker"/><br/><sub><b>Genre Filter List</b></sub></td>
+    <td align="center"><img src="docs/screenshots/16_categories_edit.png" width="210" alt="Genre Visibility Edit"/><br/><sub><b>Custom Genre Visibility</b></sub></td>
     <td align="center"><img src="docs/screenshots/02_book_detail.png" width="210" alt="Book details and server dispatch"/><br/><sub><b>Book Card & Server Dispatch</b></sub></td>
+  </tr>
+  <tr>
     <td align="center"><img src="docs/screenshots/11_book_managed_dispatch.png" width="210" alt="Live server seeding status"/><br/><sub><b>Live Seeding Status</b></sub></td>
     <td align="center"><img src="docs/screenshots/08_downloads_managed.png" width="210" alt="Downloads and SMB streaming"/><br/><sub><b>Downloads & SMB Streaming</b></sub></td>
-  </tr>
-  <tr>
     <td align="center"><img src="docs/screenshots/03_library.png" width="210" alt="My Books on Phone"/><br/><sub><b>My Books (Phone)</b></sub></td>
     <td align="center"><img src="docs/screenshots/13_library_smb.png" width="210" alt="Server library and linking"/><br/><sub><b>Server Library & ∞ Link</b></sub></td>
-    <td align="center"><img src="docs/screenshots/12_link_torrent_dialog.png" width="210" alt="Link folder to catalog torrent"/><br/><sub><b>Link Folder to Torrent</b></sub></td>
-    <td align="center"><img src="docs/screenshots/04_player.png" width="210" alt="Audio Player"/><br/><sub><b>Audio Player</b></sub></td>
   </tr>
   <tr>
+    <td align="center"><img src="docs/screenshots/12_link_torrent_dialog.png" width="210" alt="Link folder to catalog torrent"/><br/><sub><b>Link Folder to Torrent</b></sub></td>
+    <td align="center"><img src="docs/screenshots/04_player.png" width="210" alt="Audio Player"/><br/><sub><b>Audio Player</b></sub></td>
     <td align="center"><img src="docs/screenshots/14_playback_history.png" width="210" alt="Playback History"/><br/><sub><b>Playback History</b></sub></td>
-    <td align="center"><img src="docs/screenshots/05_settings_home.png" width="210" alt="Settings"/><br/><sub><b>Settings (v1.52)</b></sub></td>
+    <td align="center"><img src="docs/screenshots/05_settings_home.png" width="210" alt="Settings"/><br/><sub><b>Settings</b></sub></td>
+  </tr>
+  <tr>
     <td align="center"><img src="docs/screenshots/09_torrent_storage_servers.png" width="210" alt="qBittorrent and Synology locations"/><br/><sub><b>Locations & Seed Recovery</b></sub></td>
     <td align="center"><img src="docs/screenshots/10_torrent_storage_folders.png" width="210" alt="Folder template builder"/><br/><sub><b>Folder Template Builder</b></sub></td>
+    <td></td>
+    <td></td>
   </tr>
 </table>
 
@@ -51,7 +57,10 @@ To avoid typing IP addresses, UNC paths, and templates on a phone keyboard:
 
 ---
 
-## What's New (in v1.54)
+## What's New (in v1.55)
+
+* **Accurate Catalog Total Counter (`v1.55`)**:
+  * the **Catalog** top bar now shows the real total number of entries in your local database (`stats.totalBooks`), while the summary line clarifies how many have `magnet` links under the active filter;
 
 * **Instant Catalog Startup & Recency Sorting (`v1.54`)**:
   * added indexed `origin_minutes` (`idx_rubooks_origin`, `idx_rubooks_cat_origin`) on `cached_topics` (upgraded once on writable DBs and updated incrementally on delta patches) plus reused `knownTotalCount`, speeding up **Recent** sorting from several seconds to milliseconds;
@@ -92,7 +101,7 @@ To avoid typing IP addresses, UNC paths, and templates on a phone keyboard:
 
 ## Installation & Quick Start
 
-1. Download **`RuBooks-v1.54.apk`** from [GitHub Releases](https://github.com/SaidAuita/RuBooks/releases) and install it on Android 11+ (built-in updater in **Settings → About** handles subsequent updates automatically).
+1. Download **`RuBooks-v1.55.apk`** from [GitHub Releases](https://github.com/SaidAuita/RuBooks/releases) and install it on Android 11+ (built-in updater in **Settings → About** handles subsequent updates automatically).
 2. Run the initial setup wizard to pick your download folder and optionally connect a server or use **Phone only** mode.
 3. On the **Catalog** tab, download **`Catalog DB + Covers`** (or DB only) directly from Releases, or import `.db` files manually via USB/SMB.
 

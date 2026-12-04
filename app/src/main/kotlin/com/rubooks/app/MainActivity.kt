@@ -396,7 +396,7 @@ private fun RuBooksRoot(viewModel: MainViewModel) {
                     actions = {
                         if (selectedTab == 0 && stats.dbPath != null) {
                             val numFmt = java.text.NumberFormat.getIntegerInstance(java.util.Locale("ru", "RU"))
-                            val baseTotal = if (stats.withMagnet > 0) stats.withMagnet else stats.totalBooks
+                            val baseTotal = if (stats.totalBooks > 0) stats.totalBooks else stats.withMagnet
                             val totalStr = numFmt.format(baseTotal)
                             val hasFilter = query.isNotBlank() || !selectedCategory.isNullOrBlank()
                             val countText = when {
