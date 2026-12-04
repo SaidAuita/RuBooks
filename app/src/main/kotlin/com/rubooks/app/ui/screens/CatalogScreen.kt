@@ -2,8 +2,10 @@ package com.rubooks.app.ui.screens
 
 import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -16,11 +18,13 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -33,6 +37,7 @@ import androidx.compose.material.icons.rounded.Clear
 import androidx.compose.material.icons.rounded.CloudDownload
 import androidx.compose.material.icons.rounded.CloudUpload
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -44,6 +49,8 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -70,6 +77,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.SpanStyle
@@ -80,6 +88,8 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import com.rubooks.app.data.library.ManagedTorrentTaskRecord
 import com.rubooks.app.data.library.SavedSeederCheck
 import com.rubooks.app.data.model.CatalogBook
@@ -111,6 +121,7 @@ fun CatalogScreen(
     downloadState: CatalogDownloadState,
     query: String,
     selectedCategory: String?,
+    hiddenCategories: Set<String> = emptySet(),
     sortOrder: SortOrder,
     sortAscending: Boolean,
     searchScope: CatalogSearchScope = CatalogSearchScope.ALL,
@@ -127,6 +138,7 @@ fun CatalogScreen(
     onQueryChange: (String) -> Unit,
     onSearchScopeChange: (CatalogSearchScope) -> Unit = {},
     onCategorySelected: (String?) -> Unit,
+    onToggleCategoryVisibility: (String) -> Unit = {},
     onSortChange: (SortOrder) -> Unit,
     onToggleSortDirection: () -> Unit,
     onLoadMore: () -> Unit = {},
@@ -227,26 +239,18 @@ fun CatalogScreen(
                         )
                     },
                 )
-                DropdownMenu(
-                    expanded = showCategoryMenu,
-                    onDismissRequest = { showCategoryMenu = false },
-                ) {
-                    DropdownMenuItem(
-                        text = { Text("Все жанры (${stats.totalBooks})") },
-                        onClick = {
-                            onCategorySelected(null)
+                if (showCategoryMenu) {
+                    CategoryPickerDialog(
+                        categories = stats.categories,
+                        selectedCategory = selectedCategory,
+                        hiddenCategories = hiddenCategories,
+                        onSelectCategory = { cat ->
+                            onCategorySelected(cat)
                             showCategoryMenu = false
                         },
+                        onToggleCategoryVisibility = onToggleCategoryVisibility,
+                        onDismiss = { showCategoryMenu = false },
                     )
-                    stats.categories.forEach { cat ->
-                        DropdownMenuItem(
-                            text = { Text(CatalogCategoryHelper.formatDisplayName(cat)) },
-                            onClick = {
-                                onCategorySelected(cat)
-                                showCategoryMenu = false
-                            },
-                        )
-                    }
                 }
             }
             Box {
@@ -1473,5 +1477,197 @@ fun BookDetailSheet(
                 }
             },
         )
+    }
+}
+
+private data class CategoryDialogEntry(
+    val rawValue: String,
+    val displayLabel: String,
+    val isVisible: Boolean,
+)
+
+@Composable
+private fun CategoryPickerDialog(
+    categories: List<String>,
+    selectedCategory: String?,
+    hiddenCategories: Set<String>,
+    onSelectCategory: (String?) -> Unit,
+    onToggleCategoryVisibility: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var isEditMode by remember { mutableStateOf(false) }
+    val totalCount = categories.size
+    val visibleCount = remember(categories, hiddenCategories) {
+        categories.count { it !in hiddenCategories }
+    }
+    val displayedEntries = remember(categories, hiddenCategories, isEditMode) {
+        categories.mapNotNull { raw ->
+            val isVisible = raw !in hiddenCategories
+            if (isEditMode || isVisible) {
+                CategoryDialogEntry(
+                    rawValue = raw,
+                    displayLabel = CatalogCategoryHelper.formatDisplayName(raw),
+                    isVisible = isVisible,
+                )
+            } else {
+                null
+            }
+        }
+    }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false,
+        ),
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black.copy(alpha = 0.55f))
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = onDismiss,
+                )
+                .systemBarsPadding()
+                .padding(vertical = 18.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth(0.81f)
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = {},
+                    ),
+                shape = RoundedCornerShape(13.dp),
+                color = Color(0xFF242424),
+                contentColor = Color(0xFFE2E2E2),
+                tonalElevation = 0.dp,
+                shadowElevation = 6.dp,
+            ) {
+                LazyColumn(
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    item(key = "__all__") {
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            val headerBg = if (selectedCategory == null && !isEditMode) {
+                                Color(0xFF343434)
+                            } else {
+                                Color.Transparent
+                            }
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .background(headerBg)
+                                    .clickable {
+                                        if (isEditMode) {
+                                            isEditMode = false
+                                        } else {
+                                            onSelectCategory(null)
+                                        }
+                                    }
+                                    .padding(start = 18.dp, end = 10.dp, top = 7.dp, bottom = 7.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = buildAnnotatedString {
+                                        append("Все жанры $visibleCount ")
+                                        withStyle(SpanStyle(color = Color(0xFFA0A0A0))) {
+                                            append("($totalCount)")
+                                        }
+                                    },
+                                    style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
+                                    color = Color(0xFFE2E2E2),
+                                    textAlign = TextAlign.Start,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .padding(vertical = 4.dp),
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .clip(CircleShape)
+                                        .background(if (isEditMode) Color(0xFF343434) else Color.Transparent)
+                                        .clickable { isEditMode = !isEditMode }
+                                        .padding(8.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Icon(
+                                        imageVector = if (isEditMode) Icons.Rounded.Check else Icons.Rounded.Edit,
+                                        contentDescription = if (isEditMode) "Готово" else "Редактировать список жанров",
+                                        tint = if (isEditMode) Color(0xFFE2E2E2) else Color(0xFFA0A0A0),
+                                        modifier = Modifier.size(20.dp),
+                                    )
+                                }
+                            }
+                            if (displayedEntries.isNotEmpty()) {
+                                HorizontalDivider(
+                                    thickness = 1.dp,
+                                    color = Color(0xFF414141),
+                                )
+                            }
+                        }
+                    }
+
+                    items(
+                        count = displayedEntries.size,
+                        key = { idx -> displayedEntries[idx].rawValue },
+                    ) { index ->
+                        val entry = displayedEntries[index]
+                        val isSelected = !isEditMode && entry.rawValue == selectedCategory
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .background(if (isSelected) Color(0xFF343434) else Color.Transparent)
+                                    .clickable {
+                                        if (isEditMode) {
+                                            onToggleCategoryVisibility(entry.rawValue)
+                                        } else {
+                                            onSelectCategory(entry.rawValue)
+                                        }
+                                    }
+                                    .padding(
+                                        start = 18.dp,
+                                        end = if (isEditMode) 8.dp else 18.dp,
+                                        top = 11.dp,
+                                        bottom = 11.dp,
+                                    ),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = entry.displayLabel,
+                                    style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
+                                    color = if (isEditMode && !entry.isVisible) Color(0xFFA0A0A0) else Color(0xFFE2E2E2),
+                                    textAlign = TextAlign.Start,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                if (isEditMode) {
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Checkbox(
+                                        checked = entry.isVisible,
+                                        onCheckedChange = { onToggleCategoryVisibility(entry.rawValue) },
+                                        colors = CheckboxDefaults.colors(
+                                            checkedColor = Color(0xFF343434),
+                                            uncheckedColor = Color(0xFFA0A0A0),
+                                            checkmarkColor = Color(0xFFE2E2E2),
+                                        ),
+                                    )
+                                }
+                            }
+                            if (index < displayedEntries.lastIndex) {
+                                HorizontalDivider(
+                                    thickness = 1.dp,
+                                    color = Color(0xFF414141),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 }

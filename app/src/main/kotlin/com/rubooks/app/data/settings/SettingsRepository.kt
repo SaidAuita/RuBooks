@@ -165,6 +165,7 @@ data class AppSettings(
     val serverSortAscending: Boolean = false,
     val serverOnlyFolders: Boolean = false,
     val catalogSelectedCategory: String? = null,
+    val catalogHiddenCategories: Set<String> = emptySet(),
     val catalogOnlyWithMagnet: Boolean = true,
     val catalogOnlyWithCover: Boolean = false,
     val catalogSortOrder: SortOrder = SortOrder.RECENT,
@@ -507,6 +508,7 @@ data class SettingsBackup(
     val serverSortAscending: Boolean = false,
     val serverOnlyFolders: Boolean = false,
     val catalogSelectedCategory: String? = null,
+    val catalogHiddenCategories: List<String> = emptyList(),
     val catalogOnlyWithMagnet: Boolean = true,
     val catalogOnlyWithCover: Boolean = false,
     val catalogSortOrder: String = SortOrder.RECENT.name,
@@ -602,6 +604,7 @@ class SettingsRepository internal constructor(
         val SERVER_SORT_ASCENDING = booleanPreferencesKey("server_sort_ascending")
         val SERVER_ONLY_FOLDERS = booleanPreferencesKey("server_only_folders")
         val CATALOG_SELECTED_CATEGORY = stringPreferencesKey("catalog_selected_category")
+        val CATALOG_HIDDEN_CATEGORIES = stringSetPreferencesKey("catalog_hidden_categories")
         val CATALOG_ONLY_WITH_MAGNET = booleanPreferencesKey("catalog_only_with_magnet")
         val CATALOG_ONLY_WITH_COVER = booleanPreferencesKey("catalog_only_with_cover")
         val CATALOG_SORT_ORDER = stringPreferencesKey("catalog_sort_order")
@@ -812,6 +815,7 @@ class SettingsRepository internal constructor(
             serverSortAscending = prefs[Keys.SERVER_SORT_ASCENDING] ?: false,
             serverOnlyFolders = prefs[Keys.SERVER_ONLY_FOLDERS] ?: false,
             catalogSelectedCategory = prefs[Keys.CATALOG_SELECTED_CATEGORY]?.takeIf { it.isNotBlank() },
+            catalogHiddenCategories = prefs[Keys.CATALOG_HIDDEN_CATEGORIES] ?: emptySet(),
             catalogOnlyWithMagnet = prefs[Keys.CATALOG_ONLY_WITH_MAGNET] ?: true,
             catalogOnlyWithCover = prefs[Keys.CATALOG_ONLY_WITH_COVER] ?: false,
             catalogSortOrder = runCatching {
@@ -1552,6 +1556,13 @@ class SettingsRepository internal constructor(
         }
     }
 
+    suspend fun setCatalogHiddenCategories(hiddenCategories: Set<String>) {
+        ensureInitialized()
+        store.edit { prefs ->
+            prefs[Keys.CATALOG_HIDDEN_CATEGORIES] = hiddenCategories.filter { it.isNotBlank() }.toSet()
+        }
+    }
+
     suspend fun setAutoSwitchServersByNetwork(enabled: Boolean) {
         ensureInitialized()
         store.edit { it[Keys.AUTO_SWITCH_SERVERS_BY_NETWORK] = enabled }
@@ -1672,6 +1683,7 @@ class SettingsRepository internal constructor(
             serverSortAscending = snap.serverSortAscending,
             serverOnlyFolders = snap.serverOnlyFolders,
             catalogSelectedCategory = snap.catalogSelectedCategory,
+            catalogHiddenCategories = snap.catalogHiddenCategories.sorted(),
             catalogOnlyWithMagnet = snap.catalogOnlyWithMagnet,
             catalogOnlyWithCover = snap.catalogOnlyWithCover,
             catalogSortOrder = snap.catalogSortOrder.name,
@@ -1882,6 +1894,7 @@ class SettingsRepository internal constructor(
                 prefs[Keys.SERVER_SORT_ASCENDING] = backup.serverSortAscending
                 prefs[Keys.SERVER_ONLY_FOLDERS] = backup.serverOnlyFolders
                 prefs[Keys.CATALOG_SELECTED_CATEGORY] = backup.catalogSelectedCategory.orEmpty()
+                prefs[Keys.CATALOG_HIDDEN_CATEGORIES] = backup.catalogHiddenCategories.filter { it.isNotBlank() }.toSet()
                 prefs[Keys.CATALOG_ONLY_WITH_MAGNET] = backup.catalogOnlyWithMagnet
                 prefs[Keys.CATALOG_ONLY_WITH_COVER] = backup.catalogOnlyWithCover
                 prefs[Keys.CATALOG_SORT_ORDER] = catalogSortOrder.name

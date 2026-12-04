@@ -51,7 +51,13 @@ To avoid typing IP addresses, UNC paths, and templates on a phone keyboard:
 
 ---
 
-## What's New (in v1.53)
+## What's New (in v1.54)
+
+* **Instant Catalog Startup & Recency Sorting (`v1.54`)**:
+  * added indexed `origin_minutes` (`idx_rubooks_origin`, `idx_rubooks_cat_origin`) on `cached_topics` (upgraded once on writable DBs and updated incrementally on delta patches) plus reused `knownTotalCount`, speeding up **Recent** sorting from several seconds to milliseconds;
+* **Minimal Dark Genre Picker & Custom Genre Visibility (`v1.54`)**:
+  * redesigned the category picker as a centered flat dark list (`#242424` / `#343434` / `#414141`, ~81% width, `13 dp` radius, full line wrapping, full Android Accessibility font-scale compliance with no hardcoded `sp`);
+  * header **`Все жанры <shown> (<total>)`** with an Edit icon lets you check/uncheck which genres appear in the list (persisted in settings and JSON backup).
 
 * **Dynamic Torrent Age & Scrape-Time-Aware Recency Sorting (`v1.53`)**:
   * relative release age (**`Раздача: ...`**) and **Recent** sorting now compute actual elapsed time from each topic's scrape timestamp (`details_updated_at`) to the **current time**, so fresh torrents age dynamically instead of freezing at parse time;
@@ -86,7 +92,7 @@ To avoid typing IP addresses, UNC paths, and templates on a phone keyboard:
 
 ## Installation & Quick Start
 
-1. Download **`RuBooks-v1.53.apk`** from [GitHub Releases](https://github.com/SaidAuita/RuBooks/releases) and install it on Android 11+ (built-in updater in **Settings → About** handles subsequent updates automatically).
+1. Download **`RuBooks-v1.54.apk`** from [GitHub Releases](https://github.com/SaidAuita/RuBooks/releases) and install it on Android 11+ (built-in updater in **Settings → About** handles subsequent updates automatically).
 2. Run the initial setup wizard to pick your download folder and optionally connect a server or use **Phone only** mode.
 3. On the **Catalog** tab, download **`Catalog DB + Covers`** (or DB only) directly from Releases, or import `.db` files manually via USB/SMB.
 

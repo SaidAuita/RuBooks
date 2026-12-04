@@ -235,6 +235,26 @@ class RuBooksUnitTest {
         )
         assertTrue(recentOriginDesc.contains("d.details_updated_at"))
         assertTrue(recentOriginDesc.contains("END DESC, ("))
+        assertEquals(
+            "c.origin_minutes DESC, CAST(c.topic_id AS INTEGER) DESC",
+            CatalogRepository.buildOrderSql(
+                SortOrder.RECENT,
+                sortAscending = false,
+                hasDetailsTable = true,
+                hasDetailsUpdatedAt = true,
+                hasOriginMinutes = true,
+            ),
+        )
+        val recentIndexedAsc = CatalogRepository.buildOrderSql(
+            SortOrder.RECENT,
+            sortAscending = true,
+            hasDetailsTable = true,
+            hasDetailsUpdatedAt = true,
+            hasOriginMinutes = true,
+        )
+        assertTrue(recentIndexedAsc.contains("c.origin_minutes ASC"))
+        assertEquals(29_936_633L, CatalogRepository.computeOriginMinutes("33 мин.", 1_796_200_000_000L))
+        assertEquals(0L, CatalogRepository.computeOriginMinutes("21-Май-05", 1_796_200_000_000L))
         val perfAsc = CatalogRepository.buildOrderSql(SortOrder.PERFORMER, sortAscending = true)
         assertTrue(perfAsc.contains("COALESCE(d.performer, '') COLLATE NOCASE ASC"))
         assertTrue(perfAsc.contains("CAST(c.topic_id AS INTEGER) DESC"))
@@ -2920,6 +2940,7 @@ class RuBooksUnitTest {
         assertFalse(initial.catalogOnlyWithCover)
         assertEquals(com.rubooks.app.data.model.CatalogSearchScope.ALL, initial.catalogSearchScope)
         assertNull(initial.catalogSelectedCategory)
+        assertTrue(initial.catalogHiddenCategories.isEmpty())
 
         repo.setCatalogFilterPreferences(
             selectedCategory = "Фантастика",
@@ -2929,6 +2950,7 @@ class RuBooksUnitTest {
             sortAscending = true,
             searchScope = com.rubooks.app.data.model.CatalogSearchScope.PERFORMER,
         )
+        repo.setCatalogHiddenCategories(setOf("Ислам", "Бизнес"))
         val updated = repo.getSnapshot()
         assertEquals("Фантастика", updated.catalogSelectedCategory)
         assertFalse(updated.catalogOnlyWithMagnet)
@@ -2936,6 +2958,7 @@ class RuBooksUnitTest {
         assertEquals(SortOrder.SIZE, updated.catalogSortOrder)
         assertTrue(updated.catalogSortAscending)
         assertEquals(com.rubooks.app.data.model.CatalogSearchScope.PERFORMER, updated.catalogSearchScope)
+        assertEquals(setOf("Ислам", "Бизнес"), updated.catalogHiddenCategories)
 
         val repo2 = SettingsRepository(
             store = store,
@@ -2951,6 +2974,7 @@ class RuBooksUnitTest {
         assertEquals(SortOrder.SIZE, restored.catalogSortOrder)
         assertTrue(restored.catalogSortAscending)
         assertEquals(com.rubooks.app.data.model.CatalogSearchScope.PERFORMER, restored.catalogSearchScope)
+        assertEquals(setOf("Ислам", "Бизнес"), restored.catalogHiddenCategories)
     }
 
     @Test

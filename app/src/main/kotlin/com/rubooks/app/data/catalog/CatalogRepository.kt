@@ -46,6 +46,7 @@ class CatalogRepository(private val context: Context) {
     private var activeCoversDbFile: File? = null
     private var hasDetailsTable: Boolean = false
     private var hasDetailsUpdatedAt: Boolean = false
+    private var hasOriginMinutes: Boolean = false
     private var hasMetaTable: Boolean = false
     private var lastError: String? = null
     @Volatile
@@ -266,6 +267,25 @@ class CatalogRepository(private val context: Context) {
             )
             hasDetailsTable = checkTableExists(opened, "topic_details")
             hasDetailsUpdatedAt = hasDetailsTable && checkColumnExists(opened, "topic_details", "details_updated_at")
+            val hasOriginCol = checkColumnExists(opened, "cached_topics", "origin_minutes")
+            val hasOriginIdx = hasOriginCol && checkIndexExists(opened, "idx_rubooks_origin")
+            if ((!hasOriginCol || !hasOriginIdx) && hasDetailsTable && file.canWrite()) {
+                opened.close()
+                buildOriginIndexLocked(file, hasDetailsUpdatedAt)
+                val reopened = SQLiteDatabase.openDatabase(
+                    file.absolutePath,
+                    null,
+                    SQLiteDatabase.OPEN_READONLY or SQLiteDatabase.NO_LOCALIZED_COLLATORS,
+                )
+                hasOriginMinutes = checkColumnExists(reopened, "cached_topics", "origin_minutes") &&
+                    checkIndexExists(reopened, "idx_rubooks_origin")
+                hasMetaTable = checkTableExists(reopened, "catalog_meta")
+                activeDbFile = file
+                lastError = null
+                db = reopened
+                return reopened
+            }
+            hasOriginMinutes = hasOriginCol
             hasMetaTable = checkTableExists(opened, "catalog_meta")
             activeDbFile = file
             lastError = null
@@ -293,6 +313,79 @@ class CatalogRepository(private val context: Context) {
                     return@use true
                 }
             }
+            false
+        }
+    }
+
+    private fun checkIndexExists(database: SQLiteDatabase, indexName: String): Boolean {
+        return database.rawQuery(
+            "SELECT name FROM sqlite_master WHERE type='index' AND name=?",
+            arrayOf(indexName),
+        ).use { cursor -> cursor.moveToFirst() }
+    }
+
+    private fun ensureOriginSchemaLocked(rw: SQLiteDatabase) {
+        if (!checkColumnExists(rw, "cached_topics", "origin_minutes")) {
+            rw.execSQL("ALTER TABLE cached_topics ADD COLUMN origin_minutes INTEGER NOT NULL DEFAULT 0")
+        }
+        rw.execSQL("CREATE INDEX IF NOT EXISTS idx_rubooks_origin ON cached_topics(origin_minutes DESC)")
+        rw.execSQL("CREATE INDEX IF NOT EXISTS idx_rubooks_cat_origin ON cached_topics(category, origin_minutes DESC)")
+    }
+
+    private fun populateOriginMinutesLocked(
+        rw: SQLiteDatabase,
+        sourceDetailsSql: String,
+    ) {
+        val stmt = rw.compileStatement("UPDATE cached_topics SET origin_minutes = ? WHERE topic_id = ?")
+        try {
+            rw.rawQuery(sourceDetailsSql, null).use { c ->
+                while (c.moveToNext()) {
+                    val topicId = c.getString(0) ?: continue
+                    val registered = c.getString(1).orEmpty()
+                    val detailsUpdatedAt = c.getLong(2)
+                    val originMin = computeOriginMinutes(registered, detailsUpdatedAt)
+                    if (originMin > 0L) {
+                        stmt.clearBindings()
+                        stmt.bindLong(1, originMin)
+                        stmt.bindString(2, topicId)
+                        stmt.executeUpdateDelete()
+                    }
+                }
+            }
+        } finally {
+            runCatching { stmt.close() }
+        }
+    }
+
+    private fun buildOriginIndexLocked(file: File, hasDetailsUpdatedAt: Boolean): Boolean {
+        return runCatching {
+            val rw = SQLiteDatabase.openDatabase(
+                file.absolutePath,
+                null,
+                SQLiteDatabase.OPEN_READWRITE or SQLiteDatabase.NO_LOCALIZED_COLLATORS,
+            )
+            try {
+                val duExpr = if (hasDetailsUpdatedAt) "COALESCE(details_updated_at, 0)" else "0"
+                val hasCol = checkColumnExists(rw, "cached_topics", "origin_minutes")
+                rw.beginTransaction()
+                try {
+                    ensureOriginSchemaLocked(rw)
+                    if (!hasCol) {
+                        populateOriginMinutesLocked(
+                            rw,
+                            "SELECT topic_id, COALESCE(registered, ''), $duExpr FROM topic_details WHERE COALESCE(registered, '') != ''",
+                        )
+                    }
+                    rw.setTransactionSuccessful()
+                } finally {
+                    rw.endTransaction()
+                }
+            } finally {
+                rw.close()
+            }
+            true
+        }.getOrElse { err ->
+            Log.w("RuBooksCatalog", "Cannot build origin index on ${file.name}: ${err.message}")
             false
         }
     }
@@ -462,6 +555,7 @@ class CatalogRepository(private val context: Context) {
                             null,
                         ).use { it.moveToFirst() }
                         if (mainHasDetails && deltaHasDetails) {
+                            val hadOriginCol = checkColumnExists(rw, "cached_topics", "origin_minutes")
                             rw.execSQL(
                                 """
                                 INSERT OR REPLACE INTO main.topic_details (
@@ -478,6 +572,32 @@ class CatalogRepository(private val context: Context) {
                                 FROM delta_cat.topic_details
                                 """.trimIndent(),
                             )
+                            ensureOriginSchemaLocked(rw)
+                            if (!hadOriginCol) {
+                                val mainHasDu = checkColumnExists(rw, "topic_details", "details_updated_at")
+                                val mainDuExpr = if (mainHasDu) "COALESCE(details_updated_at, 0)" else "0"
+                                populateOriginMinutesLocked(
+                                    rw,
+                                    "SELECT topic_id, COALESCE(registered, ''), $mainDuExpr FROM main.topic_details WHERE COALESCE(registered, '') != ''",
+                                )
+                            } else {
+                                val deltaHasDu = rw.rawQuery("PRAGMA delta_cat.table_info(topic_details)", null).use { c ->
+                                    val idx = c.getColumnIndex("name")
+                                    var found = false
+                                    while (c.moveToNext()) {
+                                        if (idx >= 0 && c.getString(idx).equals("details_updated_at", ignoreCase = true)) {
+                                            found = true
+                                            break
+                                        }
+                                    }
+                                    found
+                                }
+                                val deltaDuExpr = if (deltaHasDu) "COALESCE(details_updated_at, 0)" else "0"
+                                populateOriginMinutesLocked(
+                                    rw,
+                                    "SELECT topic_id, COALESCE(registered, ''), $deltaDuExpr FROM delta_cat.topic_details WHERE COALESCE(registered, '') != ''",
+                                )
+                            }
                         }
 
                         rw.execSQL(
@@ -861,7 +981,7 @@ class CatalogRepository(private val context: Context) {
             }
 
             val whereSql = if (whereClauses.isEmpty()) "1=1" else whereClauses.joinToString(" AND ")
-            val orderSql = buildOrderSql(sortOrder, sortAscending, hasDetailsTable, hasDetailsUpdatedAt)
+            val orderSql = buildOrderSql(sortOrder, sortAscending, hasDetailsTable, hasDetailsUpdatedAt, hasOriginMinutes)
             val nowMs = System.currentTimeMillis()
 
             val needDetailsJoinForCount = hasDetailsTable && tokens.isNotEmpty() &&
@@ -1278,26 +1398,33 @@ class CatalogRepository(private val context: Context) {
             sortAscending: Boolean,
             hasDetailsTable: Boolean = true,
             hasDetailsUpdatedAt: Boolean = false,
+            hasOriginMinutes: Boolean = false,
         ): String {
             val dir = if (sortAscending) "ASC" else "DESC"
             return when (sortOrder) {
                 SortOrder.SEEDERS ->
                     "CASE WHEN c.magnet_url IS NOT NULL AND c.magnet_url != '' THEN 0 ELSE 1 END ASC, c.seeders $dir, CAST(c.topic_id AS INTEGER) $dir"
                 SortOrder.TITLE -> "c.title COLLATE NOCASE $dir"
-                SortOrder.RECENT -> if (hasDetailsTable) {
-                    val ageExpr = buildRegisteredAgeMinutesSql("d.registered")
-                    val ageDir = if (sortAscending) "DESC" else "ASC"
-                    if (hasDetailsUpdatedAt) {
-                        val parsedMinExpr = "(CASE WHEN COALESCE(d.details_updated_at, 0) > 100000000000 THEN d.details_updated_at / 60000 ELSE COALESCE(d.details_updated_at, 0) / 60 END)"
-                        val originDir = if (sortAscending) "ASC" else "DESC"
-                        "CASE WHEN COALESCE(d.details_updated_at, 0) > 0 AND ($ageExpr) > 0 THEN 0 WHEN ($ageExpr) > 0 THEN 1 ELSE 2 END ASC, " +
-                            "CASE WHEN COALESCE(d.details_updated_at, 0) > 0 AND ($ageExpr) > 0 THEN ($parsedMinExpr - ($ageExpr)) ELSE 0 END $originDir, " +
-                            "($ageExpr) $ageDir, CAST(c.topic_id AS INTEGER) $dir"
+                SortOrder.RECENT -> when {
+                    hasOriginMinutes -> if (sortAscending) {
+                        "CASE WHEN c.origin_minutes > 0 THEN 0 ELSE 1 END ASC, c.origin_minutes ASC, CAST(c.topic_id AS INTEGER) ASC"
                     } else {
-                        "CASE WHEN ($ageExpr) > 0 THEN 0 ELSE 1 END ASC, ($ageExpr) $ageDir, CAST(c.topic_id AS INTEGER) $dir"
+                        "c.origin_minutes DESC, CAST(c.topic_id AS INTEGER) DESC"
                     }
-                } else {
-                    "CAST(c.topic_id AS INTEGER) $dir"
+                    hasDetailsTable -> {
+                        val ageExpr = buildRegisteredAgeMinutesSql("d.registered")
+                        val ageDir = if (sortAscending) "DESC" else "ASC"
+                        if (hasDetailsUpdatedAt) {
+                            val parsedMinExpr = "(CASE WHEN COALESCE(d.details_updated_at, 0) > 100000000000 THEN d.details_updated_at / 60000 ELSE COALESCE(d.details_updated_at, 0) / 60 END)"
+                            val originDir = if (sortAscending) "ASC" else "DESC"
+                            "CASE WHEN COALESCE(d.details_updated_at, 0) > 0 AND ($ageExpr) > 0 THEN 0 WHEN ($ageExpr) > 0 THEN 1 ELSE 2 END ASC, " +
+                                "CASE WHEN COALESCE(d.details_updated_at, 0) > 0 AND ($ageExpr) > 0 THEN ($parsedMinExpr - ($ageExpr)) ELSE 0 END $originDir, " +
+                                "($ageExpr) $ageDir, CAST(c.topic_id AS INTEGER) $dir"
+                        } else {
+                            "CASE WHEN ($ageExpr) > 0 THEN 0 ELSE 1 END ASC, ($ageExpr) $ageDir, CAST(c.topic_id AS INTEGER) $dir"
+                        }
+                    }
+                    else -> "CAST(c.topic_id AS INTEGER) $dir"
                 }
                 SortOrder.SIZE -> {
                     val textBytesExpr = """
@@ -1395,6 +1522,13 @@ class CatalogRepository(private val context: Context) {
             rawTimestamp <= 0L -> 0L
             rawTimestamp < 100_000_000_000L -> rawTimestamp * 1000L
             else -> rawTimestamp
+        }
+
+        internal fun computeOriginMinutes(registered: String, detailsUpdatedAtMs: Long): Long {
+            val parsedAtMs = normalizeEpochMillis(detailsUpdatedAtMs)
+            if (parsedAtMs <= 0L) return 0L
+            val ageMin = parseRegisteredAgeMinutes(registered) ?: return 0L
+            return ((parsedAtMs / 60_000L) - ageMin).coerceAtLeast(1L)
         }
 
         internal fun parseRegisteredAgeMinutes(raw: String): Long? {

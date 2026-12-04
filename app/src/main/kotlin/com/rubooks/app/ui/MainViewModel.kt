@@ -325,6 +325,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         runSearch(immediate = true)
     }
 
+    fun toggleCategoryVisibility(category: String) {
+        val currentHidden = settings.value.catalogHiddenCategories
+        val willHide = category !in currentHidden
+        val updatedHidden = if (willHide) currentHidden + category else currentHidden - category
+        viewModelScope.launch {
+            container.settingsRepository.setCatalogHiddenCategories(updatedHidden)
+        }
+        if (willHide && _selectedCategory.value == category) {
+            _selectedCategory.value = null
+            persistCatalogPreferences()
+            runSearch(immediate = true)
+        }
+    }
+
     fun toggleOnlyWithMagnet() {
         _onlyWithMagnet.value = !_onlyWithMagnet.value
         persistCatalogPreferences()
@@ -404,6 +418,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _isSearching.value = true
             try {
                 val pageSize = 120
+                val stats = _catalogStats.value
+                val fastKnownTotal = if (
+                    _searchQuery.value.isBlank() &&
+                    _selectedCategory.value == null &&
+                    !_onlyWithCover.value &&
+                    stats.totalBooks > 0
+                ) {
+                    if (_onlyWithMagnet.value) stats.withMagnet else stats.totalBooks
+                } else {
+                    null
+                }
                 val res = container.catalogRepository.searchBooks(
                     query = _searchQuery.value,
                     category = _selectedCategory.value,
@@ -414,6 +439,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     searchScope = _searchScope.value,
                     limit = pageSize,
                     offset = 0,
+                    knownTotalCount = fastKnownTotal,
                 )
                 _catalogBooks.value = res.books
                 _filteredCatalogCount.value = res.totalCount
