@@ -9,7 +9,7 @@
 An Android application (Android 11+) for searching, downloading, and listening to audiobooks featuring an offline catalog database, an embedded streaming torrent engine, a full-screen audio player, multi-server torrent routing, and read-only SMB network libraries ("Shelves").
 
 > [!NOTE]
-> The offline catalog base `BASE` ([`rubooks_catalog.db`](https://github.com/SaidAuita/RuBooks/releases/tag/BASE), **104,073** entries / **104,007** cards and **75,937** covers in `covers.db` 240 px / `covers_400q25.db` HiRes 400 px) receives incremental updates from [**`UPDATES`**](https://github.com/SaidAuita/RuBooks/releases/tag/UPDATES) directly inside the app. The **Catalog** header shows the real total record count in your local DB (while the summary line clarifies how many have `magnet` links under the active filter). The app also works completely standalone without any remote server.
+> The offline catalog base `BASE` ([`rubooks_catalog.db`](https://github.com/SaidAuita/RuBooks/releases/tag/BASE), **104,073** entries / **104,007** cards and **75,937** covers in `covers.db` 240 px / `covers_400q25.db` HiRes 400 px) receives incremental updates from [**`UPDATES`**](https://github.com/SaidAuita/RuBooks/releases/tag/UPDATES) directly inside the app. The **Catalog** header shows the real total record count in your local DB (by default ~700 older topics without a `magnet` link are filtered out). The app also works completely standalone without any remote server.
 
 ---
 
@@ -57,10 +57,10 @@ To avoid typing IP addresses, UNC paths, and templates on a phone keyboard:
 
 ---
 
-## What's New (in v1.55)
+## What's New (in v1.56)
 
-* **Accurate Catalog Total Counter (`v1.55`)**:
-  * the **Catalog** top bar now shows the real total number of entries in your local database (`stats.totalBooks`), while the summary line clarifies how many have `magnet` links under the active filter;
+* **Accurate Catalog Total Counter (`v1.55–v1.56`)**:
+  * the **Catalog** top bar shows the real total number of entries in your local database (`stats.totalBooks`), keeping the clean `Найдено: N • показано K` summary line below filters;
 
 * **Instant Catalog Startup & Recency Sorting (`v1.54`)**:
   * added indexed `origin_minutes` (`idx_rubooks_origin`, `idx_rubooks_cat_origin`) on `cached_topics` (upgraded once on writable DBs and updated incrementally on delta patches) plus reused `knownTotalCount`, speeding up **Recent** sorting from several seconds to milliseconds;
@@ -101,7 +101,7 @@ To avoid typing IP addresses, UNC paths, and templates on a phone keyboard:
 
 ## Installation & Quick Start
 
-1. Download **`RuBooks-v1.55.apk`** from [GitHub Releases](https://github.com/SaidAuita/RuBooks/releases) and install it on Android 11+ (built-in updater in **Settings → About** handles subsequent updates automatically).
+1. Download **`RuBooks-v1.56.apk`** from [GitHub Releases](https://github.com/SaidAuita/RuBooks/releases) and install it on Android 11+ (built-in updater in **Settings → About** handles subsequent updates automatically).
 2. Run the initial setup wizard to pick your download folder and optionally connect a server or use **Phone only** mode.
 3. On the **Catalog** tab, download **`Catalog DB + Covers`** (or DB only) directly from Releases, or import `.db` files manually via USB/SMB.
 
