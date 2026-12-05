@@ -21,6 +21,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Pause
@@ -40,6 +42,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -66,6 +69,7 @@ import com.rubooks.app.data.model.TorrentStateLabel
 import com.rubooks.app.data.settings.SmbWatchConfig
 import com.rubooks.app.data.torrents.ManagedServerProfile
 import com.rubooks.app.ui.components.BookCoverImage
+import com.rubooks.app.ui.components.ExpandableBookTitle
 import com.rubooks.app.ui.components.FolderBreadcrumbsBar
 import com.rubooks.app.ui.components.ManagedTaskCard
 import com.rubooks.app.ui.components.RemoteBookActionRow
@@ -94,6 +98,7 @@ fun DownloadsScreen(
     serverOnlyFolders: Boolean,
     remoteSearchQuery: String = "",
     browserMode: LibraryBrowserMode = LibraryBrowserMode.LIST,
+    expandTitlesByDefault: Boolean = false,
     managedTasks: List<ManagedTorrentTaskRecord> = emptyList(),
     managedServers: List<ManagedServerProfile> = emptyList(),
     activeManagedServerId: String? = null,
@@ -112,6 +117,9 @@ fun DownloadsScreen(
     onServerOnlyFoldersChange: (Boolean) -> Unit,
     onPause: (String) -> Unit,
     onResume: (String) -> Unit,
+    onResumeFull: (String) -> Unit = onResume,
+    onUpdateChapters: (String, Set<Int>?) -> Unit = { _, _ -> },
+    onEnsureManifest: (String) -> Unit = {},
     onDelete: (String, Boolean) -> Unit,
     onPlayReady: (TorrentDownloadItem) -> Unit,
     onRefreshHomeServer: (forceFullScan: Boolean) -> Unit,
@@ -124,8 +132,10 @@ fun DownloadsScreen(
     onGoToPhoneLibrary: () -> Unit = onOpenLibraryTab,
 ) {
     var showManagedTasks by rememberSaveable { mutableStateOf(true) }
+    var showPhoneTorrents by rememberSaveable { mutableStateOf(true) }
     var showAllServerBooks by remember(remoteServerBooks.size) { mutableStateOf(true) }
     var pendingDeleteTorrent by remember { mutableStateOf<TorrentDownloadItem?>(null) }
+    var editingChaptersTorrentHash by remember { mutableStateOf<String?>(null) }
     var currentTreePath by rememberSaveable(smbCompletedUnc) { mutableStateOf("") }
 
     val unlinkedAll = remember(remoteServerBooks) {
@@ -251,6 +261,7 @@ fun DownloadsScreen(
                         isCopiedOnPhone = jobForTask?.isFinished == true && jobForTask.errorMessage == null,
                         smbCopyJob = jobForTask,
                         isPreparingCopy = mTask.topicId in fetchingFromServerTopicIds,
+                        expandTitlesByDefault = expandTitlesByDefault,
                         onRetry = { onRetryManagedTask(mTask.taskUid) },
                         onPause = { onPauseManagedTask(mTask.taskUid) },
                         onResume = { onResumeManagedTask(mTask.taskUid) },
@@ -266,26 +277,48 @@ fun DownloadsScreen(
 
         if (downloads.isNotEmpty()) {
             item {
-                Text(
-                    text = "Торренты на телефоне",
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.Bold,
-                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable { showPhoneTorrents = !showPhoneTorrents }
+                        .padding(vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(
+                        imageVector = if (showPhoneTorrents) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                        contentDescription = if (showPhoneTorrents) "Свернуть" else "Развернуть",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Spacer(Modifier.width(4.dp))
+                    Text(
+                        text = "Торренты на телефоне (${downloads.size})",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
-            items(downloads, key = { it.infoHash }) { item ->
-                DownloadCard(
-                    item = item,
-                    onPause = { onPause(item.infoHash) },
-                    onResume = { onResume(item.infoHash) },
-                    onDelete = {
-                        if (item.state == TorrentStateLabel.COMPLETED || item.state == TorrentStateLabel.SEEDING) {
-                            pendingDeleteTorrent = item
-                        } else {
-                            onDelete(item.infoHash, true)
-                        }
-                    },
-                    onPlayReady = { onPlayReady(item) },
-                )
+            if (showPhoneTorrents) {
+                items(downloads, key = { it.infoHash }) { item ->
+                    DownloadCard(
+                        item = item,
+                        expandTitlesByDefault = expandTitlesByDefault,
+                        onPause = { onPause(item.infoHash) },
+                        onResume = { onResume(item.infoHash) },
+                        onResumeFull = { onResumeFull(item.infoHash) },
+                        onEditChapters = { editingChaptersTorrentHash = item.infoHash },
+                        onDelete = {
+                            if (item.state == TorrentStateLabel.COMPLETED || item.state == TorrentStateLabel.SEEDING) {
+                                pendingDeleteTorrent = item
+                            } else {
+                                onDelete(item.infoHash, true)
+                            }
+                        },
+                        onPlayReady = { onPlayReady(item) },
+                    )
+                }
             }
         }
 
@@ -303,6 +336,7 @@ fun DownloadsScreen(
             items(standaloneSmbCopyJobs, key = { it.key }) { job ->
                 SmbCopyCard(
                     job = job,
+                    expandTitlesByDefault = expandTitlesByDefault,
                     onCancel = { onCancelSmbCopy(job.topicId, job.key) },
                     onOpenLibraryTab = onGoToPhoneLibrary,
                 )
@@ -348,6 +382,7 @@ fun DownloadsScreen(
                 tracked = tracked,
                 remoteMatch = remoteMatch,
                 copyJob = copyJob,
+                expandTitlesByDefault = expandTitlesByDefault,
                 onCopy = {
                     if (remoteMatch != null) {
                         onCopyRemoteBook(remoteMatch)
@@ -413,6 +448,7 @@ fun DownloadsScreen(
                             RemoteBookCard(
                                 remote = remote,
                                 job = copyByPath[RemoteServerBooksHelper.copyJobKey(remote)],
+                                expandTitlesByDefault = expandTitlesByDefault,
                                 onPlayRemoteBook = { onPlayRemoteBook(remote) },
                                 onCopyRemoteBook = { onCopyRemoteBook(remote) },
                                 onGoToPhone = onGoToPhoneLibrary,
@@ -451,6 +487,7 @@ fun DownloadsScreen(
                         RemoteBookCard(
                             remote = remote,
                             job = copyByPath[RemoteServerBooksHelper.copyJobKey(remote)],
+                            expandTitlesByDefault = expandTitlesByDefault,
                             onPlayRemoteBook = { onPlayRemoteBook(remote) },
                             onCopyRemoteBook = { onCopyRemoteBook(remote) },
                             onGoToPhone = onGoToPhoneLibrary,
@@ -508,6 +545,25 @@ fun DownloadsScreen(
             },
         )
     }
+
+    val editingTorrent = editingChaptersTorrentHash?.let { hash ->
+        downloads.firstOrNull { it.infoHash == hash }
+    }
+    if (editingTorrent != null && editingTorrent.audioFiles.isNotEmpty()) {
+        LaunchedEffect(editingTorrent.infoHash, editingTorrent.audioFiles.size) {
+            if (editingTorrent.audioFiles.size <= 1) {
+                onEnsureManifest(editingTorrent.infoHash)
+            }
+        }
+        com.rubooks.app.ui.components.TorrentChapterPickerDialog(
+            item = editingTorrent,
+            onConfirmSelection = { selectedIndices ->
+                onUpdateChapters(editingTorrent.infoHash, selectedIndices)
+                editingChaptersTorrentHash = null
+            },
+            onDismiss = { editingChaptersTorrentHash = null },
+        )
+    }
 }
 
 @Composable
@@ -515,6 +571,7 @@ private fun HomeTrackedCard(
     tracked: HomeTrackedBook,
     remoteMatch: RemoteServerBook?,
     copyJob: SmbCopyProgress?,
+    expandTitlesByDefault: Boolean = false,
     onCopy: () -> Unit,
     onStream: () -> Unit,
     onGoToPhone: () -> Unit,
@@ -553,12 +610,10 @@ private fun HomeTrackedCard(
                     modifier = Modifier.size(width = 48.dp, height = 68.dp),
                 )
                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text(
-                        text = tracked.title,
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
+                    ExpandableBookTitle(
+                        title = tracked.title,
+                        titleKey = "tracked_${tracked.topicId}",
+                        expandByDefault = expandTitlesByDefault,
                     )
                     val statusText = when {
                         isCopied -> "Скопировано в «Книги»"
@@ -639,6 +694,7 @@ private fun HomeTrackedCard(
 @Composable
 private fun SmbCopyCard(
     job: SmbCopyProgress,
+    expandTitlesByDefault: Boolean = false,
     onCancel: () -> Unit = {},
     onOpenLibraryTab: () -> Unit,
 ) {
@@ -651,12 +707,10 @@ private fun SmbCopyCard(
         elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
     ) {
         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text(
-                text = job.title,
-                style = MaterialTheme.typography.titleSmall,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
+            ExpandableBookTitle(
+                title = job.title,
+                titleKey = "smb_${job.key}",
+                expandByDefault = expandTitlesByDefault,
             )
             when {
                 !job.errorMessage.isNullOrBlank() -> {
@@ -697,8 +751,11 @@ private fun SmbCopyCard(
 @Composable
 private fun DownloadCard(
     item: TorrentDownloadItem,
+    expandTitlesByDefault: Boolean = false,
     onPause: () -> Unit,
     onResume: () -> Unit,
+    onResumeFull: () -> Unit = onResume,
+    onEditChapters: () -> Unit = {},
     onDelete: () -> Unit,
     onPlayReady: () -> Unit,
 ) {
@@ -706,6 +763,8 @@ private fun DownloadCard(
     val pct = (item.progress * 100).toInt()
     val readyCount = item.readyAudioFiles.size
     val audioCount = item.audioFiles.size
+    val showBottomPartialRow = item.isFirstChapterTrialPaused ||
+        (item.isPartialSelection && item.state != TorrentStateLabel.COMPLETED && item.state != TorrentStateLabel.SEEDING && audioCount > 1)
 
     Card(
         modifier = Modifier.fillMaxWidth(),
@@ -724,16 +783,31 @@ private fun DownloadCard(
                     modifier = Modifier.size(width = 56.dp, height = 78.dp),
                 )
                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text(
-                        text = item.title,
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
+                    ExpandableBookTitle(
+                        title = item.title,
+                        titleKey = "dl_${item.infoHash}",
+                        expandByDefault = expandTitlesByDefault,
                     )
-                    val speedStatus = when (item.state) {
-                        TorrentStateLabel.COMPLETED -> "${item.state.title} • $pct%"
-                        TorrentStateLabel.SEEDING -> "${item.state.title} • ↑ ${formatBytes(item.uploadSpeedBytesPerSec)}/с • пиры ${item.numPeers}"
+                    val speedStatus = when {
+                        item.isFirstChapterTrialPaused && item.areAllSelectedAudioReady -> {
+                            val readyLabel = if (audioCount > 1) "$readyCount/$audioCount гл." else "$readyCount гл."
+                            if (item.selectedChapterIndices == setOf(0) || item.firstChapterOnly) {
+                                "1 глава готова • Пауза ($readyLabel)"
+                            } else {
+                                "Выбранные готовы • Пауза ($readyLabel)"
+                            }
+                        }
+                        item.state == TorrentStateLabel.COMPLETED -> "${item.state.title} • $pct%"
+                        item.state == TorrentStateLabel.SEEDING -> "${item.state.title} • ↑ ${formatBytes(item.uploadSpeedBytesPerSec)}/с • пиры ${item.numPeers}"
+                        item.isPartialSelection -> {
+                            val selCount = item.selectedAudioCount.coerceAtMost(audioCount.coerceAtLeast(item.selectedAudioCount))
+                            val prefix = if (audioCount > 0) "Выбрано $selCount/$audioCount гл." else "1 глава"
+                            if (item.state == TorrentStateLabel.PAUSED) {
+                                "$prefix • Пауза • $pct%"
+                            } else {
+                                "$prefix • ${item.state.title} • $pct% • ↓ ${formatBytes(item.downloadSpeedBytesPerSec)}/с • сиды ${item.numSeeds} / пиры ${item.numPeers}"
+                            }
+                        }
                         else -> "${item.state.title} • $pct% • ↓ ${formatBytes(item.downloadSpeedBytesPerSec)}/с • сиды ${item.numSeeds} / пиры ${item.numPeers}"
                     }
                     Text(
@@ -766,7 +840,7 @@ private fun DownloadCard(
                     ) {
                         Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(4.dp))
-                        Text(if (pct < 100) "Слушать ($readyCount/$audioCount гл.)" else "Слушать")
+                        Text(if (pct < 100 || item.isPartialSelection) "Слушать ($readyCount/${audioCount.coerceAtLeast(readyCount)} гл.)" else "Слушать")
                     }
                 } else {
                     Text(
@@ -786,6 +860,11 @@ private fun DownloadCard(
                             Icon(Icons.Rounded.Pause, contentDescription = "Пауза")
                         }
                     }
+                    if (!showBottomPartialRow && audioCount > 1 && item.state != TorrentStateLabel.COMPLETED && item.state != TorrentStateLabel.SEEDING) {
+                        IconButton(onClick = onEditChapters) {
+                            Icon(Icons.Rounded.Edit, contentDescription = "Выбрать главы")
+                        }
+                    }
                     IconButton(onClick = onDelete) {
                         Icon(Icons.Rounded.Delete, contentDescription = "Удалить")
                     }
@@ -794,6 +873,38 @@ private fun DownloadCard(
                             Icon(
                                 imageVector = if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
                                 contentDescription = "Файлы",
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (showBottomPartialRow) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    OutlinedButton(
+                        onClick = onResumeFull,
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = Color(0xFF2E7D32)),
+                        border = BorderStroke(1.dp, Color(0xFF2E7D32)),
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = if (audioCount > 1) "Вся книга ($audioCount гл.)" else "Скачать всю книгу",
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    if (audioCount > 1 || item.isPartialSelection) {
+                        IconButton(onClick = onEditChapters) {
+                            Icon(
+                                imageVector = Icons.Rounded.Edit,
+                                contentDescription = "Выбрать главы",
+                                tint = MaterialTheme.colorScheme.primary,
                             )
                         }
                     }

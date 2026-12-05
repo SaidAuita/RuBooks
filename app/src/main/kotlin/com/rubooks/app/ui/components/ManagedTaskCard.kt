@@ -1,6 +1,5 @@
 package com.rubooks.app.ui.components
 
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
@@ -14,10 +13,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Delete
-import androidx.compose.material.icons.rounded.ExpandLess
-import androidx.compose.material.icons.rounded.ExpandMore
-import androidx.compose.material.icons.rounded.Pause
-import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -28,10 +23,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -39,11 +30,11 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.rubooks.app.data.library.AudioFileFormats
 import com.rubooks.app.data.library.ManagedTorrentTaskRecord
 import com.rubooks.app.data.model.SmbCopyProgress
 import com.rubooks.app.data.torrents.ManagedTaskStatus
 
+@Suppress("UNUSED_PARAMETER")
 @Composable
 fun ManagedTaskCard(
     task: ManagedTorrentTaskRecord,
@@ -53,16 +44,16 @@ fun ManagedTaskCard(
     isCopiedOnPhone: Boolean = false,
     smbCopyJob: SmbCopyProgress? = null,
     isPreparingCopy: Boolean = false,
+    expandTitlesByDefault: Boolean = false,
     onRetry: () -> Unit,
-    onPause: () -> Unit,
-    onResume: () -> Unit,
+    onPause: () -> Unit = {},
+    onResume: () -> Unit = {},
     onPlaySmb: () -> Unit,
     onCopyToPhone: () -> Unit,
     onCancelCopy: () -> Unit = {},
     onGoToPhone: () -> Unit,
     onRemoveRecord: () -> Unit,
 ) {
-    var expandedFiles by remember { mutableStateOf(false) }
     val isDark = isSystemInDarkTheme()
     val isReady = task.status == ManagedTaskStatus.COMPLETED || task.status == ManagedTaskStatus.SEEDING
     val highlightReadyGreen = isReady && isActiveServer
@@ -97,53 +88,42 @@ fun ManagedTaskCard(
                     modifier = Modifier.size(width = 48.dp, height = 68.dp),
                 )
                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text(
-                        text = task.title,
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
+                    ExpandableBookTitle(
+                        title = task.title,
+                        titleKey = "tsm_${task.taskUid}",
+                        expandByDefault = expandTitlesByDefault,
                     )
-                    if (task.author.isNotBlank()) {
-                        Text(
-                            text = task.author,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.primary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                    val locationLabel = if (isActiveServer) serverName else "$serverName (другая локация)"
-                    Text(
-                        text = "$locationLabel • ${task.relativePath}",
-                        style = MaterialTheme.typography.labelSmall,
-                        fontFamily = FontFamily.Monospace,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    if (task.isDispatched && (task.status == ManagedTaskStatus.DOWNLOADING || task.status == ManagedTaskStatus.SEEDING)) {
-                        IconButton(onClick = onPause, modifier = Modifier.size(32.dp)) {
-                            Icon(Icons.Rounded.Pause, contentDescription = "Пауза", modifier = Modifier.size(18.dp))
-                        }
-                    } else if (task.isDispatched && task.status == ManagedTaskStatus.COMPLETED) {
-                        IconButton(onClick = onResume, modifier = Modifier.size(32.dp)) {
-                            Icon(Icons.Rounded.PlayArrow, contentDescription = "Возобновить раздачу", modifier = Modifier.size(18.dp))
-                        }
-                    }
-                    if (task.files.isNotEmpty()) {
-                        IconButton(onClick = { expandedFiles = !expandedFiles }, modifier = Modifier.size(32.dp)) {
-                            Icon(
-                                imageVector = if (expandedFiles) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
-                                contentDescription = "Файлы",
-                                modifier = Modifier.size(18.dp),
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            if (task.author.isNotBlank()) {
+                                Text(
+                                    text = task.author,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            val locationLabel = if (isActiveServer) serverName else "$serverName (другая локация)"
+                            Text(
+                                text = "$locationLabel • ${task.relativePath}",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontFamily = FontFamily.Monospace,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
                             )
                         }
-                    }
-                    IconButton(onClick = onRemoveRecord, modifier = Modifier.size(32.dp)) {
-                        Icon(Icons.Rounded.Delete, contentDescription = "Убрать из списка", modifier = Modifier.size(18.dp))
+                        IconButton(onClick = onRemoveRecord) {
+                            Icon(Icons.Rounded.Delete, contentDescription = "Убрать из списка")
+                        }
                     }
                 }
             }
@@ -228,29 +208,6 @@ fun ManagedTaskCard(
                 }
             }
 
-            AnimatedVisibility(visible = expandedFiles) {
-                val audioFiles = remember(task.files) {
-                    task.files.filter { AudioFileFormats.isAudioFile(it.name) }
-                }
-                Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                    audioFiles.take(25).forEach { file ->
-                        Text(
-                            text = "• ${file.name} (${formatBytes(file.sizeBytes)})",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                    if (audioFiles.size > 25) {
-                        Text(
-                            text = "И ещё ${audioFiles.size - 25} файлов...",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                }
-            }
         }
     }
 }

@@ -46,6 +46,9 @@ data class SavedTorrentRecord(
     val magnetUrl: String,
     val savePath: String,
     val isFinished: Boolean = false,
+    val isPaused: Boolean = false,
+    val firstChapterOnly: Boolean = false,
+    val selectedChaptersCsv: String? = null,
 )
 
 data class SavedSeederCheck(
@@ -292,7 +295,7 @@ class RemoteServerCacheStore(
     }
 }
 
-class UserDatabase(context: Context) : SQLiteOpenHelper(context, "rubooks_user.db", null, 9) {
+class UserDatabase(context: Context) : SQLiteOpenHelper(context, "rubooks_user.db", null, 12) {
     private val dbJson = Json {
         ignoreUnknownKeys = true
         encodeDefaults = true
@@ -329,6 +332,9 @@ class UserDatabase(context: Context) : SQLiteOpenHelper(context, "rubooks_user.d
                 magnet_url TEXT NOT NULL,
                 save_path TEXT NOT NULL,
                 is_finished INTEGER NOT NULL DEFAULT 0,
+                is_paused INTEGER NOT NULL DEFAULT 0,
+                first_chapter_only INTEGER NOT NULL DEFAULT 0,
+                selected_chapters_csv TEXT,
                 created_at INTEGER NOT NULL DEFAULT 0
             )
             """.trimIndent(),
@@ -426,6 +432,21 @@ class UserDatabase(context: Context) : SQLiteOpenHelper(context, "rubooks_user.d
         if (oldVersion < 9) {
             runCatching {
                 db.execSQL("ALTER TABLE managed_torrent_tasks ADD COLUMN local_path TEXT NOT NULL DEFAULT ''")
+            }
+        }
+        if (oldVersion < 10) {
+            runCatching {
+                db.execSQL("ALTER TABLE saved_torrents ADD COLUMN is_paused INTEGER NOT NULL DEFAULT 0")
+            }
+        }
+        if (oldVersion < 11) {
+            runCatching {
+                db.execSQL("ALTER TABLE saved_torrents ADD COLUMN first_chapter_only INTEGER NOT NULL DEFAULT 0")
+            }
+        }
+        if (oldVersion < 12) {
+            runCatching {
+                db.execSQL("ALTER TABLE saved_torrents ADD COLUMN selected_chapters_csv TEXT")
             }
         }
     }
@@ -669,8 +690,8 @@ class UserDatabase(context: Context) : SQLiteOpenHelper(context, "rubooks_user.d
     suspend fun saveTorrent(record: SavedTorrentRecord) = withContext(Dispatchers.IO) {
         writableDatabase.execSQL(
             """
-            INSERT INTO saved_torrents(info_hash, topic_id, title, author, cover_url, magnet_url, save_path, is_finished, created_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            INSERT INTO saved_torrents(info_hash, topic_id, title, author, cover_url, magnet_url, save_path, is_finished, is_paused, first_chapter_only, selected_chapters_csv, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(info_hash) DO UPDATE SET
                 topic_id = COALESCE(excluded.topic_id, saved_torrents.topic_id),
                 title = excluded.title,
@@ -678,7 +699,10 @@ class UserDatabase(context: Context) : SQLiteOpenHelper(context, "rubooks_user.d
                 cover_url = COALESCE(excluded.cover_url, saved_torrents.cover_url),
                 magnet_url = excluded.magnet_url,
                 save_path = excluded.save_path,
-                is_finished = CASE WHEN excluded.is_finished = 1 THEN 1 ELSE saved_torrents.is_finished END
+                is_finished = CASE WHEN excluded.is_finished = 1 THEN 1 ELSE saved_torrents.is_finished END,
+                is_paused = excluded.is_paused,
+                first_chapter_only = excluded.first_chapter_only,
+                selected_chapters_csv = excluded.selected_chapters_csv
             """.trimIndent(),
             arrayOf<Any?>(
                 record.infoHash,
@@ -689,6 +713,9 @@ class UserDatabase(context: Context) : SQLiteOpenHelper(context, "rubooks_user.d
                 record.magnetUrl,
                 record.savePath,
                 if (record.isFinished) 1 else 0,
+                if (record.isPaused) 1 else 0,
+                if (record.firstChapterOnly) 1 else 0,
+                record.selectedChaptersCsv,
                 System.currentTimeMillis(),
             ),
         )
@@ -696,8 +723,34 @@ class UserDatabase(context: Context) : SQLiteOpenHelper(context, "rubooks_user.d
 
     suspend fun markTorrentFinished(infoHash: String) = withContext(Dispatchers.IO) {
         writableDatabase.execSQL(
-            "UPDATE saved_torrents SET is_finished = 1 WHERE info_hash = ?",
+            "UPDATE saved_torrents SET is_finished = 1, is_paused = 0, first_chapter_only = 0, selected_chapters_csv = NULL WHERE info_hash = ?",
             arrayOf<Any?>(infoHash.lowercase()),
+        )
+    }
+
+    suspend fun setTorrentPaused(infoHash: String, isPaused: Boolean) = withContext(Dispatchers.IO) {
+        writableDatabase.execSQL(
+            "UPDATE saved_torrents SET is_paused = ? WHERE info_hash = ?",
+            arrayOf<Any?>(if (isPaused) 1 else 0, infoHash.lowercase()),
+        )
+    }
+
+    suspend fun setTorrentFirstChapterOnly(infoHash: String, firstChapterOnly: Boolean) = withContext(Dispatchers.IO) {
+        val csv = if (firstChapterOnly) "0" else null
+        writableDatabase.execSQL(
+            "UPDATE saved_torrents SET first_chapter_only = ?, selected_chapters_csv = ? WHERE info_hash = ?",
+            arrayOf<Any?>(if (firstChapterOnly) 1 else 0, csv, infoHash.lowercase()),
+        )
+    }
+
+    suspend fun setTorrentChapterSelection(
+        infoHash: String,
+        firstChapterOnly: Boolean,
+        selectedChaptersCsv: String?,
+    ) = withContext(Dispatchers.IO) {
+        writableDatabase.execSQL(
+            "UPDATE saved_torrents SET first_chapter_only = ?, selected_chapters_csv = ? WHERE info_hash = ?",
+            arrayOf<Any?>(if (firstChapterOnly) 1 else 0, selectedChaptersCsv, infoHash.lowercase()),
         )
     }
 
@@ -708,7 +761,7 @@ class UserDatabase(context: Context) : SQLiteOpenHelper(context, "rubooks_user.d
     suspend fun getSavedTorrents(): List<SavedTorrentRecord> = withContext(Dispatchers.IO) {
         val list = mutableListOf<SavedTorrentRecord>()
         readableDatabase.rawQuery(
-            "SELECT info_hash, topic_id, title, author, cover_url, magnet_url, save_path, is_finished FROM saved_torrents ORDER BY created_at DESC",
+            "SELECT info_hash, topic_id, title, author, cover_url, magnet_url, save_path, is_finished, is_paused, first_chapter_only, selected_chapters_csv FROM saved_torrents ORDER BY created_at DESC",
             null,
         ).use { c ->
             while (c.moveToNext()) {
@@ -722,6 +775,9 @@ class UserDatabase(context: Context) : SQLiteOpenHelper(context, "rubooks_user.d
                         magnetUrl = c.getString(5),
                         savePath = c.getString(6),
                         isFinished = c.getInt(7) == 1,
+                        isPaused = c.getInt(8) == 1,
+                        firstChapterOnly = c.getInt(9) == 1,
+                        selectedChaptersCsv = c.getString(10),
                     ),
                 )
             }

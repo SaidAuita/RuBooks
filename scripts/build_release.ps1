@@ -1,10 +1,10 @@
-param(
+﻿param(
     [switch]$Publish,
     [switch]$PublishBase,
     [switch]$PackageDatabases,
     [switch]$IncludeDatabases,
     [string]$Notes = "",
-    [string]$CopyToDir = ""
+    [string]$CopyToDir = "Z:\0\RuBooks\releases"
 )
 
 $ErrorActionPreference = "Stop"
@@ -69,10 +69,16 @@ $mb = [math]::Round((Get-Item $dstApk).Length / 1MB, 2)
 Write-Host "Saved release APK: $dstApk ($mb MB)"
 
 if ($CopyToDir -and $CopyToDir.Trim() -ne "") {
-    New-Item -ItemType Directory -Force -Path $CopyToDir | Out-Null
-    $mirrorApk = Join-Path $CopyToDir "RuBooks-v$version.apk"
-    Copy-Item -Force $dstApk $mirrorApk
-    Write-Host "Copied release APK to: $mirrorApk"
+    $qualifier = Split-Path -Qualifier $CopyToDir -ErrorAction SilentlyContinue
+    if ($qualifier -and -not (Test-Path "$qualifier\")) {
+        Write-Warning "Mirror target drive $qualifier is not accessible; skipping copy to $CopyToDir"
+    } else {
+        New-Item -ItemType Directory -Force -Path $CopyToDir | Out-Null
+        Get-ChildItem -Path $CopyToDir -Filter "RuBooks-v*.apk" -ErrorAction SilentlyContinue | Remove-Item -Force
+        $mirrorApk = Join-Path $CopyToDir "RuBooks-v$version.apk"
+        Copy-Item -Force $dstApk $mirrorApk
+        Write-Host "Copied release APK to: $mirrorApk (old RuBooks-v*.apk removed)"
+    }
 }
 
 if ($Publish) {

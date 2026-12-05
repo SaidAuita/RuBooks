@@ -117,6 +117,33 @@ object AudioFileFormats {
         }
         return out
     }
+
+    fun relativeParentDir(rootDir: File, file: File): String {
+        val parent = file.parentFile ?: return ""
+        val rootNorm = rootDir.absolutePath.replace('\\', '/').trimEnd('/')
+        val parentNorm = parent.absolutePath.replace('\\', '/').trimEnd('/')
+        if (parentNorm == rootNorm) return ""
+        val prefix = "$rootNorm/"
+        if (parentNorm.startsWith(prefix)) {
+            return parentNorm.removePrefix(prefix).trim('/')
+        }
+        val rootCanon = runCatching { rootDir.canonicalPath.replace('\\', '/').trimEnd('/') }.getOrNull()
+        val parentCanon = runCatching { parent.canonicalPath.replace('\\', '/').trimEnd('/') }.getOrNull()
+        if (rootCanon != null && parentCanon != null) {
+            if (parentCanon == rootCanon) return ""
+            val canonPrefix = "$rootCanon/"
+            if (parentCanon.startsWith(canonPrefix)) {
+                return parentCanon.removePrefix(canonPrefix).trim('/')
+            }
+        }
+        return ""
+    }
+
+    fun chapterDisplayTitle(bookDir: File, file: File): String {
+        val relDir = relativeParentDir(bookDir, file)
+        val baseName = file.nameWithoutExtension
+        return if (relDir.isEmpty()) baseName else "$relDir / $baseName"
+    }
 }
 
 class LibraryScanner(
@@ -234,21 +261,10 @@ class LibraryScanner(
 
             val savedProgress = progressMap[bookId] ?: progressMap[dir.absolutePath]
 
-            val dirNorm = dir.absolutePath.trimEnd(File.separatorChar) + File.separatorChar
             val chapters = audioFiles.mapIndexed { idx, file ->
-                val relDir = file.parentFile?.absolutePath
-                    ?.removePrefix(dirNorm)
-                    ?.replace('\\', '/')
-                    ?.trim('/')
-                    .orEmpty()
-                val chapterTitle = if (relDir.isEmpty() || relDir == dir.absolutePath) {
-                    file.nameWithoutExtension
-                } else {
-                    "$relDir / ${file.nameWithoutExtension}"
-                }
                 LocalChapter(
                     index = idx,
-                    title = chapterTitle,
+                    title = AudioFileFormats.chapterDisplayTitle(dir, file),
                     filePath = file.absolutePath,
                     sizeBytes = file.length(),
                 )
@@ -267,6 +283,7 @@ class LibraryScanner(
                     lastChapterIndex = savedProgress?.lastChapterIndex?.coerceIn(0, (chapters.size - 1).coerceAtLeast(0)) ?: 0,
                     lastPositionMs = savedProgress?.lastPositionMs ?: 0L,
                     updatedAtMs = savedProgress?.updatedAtMs ?: maxOf(dir.lastModified(), latestFileMtime),
+                    isIncompleteTorrent = savedMatch != null && !savedMatch.isFinished,
                     matchedTopicId = resolvedTopicId,
                 ),
             )

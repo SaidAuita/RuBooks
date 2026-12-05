@@ -5,6 +5,7 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -20,6 +21,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.DriveFileMove
@@ -62,6 +64,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.rubooks.app.data.model.HomeTrackedBook
 import com.rubooks.app.data.model.LibraryBrowserMode
 import com.rubooks.app.data.model.LocalBook
@@ -76,6 +79,7 @@ import com.rubooks.app.data.settings.SmbWatchConfig
 import com.rubooks.app.data.torrent.RemoteLibraryState
 import com.rubooks.app.data.torrents.BookUploadProgressState
 import com.rubooks.app.ui.components.BookCoverImage
+import com.rubooks.app.ui.components.ExpandableBookTitle
 import com.rubooks.app.ui.components.FolderBreadcrumbsBar
 import com.rubooks.app.ui.components.RemoteBookCard
 import com.rubooks.app.ui.components.RemoteFolderRowCard
@@ -107,12 +111,14 @@ fun LibraryScreen(
     selectedLibraryId: String? = null,
     remoteSearchQuery: String = "",
     browserMode: LibraryBrowserMode = LibraryBrowserMode.LIST,
+    expandTitlesByDefault: Boolean = false,
     knownMoveDestinations: List<String> = emptyList(),
     canUploadToServer: Boolean = false,
     uploadTargetLabel: String = "",
     uploadProgress: BookUploadProgressState = BookUploadProgressState(),
     hasAllFilesAccess: Boolean = true,
     managedTasks: List<com.rubooks.app.data.library.ManagedTorrentTaskRecord> = emptyList(),
+    downloads: List<com.rubooks.app.data.model.TorrentDownloadItem> = emptyList(),
     activeManagedServerId: String? = null,
     activeManagedServer: com.rubooks.app.data.torrents.ManagedServerProfile? = null,
     liveServerTasks: Map<String, List<com.rubooks.app.data.torrents.ManagedRemoteTaskInfo>> = emptyMap(),
@@ -135,6 +141,9 @@ fun LibraryScreen(
     onCancelSmbCopy: (topicId: String?, jobKey: String?) -> Unit = { _, _ -> },
     onRemoveHomeTracked: (String) -> Unit,
     onLinkRemoteTorrent: ((RemoteServerBook) -> Unit)? = null,
+    onResumeFullTorrent: (String) -> Unit = {},
+    onUpdateTorrentChapters: (String, Set<Int>?) -> Unit = { _, _ -> },
+    onEnsureTorrentManifest: (String) -> Unit = {},
 ) {
     var currentTreePath by rememberSaveable(selectedSubTab, selectedLibraryId) { mutableStateOf("") }
     var localTreePath by rememberSaveable { mutableStateOf("") }
@@ -145,6 +154,8 @@ fun LibraryScreen(
     var booksPendingUpload by remember { mutableStateOf<List<LocalBook>>(emptyList()) }
     var uploadConnectTorrent by remember { mutableStateOf(true) }
     var uploadDeleteFromPhone by remember { mutableStateOf(true) }
+    var incompleteInfoBook by remember { mutableStateOf<LocalBook?>(null) }
+    var editingChaptersTorrentHash by remember { mutableStateOf<String?>(null) }
 
     val hasLibraries = enabledLibraries.isNotEmpty()
     LaunchedEffect(hasLibraries) {
@@ -519,11 +530,20 @@ fun LibraryScreen(
                     val displayedLocalBooks = localFolderLevel?.books ?: books
                     if (displayedLocalBooks.isNotEmpty()) {
                         items(displayedLocalBooks, key = { it.id }) { book ->
+                            val torrentMatch = findMatchingTorrentForBook(book, downloads)
+                            val isIncomplete = book.isIncompleteTorrent || (
+                                torrentMatch != null &&
+                                    torrentMatch.state != com.rubooks.app.data.model.TorrentStateLabel.COMPLETED &&
+                                    torrentMatch.state != com.rubooks.app.data.model.TorrentStateLabel.SEEDING
+                                )
                             LocalBookCard(
                                 book = book,
                                 isEditMode = isEditMode,
                                 isChecked = selectedSet.contains(book.id),
                                 showUploadAction = canUploadToServer && !uploadProgress.isRunning,
+                                isIncomplete = isIncomplete,
+                                expandTitlesByDefault = expandTitlesByDefault,
+                                onIncompleteClick = { incompleteInfoBook = book },
                                 onClick = {
                                     if (isEditMode) {
                                         selectedBookIds = if (selectedSet.contains(book.id)) {
@@ -712,6 +732,7 @@ fun LibraryScreen(
                             RemoteBookCard(
                                 remote = remote,
                                 job = job,
+                                expandTitlesByDefault = expandTitlesByDefault,
                                 onPlayRemoteBook = { onPlayRemoteBook(remote) },
                                 onCopyRemoteBook = { onCopyRemoteBook(remote) },
                                 onGoToPhone = { onSubTabChange(0) },
@@ -753,6 +774,7 @@ fun LibraryScreen(
                         RemoteBookCard(
                             remote = remote,
                             job = job,
+                            expandTitlesByDefault = expandTitlesByDefault,
                             onPlayRemoteBook = { onPlayRemoteBook(remote) },
                             onCopyRemoteBook = { onCopyRemoteBook(remote) },
                             onGoToPhone = { onSubTabChange(0) },
@@ -953,6 +975,140 @@ fun LibraryScreen(
             },
         )
     }
+
+    incompleteInfoBook?.let { targetBook ->
+        val torrentMatch = findMatchingTorrentForBook(targetBook, downloads)
+        LaunchedEffect(targetBook.id, torrentMatch?.infoHash, torrentMatch?.audioFiles?.size) {
+            if (torrentMatch != null && torrentMatch.audioFiles.size <= 1) {
+                onEnsureTorrentManifest(torrentMatch.infoHash)
+            }
+        }
+        val audioFiles = torrentMatch?.audioFiles.orEmpty()
+        val downloadedChapters = targetBook.totalChapters
+        val totalChapters = audioFiles.size.takeIf { it > downloadedChapters }
+        val downloadedBytes = targetBook.chapters.sumOf { it.sizeBytes }
+        val totalBytes = audioFiles.sumOf { it.sizeBytes }
+        val downloadedNames = targetBook.chapters.take(4).joinToString(", ") { it.title }
+        val hasMoreDownloadedNames = targetBook.chapters.size > 4
+
+        AlertDialog(
+            onDismissRequest = { incompleteInfoBook = null },
+            title = { Text("Книга скачана не полностью") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = targetBook.title,
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Text(
+                        text = "Эта книга загружена в режиме частичного скачивания (для пробы качества или по выбранным главам), поэтому на устройстве сохранена только часть глав.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Text(
+                                text = "Скачано глав: $downloadedChapters (${formatBytes(downloadedBytes)})",
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.Medium,
+                            )
+                            Text(
+                                text = if (totalChapters != null) {
+                                    "Всего глав в раздаче: $totalChapters (${formatBytes(totalBytes)})"
+                                } else {
+                                    "Всего глав в раздаче: больше $downloadedChapters"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            if (downloadedNames.isNotBlank()) {
+                                Text(
+                                    text = "На устройстве: $downloadedNames${if (hasMoreDownloadedNames) " и др." else ""}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                    }
+                    if (torrentMatch != null) {
+                        Button(
+                            onClick = {
+                                onResumeFullTorrent(torrentMatch.infoHash)
+                                incompleteInfoBook = null
+                            },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = Color(0xFF2E7D32),
+                                contentColor = Color.White,
+                            ),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(
+                                if (totalChapters != null) {
+                                    "Продолжить скачивание ($totalChapters гл.)"
+                                } else {
+                                    "Продолжить скачивание"
+                                },
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                if (torrentMatch != null && audioFiles.size > 1) {
+                    TextButton(
+                        onClick = {
+                            editingChaptersTorrentHash = torrentMatch.infoHash
+                            incompleteInfoBook = null
+                        },
+                    ) {
+                        Text("Выбрать главы")
+                    }
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { incompleteInfoBook = null }) {
+                    Text("Закрыть")
+                }
+            },
+        )
+    }
+
+    val editingTorrent = editingChaptersTorrentHash?.let { hash ->
+        downloads.firstOrNull { it.infoHash == hash }
+    }
+    if (editingTorrent != null && editingTorrent.audioFiles.isNotEmpty()) {
+        com.rubooks.app.ui.components.TorrentChapterPickerDialog(
+            item = editingTorrent,
+            onConfirmSelection = { selectedIndices ->
+                onUpdateTorrentChapters(editingTorrent.infoHash, selectedIndices)
+                editingChaptersTorrentHash = null
+            },
+            onDismiss = { editingChaptersTorrentHash = null },
+        )
+    }
+}
+
+private fun findMatchingTorrentForBook(
+    book: LocalBook,
+    downloads: List<com.rubooks.app.data.model.TorrentDownloadItem>,
+): com.rubooks.app.data.model.TorrentDownloadItem? = downloads.firstOrNull { dl ->
+    (book.matchedTopicId != null && dl.topicId == book.matchedTopicId) ||
+        (
+            dl.savePath.isNotBlank() && (
+                dl.savePath == book.folderPath ||
+                    book.folderPath.startsWith(dl.savePath.trimEnd('/') + '/')
+                )
+            )
 }
 
 @Composable
@@ -961,6 +1117,9 @@ private fun LocalBookCard(
     isEditMode: Boolean,
     isChecked: Boolean,
     showUploadAction: Boolean = false,
+    isIncomplete: Boolean = false,
+    expandTitlesByDefault: Boolean = false,
+    onIncompleteClick: () -> Unit = {},
     onClick: () -> Unit,
     onUploadClick: () -> Unit = {},
     onPlayClick: () -> Unit,
@@ -1010,46 +1169,89 @@ private fun LocalBookCard(
                             )
                         }
                     }
+                } else if (isIncomplete) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.TopStart)
+                            .size(28.dp)
+                            .clip(CircleShape)
+                            .clickable(onClick = onIncompleteClick)
+                            .padding(3.dp),
+                        contentAlignment = Alignment.TopStart,
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(20.dp)
+                                .clip(CircleShape)
+                                .background(Color.Black.copy(alpha = 0.78f))
+                                .border(
+                                    width = 1.6.dp,
+                                    color = Color(0xFFFF9800),
+                                    shape = CircleShape,
+                                ),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = "!",
+                                color = Color(0xFFFFB74D),
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                lineHeight = 12.sp,
+                            )
+                        }
+                    }
                 }
             }
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text(
-                    text = book.title,
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
+                ExpandableBookTitle(
+                    title = book.title,
+                    titleKey = "local_${book.id}",
+                    expandByDefault = expandTitlesByDefault,
                 )
-                if (book.author.isNotBlank()) {
-                    Text(
-                        text = book.author,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.primary,
-                        maxLines = 1,
-                    )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        if (book.author.isNotBlank()) {
+                            Text(
+                                text = book.author,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.primary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        val posText = if (book.lastPositionMs > 0L) {
+                            "Глава ${book.lastChapterIndex + 1}/${book.totalChapters} • ${formatDurationMs(book.lastPositionMs)}"
+                        } else {
+                            "Глав: ${book.totalChapters}"
+                        }
+                        Text(
+                            text = posText,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    if (!isEditMode && showUploadAction) {
+                        IconButton(onClick = onUploadClick) {
+                            Icon(
+                                imageVector = Icons.Rounded.CloudUpload,
+                                contentDescription = "Перенести на сервер",
+                                tint = MaterialTheme.colorScheme.primary,
+                            )
+                        }
+                    }
+                    IconButton(onClick = onPlayClick) {
+                        Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, contentDescription = "Открыть плеер")
+                    }
                 }
-                val posText = if (book.lastPositionMs > 0L) {
-                    "Глава ${book.lastChapterIndex + 1}/${book.totalChapters} • ${formatDurationMs(book.lastPositionMs)}"
-                } else {
-                    "Глав: ${book.totalChapters}"
-                }
-                Text(
-                    text = posText,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-            if (!isEditMode && showUploadAction) {
-                IconButton(onClick = onUploadClick) {
-                    Icon(
-                        imageVector = Icons.Rounded.CloudUpload,
-                        contentDescription = "Перенести на сервер",
-                        tint = MaterialTheme.colorScheme.primary,
-                    )
-                }
-            }
-            IconButton(onClick = onPlayClick) {
-                Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, contentDescription = "Открыть плеер")
             }
         }
     }

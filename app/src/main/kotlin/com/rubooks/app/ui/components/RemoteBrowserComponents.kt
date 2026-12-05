@@ -1,5 +1,6 @@
 package com.rubooks.app.ui.components
 
+import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -25,6 +26,8 @@ import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Clear
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Lan
@@ -45,9 +48,15 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -60,17 +69,91 @@ import com.rubooks.app.data.model.ServerBookSortOrder
 import com.rubooks.app.data.model.SmbCopyProgress
 
 @Composable
+fun ExpandTitlesTopBarButton(
+    expanded: Boolean,
+    onToggle: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    IconButton(
+        onClick = onToggle,
+        modifier = modifier.size(34.dp),
+    ) {
+        Icon(
+            imageVector = if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+            contentDescription = if (expanded) "Свернуть названия" else "Раскрывать названия полностью",
+            tint = if (expanded) {
+                MaterialTheme.colorScheme.primary
+            } else {
+                MaterialTheme.colorScheme.onSurfaceVariant
+            },
+            modifier = Modifier.size(22.dp),
+        )
+    }
+}
+
+@Composable
+fun ExpandableBookTitle(
+    title: String,
+    titleKey: String,
+    expandByDefault: Boolean = false,
+    modifier: Modifier = Modifier,
+    style: TextStyle = MaterialTheme.typography.titleSmall,
+    fontWeight: FontWeight = FontWeight.SemiBold,
+    collapsedMaxLines: Int = 2,
+) {
+    var isTitleExpanded by rememberSaveable(titleKey, title, expandByDefault) { mutableStateOf(expandByDefault) }
+    var canToggle by remember(titleKey, title, expandByDefault) { mutableStateOf(false) }
+
+    val textModifier = if (canToggle || isTitleExpanded != expandByDefault) {
+        modifier
+            .fillMaxWidth()
+            .animateContentSize()
+            .clickable { isTitleExpanded = !isTitleExpanded }
+    } else {
+        modifier
+            .fillMaxWidth()
+            .animateContentSize()
+    }
+
+    Text(
+        text = title,
+        style = style,
+        fontWeight = fontWeight,
+        maxLines = if (isTitleExpanded) Int.MAX_VALUE else collapsedMaxLines,
+        overflow = TextOverflow.Ellipsis,
+        onTextLayout = { layoutResult ->
+            if (!isTitleExpanded) {
+                if (layoutResult.hasVisualOverflow) {
+                    canToggle = true
+                }
+            } else if (layoutResult.lineCount > collapsedMaxLines) {
+                canToggle = true
+            }
+        },
+        modifier = textModifier,
+    )
+}
+
+@Composable
 fun BrowserModeTopBarActions(
     showModeSwitch: Boolean,
     browserMode: LibraryBrowserMode,
     countText: String,
     onBrowserModeChange: (LibraryBrowserMode) -> Unit,
+    expandTitles: Boolean = false,
+    onToggleExpandTitles: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     Row(
         verticalAlignment = Alignment.CenterVertically,
         modifier = modifier.padding(end = 16.dp),
     ) {
+        if (onToggleExpandTitles != null) {
+            ExpandTitlesTopBarButton(
+                expanded = expandTitles,
+                onToggle = onToggleExpandTitles,
+            )
+        }
         if (showModeSwitch) {
             IconButton(
                 onClick = { onBrowserModeChange(LibraryBrowserMode.LIST) },
@@ -493,6 +576,7 @@ fun RemoteBookActionRow(
 fun RemoteBookCard(
     remote: RemoteServerBook,
     job: SmbCopyProgress?,
+    expandTitlesByDefault: Boolean = false,
     onPlayRemoteBook: () -> Unit,
     onCopyRemoteBook: () -> Unit,
     onGoToPhone: () -> Unit,
@@ -520,12 +604,10 @@ fun RemoteBookCard(
                     modifier = Modifier.size(width = 52.dp, height = 74.dp),
                 )
                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                    Text(
-                        text = remote.matchedTitle ?: remote.name,
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
+                    ExpandableBookTitle(
+                        title = remote.matchedTitle ?: remote.name,
+                        titleKey = "remote_${remote.sourceId.orEmpty()}_${remote.relativePath}",
+                        expandByDefault = expandTitlesByDefault,
                     )
                     if (!remote.matchedAuthor.isNullOrBlank()) {
                         Text(

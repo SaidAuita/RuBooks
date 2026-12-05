@@ -61,6 +61,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
@@ -74,6 +75,7 @@ import com.rubooks.app.data.model.TorrentStateLabel
 import com.rubooks.app.ui.MainViewModel
 import com.rubooks.app.ui.components.BatchTorrentLinkDialog
 import com.rubooks.app.ui.components.BrowserModeTopBarActions
+import com.rubooks.app.ui.components.ExpandTitlesTopBarButton
 import com.rubooks.app.ui.components.LinkRemoteTorrentDialog
 import com.rubooks.app.ui.components.LocalShowCovers
 import com.rubooks.app.ui.screens.BookDetailSheet
@@ -115,6 +117,7 @@ private fun RuBooksRoot(viewModel: MainViewModel) {
     val snackbarHostState = remember { SnackbarHostState() }
 
     val stats by viewModel.catalogStats.collectAsStateWithLifecycle()
+    val isCatalogInitializing by viewModel.isCatalogInitializing.collectAsStateWithLifecycle()
     val query by viewModel.searchQuery.collectAsStateWithLifecycle()
     val selectedCategory by viewModel.selectedCategory.collectAsStateWithLifecycle()
     val sortOrder by viewModel.sortOrder.collectAsStateWithLifecycle()
@@ -372,25 +375,25 @@ private fun RuBooksRoot(viewModel: MainViewModel) {
                 if (selectedTab != 3) {
                     TopAppBar(
                     title = {
-                        if (selectedTab == 2) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text(tabTitles[selectedTab])
-                                Spacer(Modifier.width(10.dp))
-                                IconButton(
-                                    onClick = {
-                                        viewModel.refreshPlaybackHistory()
-                                        showHistorySheet = true
-                                    },
-                                    modifier = Modifier.size(36.dp),
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.History,
-                                        contentDescription = "История прослушиваний",
-                                    )
-                                }
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                text = tabTitles[selectedTab],
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Spacer(Modifier.width(10.dp))
+                            IconButton(
+                                onClick = {
+                                    viewModel.refreshPlaybackHistory()
+                                    showHistorySheet = true
+                                },
+                                modifier = Modifier.size(36.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.History,
+                                    contentDescription = "История прослушиваний",
+                                )
                             }
-                        } else {
-                            Text(tabTitles[selectedTab])
                         }
                     },
                     actions = {
@@ -411,6 +414,11 @@ private fun RuBooksRoot(viewModel: MainViewModel) {
                                 verticalAlignment = Alignment.CenterVertically,
                                 modifier = Modifier.padding(end = 16.dp),
                             ) {
+                                ExpandTitlesTopBarButton(
+                                    expanded = settings.expandBookTitles,
+                                    onToggle = { viewModel.setExpandBookTitles(!settings.expandBookTitles) },
+                                )
+                                Spacer(Modifier.width(4.dp))
                                 val showUpdateArrow = (catalogDownloadState.hasIncrementalUpdates && settings.catalogAutoCheckEnabled) ||
                                     catalogDownloadState.isDownloading
                                 if (showUpdateArrow) {
@@ -467,32 +475,40 @@ private fun RuBooksRoot(viewModel: MainViewModel) {
                                     }
                                 }
                             }
-                        } else if (selectedTab == 1 && (settings.toCompletedSmbConfig() != null || remoteServerBooks.isNotEmpty())) {
+                        } else if (selectedTab == 1) {
+                            val hasRemoteBrowser = settings.toCompletedSmbConfig() != null || remoteServerBooks.isNotEmpty()
                             val numFmt = remember { java.text.NumberFormat.getIntegerInstance(java.util.Locale.forLanguageTag("ru-RU")) }
                             val dlCountText = remember(
+                                hasRemoteBrowser,
                                 remoteServerBooks,
                                 settings.serverOnlyFolders,
                                 settings.serverSortOrder,
                                 downloadsRemoteQuery,
                             ) {
-                                val total = remoteServerBooks.size
-                                val filtered = RemoteServerBooksHelper.filterAndSort(
-                                    books = remoteServerBooks,
-                                    onlyFolders = settings.serverOnlyFolders,
-                                    sortOrder = settings.serverSortOrder,
-                                    query = downloadsRemoteQuery,
-                                ).size
-                                if (downloadsRemoteQuery.isNotBlank() || filtered != total) {
-                                    "${numFmt.format(total)} (${numFmt.format(filtered)})"
+                                if (!hasRemoteBrowser) {
+                                    ""
                                 } else {
-                                    numFmt.format(total)
+                                    val total = remoteServerBooks.size
+                                    val filtered = RemoteServerBooksHelper.filterAndSort(
+                                        books = remoteServerBooks,
+                                        onlyFolders = settings.serverOnlyFolders,
+                                        sortOrder = settings.serverSortOrder,
+                                        query = downloadsRemoteQuery,
+                                    ).size
+                                    if (downloadsRemoteQuery.isNotBlank() || filtered != total) {
+                                        "${numFmt.format(total)} (${numFmt.format(filtered)})"
+                                    } else {
+                                        numFmt.format(total)
+                                    }
                                 }
                             }
                             BrowserModeTopBarActions(
-                                showModeSwitch = true,
+                                showModeSwitch = hasRemoteBrowser,
                                 browserMode = downloadsBrowserMode,
                                 countText = dlCountText,
                                 onBrowserModeChange = { downloadsBrowserMode = it },
+                                expandTitles = settings.expandBookTitles,
+                                onToggleExpandTitles = { viewModel.setExpandBookTitles(!settings.expandBookTitles) },
                             )
                         } else if (selectedTab == 2) {
                             val numFmt = remember { java.text.NumberFormat.getIntegerInstance(java.util.Locale.forLanguageTag("ru-RU")) }
@@ -546,6 +562,8 @@ private fun RuBooksRoot(viewModel: MainViewModel) {
                                 browserMode = libraryBrowserMode,
                                 countText = libCountText,
                                 onBrowserModeChange = { libraryBrowserMode = it },
+                                expandTitles = settings.expandBookTitles,
+                                onToggleExpandTitles = { viewModel.setExpandBookTitles(!settings.expandBookTitles) },
                             )
                         }
                     },
@@ -629,6 +647,7 @@ private fun RuBooksRoot(viewModel: MainViewModel) {
                     searchScope = searchScope,
                     books = books,
                     totalFilteredCount = filteredCatalogCount,
+                    isCatalogInitializing = isCatalogInitializing,
                     isSearching = isSearching,
                     isLoadingMore = isLoadingMoreCatalog,
                     homeTrackedMap = homeTrackedMap,
@@ -650,6 +669,7 @@ private fun RuBooksRoot(viewModel: MainViewModel) {
                     onPickDatabase = { dbPicker.launch(arrayOf("*/*")) },
                     preferredCoversQuality = settings.preferredCoversQuality,
                     onPreferredCoversQualityChange = viewModel::setPreferredCoversQuality,
+                    expandTitlesByDefault = settings.expandBookTitles,
                     onDownloadDatabaseWithCovers = { viewModel.downloadCatalogFromGitHub(includeCovers = true) },
                     onDownloadDatabaseWithoutCovers = { viewModel.downloadCatalogFromGitHub(includeCovers = false) },
                 )
@@ -670,6 +690,7 @@ private fun RuBooksRoot(viewModel: MainViewModel) {
                     serverOnlyFolders = settings.serverOnlyFolders,
                     remoteSearchQuery = downloadsRemoteQuery,
                     browserMode = downloadsBrowserMode,
+                    expandTitlesByDefault = settings.expandBookTitles,
                     managedTasks = managedTasks,
                     managedServers = settings.managedServers,
                     activeManagedServerId = settings.activeManagedServer?.id,
@@ -692,6 +713,9 @@ private fun RuBooksRoot(viewModel: MainViewModel) {
                     onServerOnlyFoldersChange = viewModel::setServerOnlyFolders,
                     onPause = viewModel::pauseTorrent,
                     onResume = viewModel::resumeTorrent,
+                    onResumeFull = viewModel::resumeFullTorrent,
+                    onUpdateChapters = viewModel::updateTorrentSelectedChapters,
+                    onEnsureManifest = viewModel::ensureTorrentManifest,
                     onDelete = { hash, deleteFiles -> viewModel.deleteTorrent(hash, deleteFiles) },
                     onPlayReady = { item ->
                         viewModel.playFromTorrent(item)
@@ -749,6 +773,7 @@ private fun RuBooksRoot(viewModel: MainViewModel) {
                         selectedLibraryId = selectedLibraryId,
                         remoteSearchQuery = libraryRemoteQuery,
                         browserMode = libraryBrowserMode,
+                        expandTitlesByDefault = settings.expandBookTitles,
                         knownMoveDestinations = remember(settings.downloadFolderPath, settings.extraLibraryFolders) {
                             buildList {
                                 if (settings.downloadFolderPath.isNotBlank()) add(settings.downloadFolderPath)
@@ -760,6 +785,7 @@ private fun RuBooksRoot(viewModel: MainViewModel) {
                         uploadProgress = uploadProgressState,
                         hasAllFilesAccess = hasAllFilesAccess,
                         managedTasks = managedTasks,
+                        downloads = downloads,
                         activeManagedServerId = activeManaged?.id,
                         activeManagedServer = activeManaged,
                         liveServerTasks = liveServerTasks,
@@ -791,6 +817,15 @@ private fun RuBooksRoot(viewModel: MainViewModel) {
                     onCancelSmbCopy = viewModel::cancelCopyBookToPhone,
                     onRemoveHomeTracked = viewModel::removeTrackedHomeBook,
                     onLinkRemoteTorrent = viewModel::openLinkTorrentDialog,
+                    onResumeFullTorrent = { hash ->
+                        viewModel.resumeFullTorrent(hash)
+                        selectedTab = 1
+                    },
+                    onUpdateTorrentChapters = { hash, selectedIndices ->
+                        viewModel.updateTorrentSelectedChapters(hash, selectedIndices)
+                        selectedTab = 1
+                    },
+                    onEnsureTorrentManifest = viewModel::ensureTorrentManifest,
                     )
                 }
                 3 -> SettingsNavRoot(
@@ -919,6 +954,9 @@ private fun RuBooksRoot(viewModel: MainViewModel) {
                 trackedLocalPath = managedLocalPath ?: homeTracked?.localPath,
             )
         }
+        val activeTorrentForBook = remember(downloads, book.topicId) {
+            downloads.firstOrNull { it.topicId == book.topicId }
+        }
         BookDetailSheet(
             book = book,
             liveSeeders = liveSeeders,
@@ -927,6 +965,7 @@ private fun RuBooksRoot(viewModel: MainViewModel) {
             seederFreshnessHours = settings.seederFreshnessHours,
             homeTracked = homeTracked,
             localMatch = localMatch,
+            activeTorrent = activeTorrentForBook,
             hasWatchTarget = settings.hasActiveWatchTarget,
             watchHostLabel = watchHostLabel,
             isSendingToHome = sendingToHomeTopicIds.contains(book.topicId),
@@ -939,10 +978,19 @@ private fun RuBooksRoot(viewModel: MainViewModel) {
             managedTasksForBook = managedTasksForBook,
             onDismiss = viewModel::closeBookDetails,
             onCheckSeeders = viewModel::checkLiveSeeders,
-            onStartDownload = {
-                viewModel.startDownload(it)
+            onStartDownload = { targetBook, firstChapterOnly ->
+                viewModel.startDownload(targetBook, firstChapterOnly)
                 selectedTab = 1
             },
+            onResumeFullTorrent = { hash ->
+                viewModel.resumeFullTorrent(hash)
+                selectedTab = 1
+            },
+            onUpdateTorrentChapters = { hash, selectedIndices ->
+                viewModel.updateTorrentSelectedChapters(hash, selectedIndices)
+                selectedTab = 1
+            },
+            onEnsureTorrentManifest = viewModel::ensureTorrentManifest,
             onPlayLocalBook = { local ->
                 viewModel.closeBookDetails()
                 selectedTab = 2
@@ -1013,6 +1061,7 @@ private fun RuBooksRoot(viewModel: MainViewModel) {
         }
         PlaybackHistorySheet(
             history = playbackHistory,
+            expandTitlesByDefault = settings.expandBookTitles,
             resolveCoverModel = { rec ->
                 viewModel.resolveCoverModelForHistory(rec) ?: historyCoverResolver(rec)
             },

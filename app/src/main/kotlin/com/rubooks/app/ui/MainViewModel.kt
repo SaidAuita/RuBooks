@@ -96,6 +96,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _catalogStats = MutableStateFlow(CatalogStats())
     val catalogStats: StateFlow<CatalogStats> = _catalogStats.asStateFlow()
 
+    private val _isCatalogInitializing = MutableStateFlow(true)
+    val isCatalogInitializing: StateFlow<Boolean> = _isCatalogInitializing.asStateFlow()
+
     private val _searchQuery = MutableStateFlow("")
     val searchQuery: StateFlow<String> = _searchQuery.asStateFlow()
 
@@ -268,22 +271,29 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun refreshAll() {
         viewModelScope.launch {
-            val snap = container.settingsRepository.getSnapshot()
-            if (!catalogPrefsRestored) {
-                catalogPrefsRestored = true
-                _selectedCategory.value = snap.catalogSelectedCategory
-                _onlyWithMagnet.value = snap.catalogOnlyWithMagnet
-                _onlyWithCover.value = snap.catalogOnlyWithCover
-                _sortOrder.value = snap.catalogSortOrder
-                _sortAscending.value = snap.catalogSortAscending
-                _searchScope.value = snap.catalogSearchScope
+            if (_catalogStats.value.dbPath == null) {
+                _isCatalogInitializing.value = true
             }
-            val preferredQuality = snap.preferredCoversQuality
-            container.catalogRepository.setPreferredCoversQuality(preferredQuality)
-            container.catalogRepository.reload()
-            _catalogStats.value = container.catalogRepository.getStats()
-            container.imageLoader.memoryCache?.clear()
-            refreshCatalogLinkedUi()
+            try {
+                val snap = container.settingsRepository.getSnapshot()
+                if (!catalogPrefsRestored) {
+                    catalogPrefsRestored = true
+                    _selectedCategory.value = snap.catalogSelectedCategory
+                    _onlyWithMagnet.value = snap.catalogOnlyWithMagnet
+                    _onlyWithCover.value = snap.catalogOnlyWithCover
+                    _sortOrder.value = snap.catalogSortOrder
+                    _sortAscending.value = snap.catalogSortAscending
+                    _searchScope.value = snap.catalogSearchScope
+                }
+                val preferredQuality = snap.preferredCoversQuality
+                container.catalogRepository.setPreferredCoversQuality(preferredQuality)
+                container.catalogRepository.reload()
+                _catalogStats.value = container.catalogRepository.getStats()
+                container.imageLoader.memoryCache?.clear()
+                refreshCatalogLinkedUi()
+            } finally {
+                _isCatalogInitializing.value = false
+            }
         }
     }
 
@@ -586,11 +596,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch { container.settingsRepository.setSeederFreshnessHours(hours) }
     }
 
-    fun startDownload(book: CatalogBook) {
+    fun startDownload(book: CatalogBook, firstChapterOnly: Boolean = false) {
         viewModelScope.launch {
-            val res = container.torrentEngine.startBookDownload(book)
+            val res = container.torrentEngine.startBookDownload(book, firstChapterOnly = firstChapterOnly)
             if (res.isSuccess) {
-                _messages.tryEmit("Загрузка «${book.title.take(32)}» начата. Когда 1-й файл скачается, можно сразу слушать!")
+                val msg = if (firstChapterOnly) {
+                    "Загрузка 1-й главы «${book.title.take(28)}» начата. После скачивания встанет на паузу."
+                } else {
+                    "Загрузка «${book.title.take(32)}» начата. Когда 1-й файл скачается, можно сразу слушать!"
+                }
+                _messages.tryEmit(msg)
             } else {
                 _messages.tryEmit(res.exceptionOrNull()?.message ?: "Не удалось запустить торрент")
             }
@@ -688,6 +703,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setServerOnlyFolders(onlyFolders: Boolean) {
         viewModelScope.launch { container.settingsRepository.setServerOnlyFolders(onlyFolders) }
+    }
+
+    fun setExpandBookTitles(expanded: Boolean) {
+        viewModelScope.launch { container.settingsRepository.setExpandBookTitles(expanded) }
     }
 
     fun setAutoSwitchServersByNetwork(enabled: Boolean) {
@@ -1592,6 +1611,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun pauseTorrent(hash: String) = container.torrentEngine.pause(hash)
     fun resumeTorrent(hash: String) = container.torrentEngine.resume(hash)
+    fun resumeFullTorrent(hash: String) = container.torrentEngine.resumeFullDownload(hash)
+    fun updateTorrentSelectedChapters(hash: String, selectedIndices: Set<Int>?) =
+        container.torrentEngine.updateSelectedChapters(hash, selectedIndices)
+    fun ensureTorrentManifest(hash: String) {
+        viewModelScope.launch {
+            container.torrentEngine.ensureTorrentManifest(hash)
+        }
+    }
     fun deleteTorrent(hash: String, deleteFiles: Boolean = true) {
         container.torrentEngine.remove(hash, deleteFiles = deleteFiles)
         viewModelScope.launch {
@@ -2207,18 +2234,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     }
                     if (!canDirectDest && destMediaSpec == null) continue
 
-                    val srcNorm = srcDir.absolutePath.trimEnd(File.separatorChar) + File.separatorChar
                     var allOk = true
                     for (ch in book.chapters) {
                         val srcFile = File(ch.filePath)
                         if (!srcFile.exists() || !srcFile.isFile) continue
                         val relSubDir = if (srcCanon !in protectedRoots) {
-                            srcFile.parentFile?.absolutePath
-                                ?.removePrefix(srcNorm)
-                                ?.replace('\\', '/')
-                                ?.trim('/')
-                                ?.takeIf { it != srcFile.parentFile?.absolutePath }
-                                .orEmpty()
+                            com.rubooks.app.data.library.AudioFileFormats.relativeParentDir(srcDir, srcFile)
                         } else {
                             ""
                         }

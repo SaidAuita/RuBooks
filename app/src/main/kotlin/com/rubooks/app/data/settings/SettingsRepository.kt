@@ -164,6 +164,7 @@ data class AppSettings(
     val serverSortOrder: ServerBookSortOrder = ServerBookSortOrder.RECENT,
     val serverSortAscending: Boolean = false,
     val serverOnlyFolders: Boolean = false,
+    val expandBookTitles: Boolean = false,
     val catalogSelectedCategory: String? = null,
     val catalogHiddenCategories: Set<String> = emptySet(),
     val catalogOnlyWithMagnet: Boolean = true,
@@ -507,6 +508,7 @@ data class SettingsBackup(
     val serverSortOrder: String = ServerBookSortOrder.RECENT.name,
     val serverSortAscending: Boolean = false,
     val serverOnlyFolders: Boolean = false,
+    val expandBookTitles: Boolean = false,
     val catalogSelectedCategory: String? = null,
     val catalogHiddenCategories: List<String> = emptyList(),
     val catalogOnlyWithMagnet: Boolean = true,
@@ -603,6 +605,7 @@ class SettingsRepository internal constructor(
         val SERVER_SORT_ORDER = stringPreferencesKey("server_sort_order")
         val SERVER_SORT_ASCENDING = booleanPreferencesKey("server_sort_ascending")
         val SERVER_ONLY_FOLDERS = booleanPreferencesKey("server_only_folders")
+        val EXPAND_BOOK_TITLES = booleanPreferencesKey("expand_book_titles")
         val CATALOG_SELECTED_CATEGORY = stringPreferencesKey("catalog_selected_category")
         val CATALOG_HIDDEN_CATEGORIES = stringSetPreferencesKey("catalog_hidden_categories")
         val CATALOG_ONLY_WITH_MAGNET = booleanPreferencesKey("catalog_only_with_magnet")
@@ -814,6 +817,7 @@ class SettingsRepository internal constructor(
             }.getOrDefault(ServerBookSortOrder.RECENT),
             serverSortAscending = prefs[Keys.SERVER_SORT_ASCENDING] ?: false,
             serverOnlyFolders = prefs[Keys.SERVER_ONLY_FOLDERS] ?: false,
+            expandBookTitles = prefs[Keys.EXPAND_BOOK_TITLES] ?: false,
             catalogSelectedCategory = prefs[Keys.CATALOG_SELECTED_CATEGORY]?.takeIf { it.isNotBlank() },
             catalogHiddenCategories = prefs[Keys.CATALOG_HIDDEN_CATEGORIES] ?: emptySet(),
             catalogOnlyWithMagnet = prefs[Keys.CATALOG_ONLY_WITH_MAGNET] ?: true,
@@ -1537,6 +1541,11 @@ class SettingsRepository internal constructor(
         store.edit { it[Keys.SERVER_ONLY_FOLDERS] = onlyFolders }
     }
 
+    suspend fun setExpandBookTitles(expanded: Boolean) {
+        ensureInitialized()
+        store.edit { it[Keys.EXPAND_BOOK_TITLES] = expanded }
+    }
+
     suspend fun setCatalogFilterPreferences(
         selectedCategory: String?,
         onlyWithMagnet: Boolean,
@@ -1682,6 +1691,7 @@ class SettingsRepository internal constructor(
             serverSortOrder = snap.serverSortOrder.name,
             serverSortAscending = snap.serverSortAscending,
             serverOnlyFolders = snap.serverOnlyFolders,
+            expandBookTitles = snap.expandBookTitles,
             catalogSelectedCategory = snap.catalogSelectedCategory,
             catalogHiddenCategories = snap.catalogHiddenCategories.sorted(),
             catalogOnlyWithMagnet = snap.catalogOnlyWithMagnet,
@@ -1893,6 +1903,7 @@ class SettingsRepository internal constructor(
                 prefs[Keys.SERVER_SORT_ORDER] = sortOrder.name
                 prefs[Keys.SERVER_SORT_ASCENDING] = backup.serverSortAscending
                 prefs[Keys.SERVER_ONLY_FOLDERS] = backup.serverOnlyFolders
+                prefs[Keys.EXPAND_BOOK_TITLES] = backup.expandBookTitles
                 prefs[Keys.CATALOG_SELECTED_CATEGORY] = backup.catalogSelectedCategory.orEmpty()
                 prefs[Keys.CATALOG_HIDDEN_CATEGORIES] = backup.catalogHiddenCategories.filter { it.isNotBlank() }.toSet()
                 prefs[Keys.CATALOG_ONLY_WITH_MAGNET] = backup.catalogOnlyWithMagnet

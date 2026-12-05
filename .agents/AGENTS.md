@@ -17,7 +17,8 @@
 
 - Для упаковки и публикации баз в `C:\_CODE\Android\RuBooks\releases` использовать скрипт [package_catalog_release.py](file:///C:/_CODE/Android/RuBooks/scripts/package_catalog_release.py).
 - Для сборки APK и релиза на GitHub использовать [build_release.ps1](file:///C:/_CODE/Android/RuBooks/scripts/build_release.ps1) (с флагом `-PackageDatabases` / `-IncludeDatabases` при публикации баз вместе с релизом).
-- При каждом обновлении релизного APK дополнительно записывать актуальную копию `RuBooks-v<versionName>.apk` в `Z:\0\RuBooks\releases` (удаляя там устаревшие `RuBooks-v*.apk`, если диск `Z:` доступен).
+- **Дублирование для локального тестирования**: при каждой новой сборке APK **обязательно** дублировать актуальный `RuBooks-v<versionName>.apk` в `Z:\0\RuBooks\releases` (удаляя там устаревшие `RuBooks-v*.apk`, если диск `Z:` доступен). Скрипт [build_release.ps1](file:///C:/_CODE/Android/RuBooks/scripts/build_release.ps1) делает это автоматически по умолчанию (`$CopyToDir = "Z:\0\RuBooks\releases"`).
+- После внесения изменений в код и проверки тестов для локального тестирования на устройстве сразу собирать актуальный релизный APK (с поднятием версии) через [build_release.ps1](file:///C:/_CODE/Android/RuBooks/scripts/build_release.ps1), чтобы свежая сборка попала и в `releases\`, и в `Z:\0\RuBooks\releases`.
 
 ## 3. Версионирование
 - При каждом новом билде синхронно поднимать **оба** поля в [app/build.gradle.kts](file:///C:/_CODE/Android/RuBooks/app/build.gradle.kts):

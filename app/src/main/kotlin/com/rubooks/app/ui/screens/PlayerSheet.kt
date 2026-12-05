@@ -460,7 +460,7 @@ fun FullPlayerSheet(
                     shape = RoundedCornerShape(8.dp),
                 ) {
                     Text(
-                        text = "Потоковое чтение • готовых глав: ${state.chapters.size}",
+                        text = "Скачана не полностью • готовых глав: ${state.chapters.size}",
                         style = MaterialTheme.typography.labelSmall,
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
                     )

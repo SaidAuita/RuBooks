@@ -2917,6 +2917,31 @@ class RuBooksUnitTest {
 
             val collectedFiles = com.rubooks.app.data.library.LibraryScanner.collectLocalBookAudioFiles(begDir)
             assertEquals(listOf("00002.mp3", "00010.mp3", "00093.mp3"), collectedFiles.map { it.name })
+            assertEquals(
+                listOf("001 / 00002", "001 / 00010", "002 / 00093"),
+                collectedFiles.map { com.rubooks.app.data.library.AudioFileFormats.chapterDisplayTitle(begDir, it) },
+            )
+            val flatTrack = java.io.File(otherBookDir, "15.mp3")
+            assertEquals("15", com.rubooks.app.data.library.AudioFileFormats.chapterDisplayTitle(otherBookDir, flatTrack))
+            assertEquals("", com.rubooks.app.data.library.AudioFileFormats.relativeParentDir(otherBookDir, flatTrack))
+        } finally {
+            tempRoot.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `chapterDisplayTitle never leaks full filesystem path for flat or external files`() {
+        val tempRoot = kotlin.io.path.createTempDirectory("rubooks_chapter_titles").toFile()
+        try {
+            val bookDir = java.io.File(tempRoot, "6657612_Булгаков_Мастер")
+            val nestedDir = java.io.File(bookDir, "CD1/Part2")
+            val flatFile = java.io.File(bookDir, "15.mp3")
+            val nestedFile = java.io.File(nestedDir, "03.mp3")
+            val outsideFile = java.io.File(tempRoot, "other/99.mp3")
+
+            assertEquals("15", com.rubooks.app.data.library.AudioFileFormats.chapterDisplayTitle(bookDir, flatFile))
+            assertEquals("CD1/Part2 / 03", com.rubooks.app.data.library.AudioFileFormats.chapterDisplayTitle(bookDir, nestedFile))
+            assertEquals("99", com.rubooks.app.data.library.AudioFileFormats.chapterDisplayTitle(bookDir, outsideFile))
         } finally {
             tempRoot.deleteRecursively()
         }
@@ -3268,5 +3293,298 @@ class RuBooksUnitTest {
         )
         assertEquals("Каменистый/Каменистый Артем - Альфа-ноль 11", authorFlatRes.relativePath)
         assertEquals("T:\\toorent_ready\\_AudioBook\\Каменистый\\Каменистый Артем - Альфа-ноль 11", authorFlatRes.windowsFullPath)
+    }
+
+    @Test
+    fun `torrentPauseStateHelper requires AUTO_MANAGED cleared for real pause and enforces state labels`() {
+        // If AUTO_MANAGED is still set alongside PAUSED, libtorrent auto-manage resumes the torrent
+        assertFalse(
+            com.rubooks.app.torrent.TorrentPauseStateHelper.isExplicitlyPaused(
+                isPausedFlagSet = true,
+                isAutoManagedFlagSet = true,
+            ),
+        )
+        assertTrue(
+            com.rubooks.app.torrent.TorrentPauseStateHelper.isExplicitlyPaused(
+                isPausedFlagSet = true,
+                isAutoManagedFlagSet = false,
+            ),
+        )
+        assertFalse(
+            com.rubooks.app.torrent.TorrentPauseStateHelper.isExplicitlyPaused(
+                isPausedFlagSet = false,
+                isAutoManagedFlagSet = false,
+            ),
+        )
+
+        // Manual pause must enforce pause when handle still has AUTO_MANAGED or is not paused
+        assertTrue(
+            com.rubooks.app.torrent.TorrentPauseStateHelper.shouldEnforcePause(
+                isManualPaused = true,
+                isPolicyPaused = false,
+                isPausedFlagSet = true,
+                isAutoManagedFlagSet = true,
+            ),
+        )
+        assertTrue(
+            com.rubooks.app.torrent.TorrentPauseStateHelper.shouldEnforcePause(
+                isManualPaused = true,
+                isPolicyPaused = false,
+                isPausedFlagSet = false,
+                isAutoManagedFlagSet = false,
+            ),
+        )
+        assertFalse(
+            com.rubooks.app.torrent.TorrentPauseStateHelper.shouldEnforcePause(
+                isManualPaused = true,
+                isPolicyPaused = false,
+                isPausedFlagSet = true,
+                isAutoManagedFlagSet = false,
+            ),
+        )
+
+        // Policy pause (e.g. Wi-Fi only / stop seeding) also enforces pause if AUTO_MANAGED is still set
+        assertTrue(
+            com.rubooks.app.torrent.TorrentPauseStateHelper.shouldEnforcePause(
+                isManualPaused = false,
+                isPolicyPaused = true,
+                isPausedFlagSet = true,
+                isAutoManagedFlagSet = true,
+            ),
+        )
+
+        // State label resolution
+        assertEquals(
+            com.rubooks.app.data.model.TorrentStateLabel.PAUSED,
+            com.rubooks.app.torrent.TorrentPauseStateHelper.resolveStateLabel(
+                isTorrentFinished = false,
+                allowSeeding = false,
+                isManualPaused = true,
+                hasMetadata = true,
+                isCheckingFiles = false,
+            ),
+        )
+        assertEquals(
+            com.rubooks.app.data.model.TorrentStateLabel.COMPLETED,
+            com.rubooks.app.torrent.TorrentPauseStateHelper.resolveStateLabel(
+                isTorrentFinished = true,
+                allowSeeding = false,
+                isManualPaused = true,
+                hasMetadata = true,
+                isCheckingFiles = false,
+            ),
+        )
+        assertEquals(
+            com.rubooks.app.data.model.TorrentStateLabel.DOWNLOADING,
+            com.rubooks.app.torrent.TorrentPauseStateHelper.resolveStateLabel(
+                isTorrentFinished = false,
+                allowSeeding = false,
+                isManualPaused = false,
+                hasMetadata = true,
+                isCheckingFiles = false,
+            ),
+        )
+
+        // SavedTorrentRecord defaults and paused state
+        val rec = com.rubooks.app.data.library.SavedTorrentRecord(
+            infoHash = "0123456789abcdef0123456789abcdef01234567",
+            topicId = "123",
+            title = "Книга",
+            author = "Автор",
+            coverUrl = null,
+            magnetUrl = "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567",
+            savePath = "/tmp/book",
+        )
+        assertFalse(rec.isPaused)
+        assertFalse(rec.firstChapterOnly)
+        assertTrue(rec.copy(isPaused = true).isPaused)
+    }
+
+    @Test
+    fun `firstChapterOnly mode prioritizes only first audio file and auto-pauses without marking book finished`() {
+        val names = listOf("cover.jpg", "10.mp3", "2.mp3", "3.mp3", "1.mp3")
+        val paths = listOf("Book/cover.jpg", "Book/10.mp3", "Book/2.mp3", "Book/3.mp3", "Book/1.mp3")
+
+        val trialPrio = com.rubooks.app.torrent.TorrentPauseStateHelper.computeFilePrioritySwigValues(
+            fileNames = names,
+            filePaths = paths,
+            firstChapterOnly = true,
+        )
+        // Natural order of audio: 1.mp3 (idx 4) -> 7; everything else (cover, 10, 2, 3) -> 0 (IGNORE)
+        assertEquals(listOf(0, 0, 0, 0, 7), trialPrio.toList())
+
+        val fullPrio = com.rubooks.app.torrent.TorrentPauseStateHelper.computeFilePrioritySwigValues(
+            fileNames = names,
+            filePaths = paths,
+            firstChapterOnly = false,
+        )
+        // cover=4, 10.mp3=4 (order 3 -> 5), 2.mp3=6 (order 1), 3.mp3=5 (order 2), 1.mp3=7 (order 0)
+        assertEquals(listOf(4, 5, 6, 5, 7), fullPrio.toList())
+
+        // Multi-chapter book: while 1st chapter incomplete -> no auto-pause, not finished
+        assertFalse(
+            com.rubooks.app.torrent.TorrentPauseStateHelper.shouldAutoPauseAfterFirstChapter(
+                firstChapterOnly = true,
+                audioCount = 15,
+                firstAudioComplete = false,
+            ),
+        )
+        assertFalse(
+            com.rubooks.app.torrent.TorrentPauseStateHelper.isEffectivelyFinished(
+                firstChapterOnly = true,
+                audioCount = 15,
+                recFinished = false,
+                statusFinished = true,
+            ),
+        )
+
+        // Multi-chapter book: when 1st chapter completes -> auto-pause triggers, book still NOT marked finished
+        assertTrue(
+            com.rubooks.app.torrent.TorrentPauseStateHelper.shouldAutoPauseAfterFirstChapter(
+                firstChapterOnly = true,
+                audioCount = 15,
+                firstAudioComplete = true,
+            ),
+        )
+
+        // Single-chapter book: no multi-chapter pause needed, can complete normally
+        assertFalse(
+            com.rubooks.app.torrent.TorrentPauseStateHelper.shouldAutoPauseAfterFirstChapter(
+                firstChapterOnly = true,
+                audioCount = 1,
+                firstAudioComplete = true,
+            ),
+        )
+        assertTrue(
+            com.rubooks.app.torrent.TorrentPauseStateHelper.isEffectivelyFinished(
+                firstChapterOnly = true,
+                audioCount = 1,
+                recFinished = false,
+                statusFinished = true,
+            ),
+        )
+
+        // TorrentDownloadItem trial paused state
+        val tempFile = java.io.File.createTempFile("rubooks_trial_ch1", ".mp3")
+        try {
+            tempFile.writeBytes(byteArrayOf(1, 2, 3, 4))
+            val files = listOf(
+                com.rubooks.app.data.model.TorrentFileItem(
+                    index = 0,
+                    name = tempFile.name,
+                    relativePath = tempFile.name,
+                    absolutePath = tempFile.absolutePath,
+                    sizeBytes = 4L,
+                    downloadedBytes = 4L,
+                    isAudio = true,
+                ),
+                com.rubooks.app.data.model.TorrentFileItem(
+                    index = 1,
+                    name = "02.mp3",
+                    relativePath = "02.mp3",
+                    absolutePath = "/nonexistent/02.mp3",
+                    sizeBytes = 1000L,
+                    downloadedBytes = 0L,
+                    isAudio = true,
+                ),
+            )
+            val pausedTrial = com.rubooks.app.data.model.TorrentDownloadItem(
+                infoHash = "abc",
+                topicId = "1",
+                title = "Test",
+                savePath = tempFile.parent ?: "",
+                state = com.rubooks.app.data.model.TorrentStateLabel.PAUSED,
+                progress = 1f,
+                downloadSpeedBytesPerSec = 0L,
+                uploadSpeedBytesPerSec = 0L,
+                numPeers = 0,
+                numSeeds = 0,
+                totalBytes = 4L,
+                downloadedBytes = 4L,
+                files = files,
+                firstChapterOnly = true,
+            )
+            assertTrue(pausedTrial.isFirstChapterTrialPaused)
+            assertFalse(pausedTrial.copy(firstChapterOnly = false).isFirstChapterTrialPaused)
+            assertFalse(pausedTrial.copy(state = com.rubooks.app.data.model.TorrentStateLabel.DOWNLOADING).isFirstChapterTrialPaused)
+        } finally {
+            tempFile.delete()
+        }
+    }
+
+    @Test
+    fun `arbitrary chapter selection encodes CSV, computes priorities, and auto-pauses when subset completes`() {
+        val names = listOf("cover.jpg", "01.mp3", "02.mp3", "03.mp3", "04.mp3", "05.mp3", "06.mp3")
+        val paths = names.map { "Book/$it" }
+
+        // Select "Первые 5" (indices 0..4) out of 6 audio files
+        val firstFive = setOf(0, 1, 2, 3, 4)
+        val csv = com.rubooks.app.torrent.TorrentPauseStateHelper.encodeSelectedChaptersCsv(firstFive)
+        assertEquals("0,1,2,3,4", csv)
+        assertEquals(firstFive, com.rubooks.app.torrent.TorrentPauseStateHelper.parseSelectedChaptersCsv(csv))
+        assertEquals(
+            setOf(0),
+            com.rubooks.app.torrent.TorrentPauseStateHelper.resolveSelectedChapters(null, firstChapterOnly = true),
+        )
+
+        val prio = com.rubooks.app.torrent.TorrentPauseStateHelper.computeFilePrioritySwigValues(
+            fileNames = names,
+            filePaths = paths,
+            selectedAudioOrderIndices = setOf(0, 3, 4), // chapters 1, 4, 5
+        )
+        // cover=0, 01.mp3=7 (rank 0), 02.mp3=0, 03.mp3=0, 04.mp3=6 (rank 1), 05.mp3=5 (rank 2), 06.mp3=0
+        assertEquals(listOf(0, 7, 0, 0, 6, 5, 0), prio.toList())
+
+        // Not all selected are complete yet
+        assertFalse(
+            com.rubooks.app.torrent.TorrentPauseStateHelper.shouldAutoPauseAfterPartialSelection(
+                selectedAudioOrderIndices = setOf(0, 3, 4),
+                audioCount = 6,
+                completedAudioOrderIndices = setOf(0, 3),
+            ),
+        )
+        // All selected complete -> auto-pause triggers, book not finished
+        assertTrue(
+            com.rubooks.app.torrent.TorrentPauseStateHelper.shouldAutoPauseAfterPartialSelection(
+                selectedAudioOrderIndices = setOf(0, 3, 4),
+                audioCount = 6,
+                completedAudioOrderIndices = setOf(0, 3, 4),
+            ),
+        )
+        assertFalse(
+            com.rubooks.app.torrent.TorrentPauseStateHelper.isEffectivelyFinished(
+                selectedAudioOrderIndices = setOf(0, 3, 4),
+                audioCount = 6,
+                recFinished = false,
+                statusFinished = true,
+            ),
+        )
+        // Selecting all 6 chapters -> full book mode, no partial auto-pause
+        assertFalse(
+            com.rubooks.app.torrent.TorrentPauseStateHelper.shouldAutoPauseAfterPartialSelection(
+                selectedAudioOrderIndices = setOf(0, 1, 2, 3, 4, 5),
+                audioCount = 6,
+                completedAudioOrderIndices = setOf(0, 1, 2, 3, 4, 5),
+            ),
+        )
+        assertTrue(
+            com.rubooks.app.torrent.TorrentPauseStateHelper.isEffectivelyFinished(
+                selectedAudioOrderIndices = setOf(0, 1, 2, 3, 4, 5),
+                audioCount = 6,
+                recFinished = false,
+                statusFinished = true,
+                allAudioComplete = true,
+            ),
+        )
+        // Guard against 350ms async prioritizeFiles window right after switching back to full book
+        assertFalse(
+            com.rubooks.app.torrent.TorrentPauseStateHelper.isEffectivelyFinished(
+                selectedAudioOrderIndices = null,
+                audioCount = 60,
+                recFinished = false,
+                statusFinished = true,
+                allAudioComplete = false,
+            ),
+        )
     }
 }

@@ -556,6 +556,8 @@ data class TorrentDownloadItem(
     val downloadedBytes: Long,
     val files: List<TorrentFileItem> = emptyList(),
     val errorMessage: String? = null,
+    val firstChapterOnly: Boolean = false,
+    val selectedChapterIndices: Set<Int>? = null,
 ) {
     val audioFiles: List<TorrentFileItem>
         get() = files.filter { it.isAudio }
@@ -565,6 +567,25 @@ data class TorrentDownloadItem(
 
     val firstAudioReady: Boolean
         get() = state == TorrentStateLabel.COMPLETED || audioFiles.firstOrNull()?.isComplete == true || readyAudioFiles.isNotEmpty()
+
+    val isPartialSelection: Boolean
+        get() = selectedChapterIndices != null || firstChapterOnly
+
+    val selectedAudioCount: Int
+        get() = selectedChapterIndices?.size ?: if (firstChapterOnly) 1 else audioFiles.size
+
+    val areAllSelectedAudioReady: Boolean
+        get() {
+            val audio = audioFiles
+            if (audio.isEmpty()) return false
+            val sel = selectedChapterIndices ?: if (firstChapterOnly) setOf(0) else null
+            if (sel == null) return readyAudioFiles.size >= audio.size
+            val valid = sel.filter { it in audio.indices }
+            return valid.isNotEmpty() && valid.all { audio[it].isComplete }
+        }
+
+    val isFirstChapterTrialPaused: Boolean
+        get() = isPartialSelection && state == TorrentStateLabel.PAUSED && readyAudioFiles.isNotEmpty()
 }
 
 data class LocalChapter(

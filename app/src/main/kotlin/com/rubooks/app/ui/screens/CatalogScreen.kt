@@ -29,6 +29,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
+import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.Check
@@ -41,6 +42,7 @@ import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.RadioButtonUnchecked
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.SwapVert
@@ -105,11 +107,13 @@ import com.rubooks.app.data.model.LocalBook
 import com.rubooks.app.data.model.SeederFreshnessHelper
 import com.rubooks.app.data.model.SmbCopyProgress
 import com.rubooks.app.data.model.SortOrder
+import com.rubooks.app.data.model.TorrentDownloadItem
 import com.rubooks.app.data.torrents.DownloadIntegrationMode
 import com.rubooks.app.data.torrents.ManagedServerProfile
 import com.rubooks.app.data.torrents.ManagedTaskStatus
 import com.rubooks.app.ui.components.BookCoverImage
 import com.rubooks.app.ui.components.CoversQualitySelector
+import com.rubooks.app.ui.components.ExpandableBookTitle
 import com.rubooks.app.ui.components.RemoteBookActionRow
 import com.rubooks.app.ui.components.SeedersBadge
 import com.rubooks.app.ui.components.formatSmbCopyStatus
@@ -127,6 +131,7 @@ fun CatalogScreen(
     searchScope: CatalogSearchScope = CatalogSearchScope.ALL,
     books: List<CatalogBook>,
     totalFilteredCount: Int = books.size,
+    isCatalogInitializing: Boolean = false,
     isSearching: Boolean,
     isLoadingMore: Boolean = false,
     homeTrackedMap: Map<String, HomeTrackedBook>,
@@ -148,6 +153,7 @@ fun CatalogScreen(
     onPickDatabase: () -> Unit,
     preferredCoversQuality: CoversQualityPreset = CoversQualityPreset.STANDARD,
     onPreferredCoversQualityChange: (CoversQualityPreset) -> Unit = {},
+    expandTitlesByDefault: Boolean = false,
     onDownloadDatabaseWithCovers: () -> Unit,
     onDownloadDatabaseWithoutCovers: () -> Unit,
 ) {
@@ -325,7 +331,55 @@ fun CatalogScreen(
             )
         }
 
-        if (stats.dbPath == null) {
+        if (stats.dbPath == null && isCatalogInitializing && !downloadState.isDownloading) {
+            val isDark = isSystemInDarkTheme()
+            val greenBg = if (isDark) Color(0xFF132E22) else Color(0xFFEAF7EE)
+            val greenFg = if (isDark) Color(0xFF81C784) else Color(0xFF1B5E20)
+            val greenBody = if (isDark) Color(0xFFC8E6C9) else Color(0xFF234D2C)
+            val greenBorder = if (isDark) Color(0xFF2E6F4E) else Color(0xFF81C784)
+
+            Box(
+                modifier = Modifier.fillMaxSize().padding(24.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(16.dp),
+                    colors = CardDefaults.cardColors(containerColor = greenBg),
+                    border = BorderStroke(1.dp, greenBorder),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(22.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(34.dp),
+                            color = greenFg,
+                            strokeWidth = 3.dp,
+                        )
+                        Text(
+                            text = "Подключаем базу каталога...",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = greenFg,
+                            textAlign = TextAlign.Center,
+                        )
+                        Text(
+                            text = "Идёт загрузка и проверка локальной базы книг. После обновления программы это может занять несколько секунд — пожалуйста, немного подождите, переустанавливать базу не нужно.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = greenBody,
+                            textAlign = TextAlign.Center,
+                        )
+                        LinearProgressIndicator(
+                            modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(4.dp)),
+                            color = greenFg,
+                            trackColor = greenBorder.copy(alpha = 0.35f),
+                        )
+                    }
+                }
+            }
+        } else if (stats.dbPath == null) {
             Box(
                 modifier = Modifier.fillMaxSize().padding(24.dp),
                 contentAlignment = Alignment.Center,
@@ -441,6 +495,7 @@ fun CatalogScreen(
                     CatalogBookCard(
                         book = book,
                         showRegisteredAge = sortOrder == SortOrder.RECENT,
+                        expandTitlesByDefault = expandTitlesByDefault,
                         effectiveSeeders = effective.seeders,
                         effectiveLeechers = if (effective.isPeersOnly) null else effective.leechers,
                         isSeedersFresh = effective.isFresh,
@@ -491,6 +546,7 @@ fun CatalogScreen(
 private fun CatalogBookCard(
     book: CatalogBook,
     showRegisteredAge: Boolean = false,
+    expandTitlesByDefault: Boolean = false,
     effectiveSeeders: Int,
     effectiveLeechers: Int?,
     isSeedersFresh: Boolean,
@@ -499,9 +555,6 @@ private fun CatalogBookCard(
     onCheckSeeders: () -> Unit,
     onClick: () -> Unit,
 ) {
-    var isTitleExpanded by rememberSaveable(book.topicId) { mutableStateOf(false) }
-    var isTitleOverflowing by remember(book.topicId) { mutableStateOf(false) }
-
     Card(
         modifier = Modifier
             .fillMaxWidth()
@@ -525,25 +578,10 @@ private fun CatalogBookCard(
                     .animateContentSize(),
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                val titleModifier = if (isTitleOverflowing || isTitleExpanded) {
-                    Modifier
-                        .fillMaxWidth()
-                        .clickable { isTitleExpanded = !isTitleExpanded }
-                } else {
-                    Modifier.fillMaxWidth()
-                }
-                Text(
-                    text = book.title,
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = if (isTitleExpanded) Int.MAX_VALUE else 2,
-                    overflow = TextOverflow.Ellipsis,
-                    onTextLayout = { layoutResult ->
-                        if (!isTitleExpanded) {
-                            isTitleOverflowing = layoutResult.hasVisualOverflow
-                        }
-                    },
-                    modifier = titleModifier,
+                ExpandableBookTitle(
+                    title = book.title,
+                    titleKey = book.topicId,
+                    expandByDefault = expandTitlesByDefault,
                 )
                 if (book.author.isNotBlank()) {
                     Text(
@@ -672,6 +710,7 @@ fun BookDetailSheet(
     seederFreshnessHours: Int,
     homeTracked: HomeTrackedBook?,
     localMatch: LocalBook?,
+    activeTorrent: TorrentDownloadItem? = null,
     hasWatchTarget: Boolean,
     watchHostLabel: String,
     isSendingToHome: Boolean,
@@ -684,7 +723,10 @@ fun BookDetailSheet(
     managedTasksForBook: List<ManagedTorrentTaskRecord> = emptyList(),
     onDismiss: () -> Unit,
     onCheckSeeders: (CatalogBook) -> Unit,
-    onStartDownload: (CatalogBook) -> Unit,
+    onStartDownload: (CatalogBook, Boolean) -> Unit,
+    onResumeFullTorrent: (String) -> Unit = {},
+    onUpdateTorrentChapters: (String, Set<Int>?) -> Unit = { _, _ -> },
+    onEnsureTorrentManifest: (String) -> Unit = {},
     onPlayLocalBook: (LocalBook) -> Unit,
     onSendToHomeSeedbox: (CatalogBook) -> Unit,
     onFetchFromHomeServer: (CatalogBook) -> Unit,
@@ -703,6 +745,9 @@ fun BookDetailSheet(
         mutableStateOf(activeManagedServerId ?: managedServers.firstOrNull()?.id)
     }
     var showDuplicateLegacyConfirm by remember { mutableStateOf(false) }
+    var firstChapterOnly by remember(book.topicId) { mutableStateOf(false) }
+    var showFirstChapterInfo by remember { mutableStateOf(false) }
+    var showEditTorrentChapters by remember { mutableStateOf(false) }
     val hasReadyManaged = managedTasksForBook.any {
         it.isDispatched && (it.status == ManagedTaskStatus.COMPLETED || it.status == ManagedTaskStatus.SEEDING)
     }
@@ -928,23 +973,75 @@ fun BookDetailSheet(
             }
 
             if (localMatch != null) {
-                Button(
-                    onClick = { onPlayLocalBook(localMatch) },
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = Color(0xFF2E7D32),
-                        contentColor = Color.White,
-                    ),
+                Column(
                     modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(20.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("Воспроизвести")
+                    val isPartialLocal = localMatch.isIncompleteTorrent ||
+                        (activeTorrent != null && activeTorrent.state != com.rubooks.app.data.model.TorrentStateLabel.COMPLETED && activeTorrent.state != com.rubooks.app.data.model.TorrentStateLabel.SEEDING)
+                    Button(
+                        onClick = { onPlayLocalBook(localMatch) },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = Color(0xFF2E7D32),
+                            contentColor = Color.White,
+                        ),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(20.dp))
+                        Spacer(Modifier.width(6.dp))
+                        val totalAudio = activeTorrent?.audioFiles?.size ?: 0
+                        Text(
+                            if (isPartialLocal && totalAudio > localMatch.totalChapters) {
+                                "Воспроизвести (${localMatch.totalChapters}/$totalAudio гл.)"
+                            } else if (isPartialLocal) {
+                                "Воспроизвести (скачана не полностью)"
+                            } else {
+                                "Воспроизвести"
+                            },
+                        )
+                    }
+                    if (activeTorrent?.isFirstChapterTrialPaused == true) {
+                        val audioCount = activeTorrent.audioFiles.size
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            OutlinedButton(
+                                onClick = {
+                                    onResumeFullTorrent(activeTorrent.infoHash)
+                                    onDismiss()
+                                },
+                                colors = ButtonDefaults.outlinedButtonColors(contentColor = Color(0xFF2E7D32)),
+                                border = BorderStroke(1.dp, Color(0xFF2E7D32)),
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    text = if (audioCount > 1) "Скачать всю книгу ($audioCount гл.)" else "Скачать всю книгу",
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            if (audioCount > 1 || activeTorrent.isPartialSelection) {
+                                IconButton(onClick = { showEditTorrentChapters = true }) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Edit,
+                                        contentDescription = "Выбрать главы",
+                                        tint = MaterialTheme.colorScheme.primary,
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
             } else if (book.hasMagnet) {
                 val isDark = isSystemInDarkTheme()
                 val sentGreenBg = if (isDark) Color(0xFF132E22) else Color(0xFFDFF5E3)
                 val sentGreenFg = if (isDark) Color(0xFF81C784) else Color(0xFF1B5E20)
                 val sentGreenBorder = if (isDark) Color(0xFF2E6F4E) else Color(0xFF81C784)
+                val activeGreenPill = Color(0xFF2E7D32)
                 val errRedBg = Color(0xFFFFEBEE)
                 val errRedFg = Color(0xFFB71C1C)
                 val errRedBorder = Color(0xFFE57373)
@@ -953,17 +1050,120 @@ fun BookDetailSheet(
                     modifier = Modifier.fillMaxWidth(),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    OutlinedButton(
-                        onClick = {
-                            onStartDownload(book)
-                            onDismiss()
-                        },
-                        colors = ButtonDefaults.outlinedButtonColors(contentColor = sentGreenFg),
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("Скачать на телефон")
+                    if (activeTorrent?.isFirstChapterTrialPaused == true) {
+                        val audioCount = activeTorrent.audioFiles.size
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Button(
+                                onClick = {
+                                    onResumeFullTorrent(activeTorrent.infoHash)
+                                    onDismiss()
+                                },
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = activeGreenPill,
+                                    contentColor = Color.White,
+                                ),
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    text = if (audioCount > 1) "Скачать всю книгу ($audioCount гл.)" else "Скачать всю книгу",
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            if (audioCount > 1 || activeTorrent.isPartialSelection) {
+                                IconButton(onClick = { showEditTorrentChapters = true }) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Edit,
+                                        contentDescription = "Выбрать главы",
+                                        tint = MaterialTheme.colorScheme.primary,
+                                    )
+                                }
+                            }
+                        }
+                    } else {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = if (firstChapterOnly) activeGreenPill else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                                border = BorderStroke(
+                                    width = 1.dp,
+                                    color = if (firstChapterOnly) activeGreenPill else MaterialTheme.colorScheme.outlineVariant,
+                                ),
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable { firstChapterOnly = !firstChapterOnly },
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = if (firstChapterOnly) Icons.Rounded.CheckCircle else Icons.Rounded.RadioButtonUnchecked,
+                                        contentDescription = null,
+                                        tint = if (firstChapterOnly) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                    Text(
+                                        text = "1 глава",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = if (firstChapterOnly) Color.White else MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 1,
+                                    )
+                                }
+                            }
+                            Text(
+                                text = "скачать 1 главу + пауза",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = if (firstChapterOnly) sentGreenFg else MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clickable { firstChapterOnly = !firstChapterOnly },
+                            )
+                            IconButton(
+                                onClick = { showFirstChapterInfo = true },
+                                modifier = Modifier.size(28.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Info,
+                                    contentDescription = "О режиме 1 глава",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                onStartDownload(book, firstChapterOnly)
+                                onDismiss()
+                            },
+                            colors = ButtonDefaults.outlinedButtonColors(
+                                containerColor = if (firstChapterOnly) sentGreenBg else Color.Transparent,
+                                contentColor = sentGreenFg,
+                            ),
+                            border = BorderStroke(
+                                width = 1.dp,
+                                color = if (firstChapterOnly) sentGreenBorder else MaterialTheme.colorScheme.outline,
+                            ),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(if (firstChapterOnly) "Скачать 1 главу на телефон" else "Скачать на телефон")
+                        }
                     }
 
                     when {
@@ -1476,6 +1676,41 @@ fun BookDetailSheet(
                     Text("Отмена")
                 }
             },
+        )
+    }
+
+    if (showFirstChapterInfo) {
+        AlertDialog(
+            onDismissRequest = { showFirstChapterInfo = false },
+            title = { Text("Режим «1 глава»") },
+            text = {
+                Text(
+                    "Для оценки качества аудиокниги можно скачать только 1 главу и запустить на воспроизведение. " +
+                        "После завершения 1-й главы торрент встанет на паузу. Если устраивает качество — можно продолжить скачивание всей книги.",
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = { showFirstChapterInfo = false }) {
+                    Text("Понятно")
+                }
+            },
+        )
+    }
+
+    if (showEditTorrentChapters && activeTorrent != null && activeTorrent.audioFiles.isNotEmpty()) {
+        LaunchedEffect(activeTorrent.infoHash, activeTorrent.audioFiles.size) {
+            if (activeTorrent.audioFiles.size <= 1) {
+                onEnsureTorrentManifest(activeTorrent.infoHash)
+            }
+        }
+        com.rubooks.app.ui.components.TorrentChapterPickerDialog(
+            item = activeTorrent,
+            onConfirmSelection = { selectedIndices ->
+                onUpdateTorrentChapters(activeTorrent.infoHash, selectedIndices)
+                showEditTorrentChapters = false
+                onDismiss()
+            },
+            onDismiss = { showEditTorrentChapters = false },
         )
     }
 }

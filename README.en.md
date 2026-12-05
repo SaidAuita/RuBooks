@@ -57,7 +57,22 @@ To avoid typing IP addresses, UNC paths, and templates on a phone keyboard:
 
 ---
 
-## What's New (in v1.56)
+## What's New (v1.57 → v1.71)
+
+* **"1 Chapter + Pause" Trial Mode & Selective Chapter Download (`v1.58–v1.65`)**:
+  * added a compact **"1 глава + пауза"** toggle in the book detail sheet to fetch only the first chapter first, preview narration quality, and optionally download the rest afterwards;
+  * added a full-screen chapter picker with checkboxes and quick presets (**All**, **Clear**, **First 5**), plus one-tap full-book continuation from **Downloads** and **My Books**;
+  * hardened phone torrent start/pause state handling, peer wake-up reannounce, and partially downloaded chapter resumption.
+* **Incomplete Book Badge in My Books (`v1.62–v1.63`)**:
+  * partially downloaded books display an orange **`!`** badge on the top-left of the cover; tapping it shows downloaded vs. total chapter counts and actions to resume or edit selected chapters.
+* **Expandable Titles & Cleaner Compact Cards (`v1.66–v1.70`)**:
+  * in **My Books** and **Server Books** (**Downloads**), titles now span the full width beside the cover while action buttons sit cleanly on the author/metadata row;
+  * tapping long titles expands/collapses them across **Catalog**, **Downloads**, **My Books**, and **Playback History**, paired with a persisted global expand-titles arrow toggle in the top bar;
+  * made the **Phone Torrents** section collapsible in **Downloads**, and showed clean chapter filenames instead of full filesystem paths in chapter pickers and the player.
+* **Global History Button (`v1.71`)**:
+  * added the **Playback History** icon button to the top bar of **Catalog** and **Downloads** (matching **My Books**).
+
+## What's New (v1.53 → v1.56)
 
 * **Accurate Catalog Total Counter (`v1.55–v1.56`)**:
   * the **Catalog** top bar shows the real total number of entries in your local database (`stats.totalBooks`), keeping the clean `Найдено: N • показано K` summary line below filters;
@@ -101,7 +116,7 @@ To avoid typing IP addresses, UNC paths, and templates on a phone keyboard:
 
 ## Installation & Quick Start
 
-1. Download **`RuBooks-v1.56.apk`** from [GitHub Releases](https://github.com/SaidAuita/RuBooks/releases) and install it on Android 11+ (built-in updater in **Settings → About** handles subsequent updates automatically).
+1. Download **`RuBooks-v1.71.apk`** from [GitHub Releases](https://github.com/SaidAuita/RuBooks/releases) and install it on Android 11+ (built-in updater in **Settings → About** handles subsequent updates automatically).
 2. Run the initial setup wizard to pick your download folder and optionally connect a server or use **Phone only** mode.
 3. On the **Catalog** tab, download **`Catalog DB + Covers`** (or DB only) directly from Releases, or import `.db` files manually via USB/SMB.
 

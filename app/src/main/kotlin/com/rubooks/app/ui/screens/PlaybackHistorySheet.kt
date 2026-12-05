@@ -49,6 +49,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.rubooks.app.data.library.BookProgressRecord
 import com.rubooks.app.ui.components.BookCoverImage
+import com.rubooks.app.ui.components.ExpandableBookTitle
 import com.rubooks.app.ui.components.formatDurationMs
 import java.io.File
 import java.text.SimpleDateFormat
@@ -59,6 +60,7 @@ import java.util.Locale
 @Composable
 fun PlaybackHistorySheet(
     history: List<BookProgressRecord>,
+    expandTitlesByDefault: Boolean = false,
     resolveCoverModel: (BookProgressRecord) -> Any?,
     onDismiss: () -> Unit,
     onPlayRecord: (BookProgressRecord) -> Unit,
@@ -214,12 +216,11 @@ fun PlaybackHistorySheet(
                                     modifier = Modifier.weight(1f),
                                     verticalArrangement = Arrangement.spacedBy(3.dp),
                                 ) {
-                                    Text(
-                                        text = record.title.ifBlank { "Без названия" },
+                                    ExpandableBookTitle(
+                                        title = record.title.ifBlank { "Без названия" },
+                                        titleKey = "history_${record.bookId}",
+                                        expandByDefault = expandTitlesByDefault,
                                         style = MaterialTheme.typography.bodyMedium,
-                                        fontWeight = FontWeight.SemiBold,
-                                        maxLines = 2,
-                                        overflow = TextOverflow.Ellipsis,
                                     )
                                     if (record.author.isNotBlank()) {
                                         Text(
