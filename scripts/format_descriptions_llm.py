@@ -90,18 +90,39 @@ def format_one(
 
 
 def load_source_rows(db_path: Path, filter_text: str | None) -> list[tuple[str, str, str, str]]:
-    # Open read-only so concurrent JabookParser.exe writes never block or fail
+    import zlib
+    # Open read-only so concurrent parser writes never block or fail
     src = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=30.0)
     try:
-        rows = src.execute(
-            """
-            SELECT c.topic_id, c.title, c.author, d.description
-            FROM cached_topics c
-            JOIN topic_details d ON d.topic_id = c.topic_id
-            WHERE d.details_status = 'ok' AND d.description IS NOT NULL AND trim(d.description) != ''
-            ORDER BY CAST(c.topic_id AS INTEGER) DESC
-            """
-        ).fetchall()
+        tables = {r[0] for r in src.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+        if "topic_descriptions" in tables:
+            raw_rows = src.execute(
+                """
+                SELECT c.topic_id, c.title, c.author, z.desc_z
+                FROM cached_topics c
+                JOIN topic_details d ON d.topic_id = c.topic_id
+                JOIN topic_descriptions z ON z.topic_id = c.topic_id
+                ORDER BY CAST(c.topic_id AS INTEGER) DESC
+                """
+            ).fetchall()
+            rows = []
+            for tid, title, author, zb in raw_rows:
+                try:
+                    desc = zlib.decompress(zb).decode("utf-8", errors="replace").strip()
+                except Exception:
+                    desc = ""
+                if desc:
+                    rows.append((tid, title, author, desc))
+        else:
+            rows = src.execute(
+                """
+                SELECT c.topic_id, c.title, c.author, d.description
+                FROM cached_topics c
+                JOIN topic_details d ON d.topic_id = c.topic_id
+                WHERE d.details_status = 'ok' AND d.description IS NOT NULL AND trim(d.description) != ''
+                ORDER BY CAST(c.topic_id AS INTEGER) DESC
+                """
+            ).fetchall()
     finally:
         src.close()
 

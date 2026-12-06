@@ -554,6 +554,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _selectedBook.value = book
         _liveSeeders.value = null
         _sendingErrorsByTopic.value = _sendingErrorsByTopic.value - book.topicId
+        if (book.description.isEmpty()) {
+            val targetId = book.topicId
+            viewModelScope.launch {
+                val loadedDesc = container.catalogRepository.getBookDescription(targetId)
+                if (loadedDesc.isNotEmpty() && _selectedBook.value?.topicId == targetId) {
+                    _selectedBook.value = _selectedBook.value?.copy(description = loadedDesc)
+                }
+            }
+        }
     }
 
     fun closeBookDetails() {

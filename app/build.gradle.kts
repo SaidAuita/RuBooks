@@ -24,8 +24,8 @@ android {
         applicationId = "com.rubooks.app"
         minSdk = 30
         targetSdk = 36
-        versionCode = 185
-        versionName = "1.85"
+        versionCode = 186
+        versionName = "1.86"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
         if (!enableAbiSplits) {

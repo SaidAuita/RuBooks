@@ -54,7 +54,7 @@ class WatchFolderExporter(
             }
             res.getOrThrow()
         } else {
-            (magnet.trim() + "\n").toByteArray(Charsets.UTF_8)
+            (ensureMagnetDisplayName(magnet, book.title) + "\n").toByteArray(Charsets.UTF_8)
         }
 
         val exportRes: Result<String> = if (settings.watchTargetMode == WatchTargetMode.SMB) {
@@ -147,7 +147,7 @@ class WatchFolderExporter(
             }
             res.getOrThrow()
         } else {
-            (magnet.trim() + "\n").toByteArray(Charsets.UTF_8)
+            (ensureMagnetDisplayName(magnet, book.title) + "\n").toByteArray(Charsets.UTF_8)
         }
 
         val exportRes = smbWatchClient.writeMagnetFile(
@@ -175,6 +175,17 @@ class WatchFolderExporter(
                 .take(60)
                 .trim('_')
             return "${topicId}_${safeTitle.ifEmpty { "book" }}.$ext"
+        }
+
+        internal fun ensureMagnetDisplayName(magnet: String, title: String): String {
+            val trimmed = magnet.trim()
+            val cleanTitle = title.trim()
+            if (cleanTitle.isEmpty() || trimmed.contains("&dn=", ignoreCase = true) || trimmed.contains("?dn=", ignoreCase = true)) {
+                return trimmed
+            }
+            val encoded = java.net.URLEncoder.encode(cleanTitle, "UTF-8").replace("+", "%20")
+            val sep = if ('?' in trimmed) "&" else "?"
+            return "$trimmed${sep}dn=$encoded"
         }
     }
 }

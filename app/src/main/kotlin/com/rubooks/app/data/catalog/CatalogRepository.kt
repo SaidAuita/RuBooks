@@ -20,10 +20,13 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.lang.ref.SoftReference
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
+import java.util.zip.Deflater
+import java.util.zip.Inflater
 
 data class CatalogRawFields(
     val topicId: String,
@@ -45,6 +48,10 @@ class CatalogRepository(private val context: Context) {
     private var activeDbFile: File? = null
     private var activeCoversDbFile: File? = null
     private var hasDetailsTable: Boolean = false
+    private var hasDescriptionsTable: Boolean = false
+    private var hasInlineDescriptionCol: Boolean = false
+    private var hasReleaseYearCol: Boolean = false
+    private var hasTorrentUrlCol: Boolean = false
     private var hasDetailsUpdatedAt: Boolean = false
     private var hasOriginMinutes: Boolean = false
     private var hasMetaTable: Boolean = false
@@ -261,6 +268,16 @@ class CatalogRepository(private val context: Context) {
         return candidates.firstOrNull { it.exists() && it.isFile && it.length() > 0 && it.canRead() }
     }
 
+    private fun inspectSchemaFlagsLocked(database: SQLiteDatabase) {
+        hasTorrentUrlCol = checkColumnExists(database, "cached_topics", "torrent_url")
+        hasDetailsTable = checkTableExists(database, "topic_details")
+        hasDescriptionsTable = checkTableExists(database, "topic_descriptions")
+        hasInlineDescriptionCol = hasDetailsTable && checkColumnExists(database, "topic_details", "description")
+        hasReleaseYearCol = hasDetailsTable && checkColumnExists(database, "topic_details", "release_year")
+        hasDetailsUpdatedAt = hasDetailsTable && checkColumnExists(database, "topic_details", "details_updated_at")
+        hasMetaTable = checkTableExists(database, "catalog_meta")
+    }
+
     private fun ensureOpenLocked(): SQLiteDatabase? {
         ensureCoversOpenLocked()
         val current = db
@@ -278,8 +295,7 @@ class CatalogRepository(private val context: Context) {
                 null,
                 SQLiteDatabase.OPEN_READONLY or SQLiteDatabase.NO_LOCALIZED_COLLATORS,
             )
-            hasDetailsTable = checkTableExists(opened, "topic_details")
-            hasDetailsUpdatedAt = hasDetailsTable && checkColumnExists(opened, "topic_details", "details_updated_at")
+            inspectSchemaFlagsLocked(opened)
             val hasOriginCol = checkColumnExists(opened, "cached_topics", "origin_minutes")
             val hasOriginIdx = hasOriginCol && checkIndexExists(opened, "idx_rubooks_origin")
             if ((!hasOriginCol || !hasOriginIdx) && hasDetailsTable && file.canWrite()) {
@@ -290,16 +306,15 @@ class CatalogRepository(private val context: Context) {
                     null,
                     SQLiteDatabase.OPEN_READONLY or SQLiteDatabase.NO_LOCALIZED_COLLATORS,
                 )
+                inspectSchemaFlagsLocked(reopened)
                 hasOriginMinutes = checkColumnExists(reopened, "cached_topics", "origin_minutes") &&
                     checkIndexExists(reopened, "idx_rubooks_origin")
-                hasMetaTable = checkTableExists(reopened, "catalog_meta")
                 activeDbFile = file
                 lastError = null
                 db = reopened
                 return reopened
             }
             hasOriginMinutes = hasOriginCol
-            hasMetaTable = checkTableExists(opened, "catalog_meta")
             activeDbFile = file
             lastError = null
             db = opened
@@ -567,61 +582,90 @@ class CatalogRepository(private val context: Context) {
                     }
                     rw.beginTransaction()
                     try {
+                        val mainCtCols = listTableColumns(rw, "main", "cached_topics")
+                        val deltaCtCols = listTableColumns(rw, "delta_cat", "cached_topics")
+                        val sharedCtCols = mainCtCols.filter { it in deltaCtCols }
+                        require(sharedCtCols.contains("topic_id")) { "В cached_topics отсутствует колонка topic_id" }
+                        val ctColCsv = sharedCtCols.joinToString(", ")
                         rw.execSQL(
-                            """
-                            INSERT OR REPLACE INTO main.cached_topics (
-                                topic_id, title, author, category, size, seeders, leechers,
-                                magnet_url, torrent_url, cover_url, timestamp, last_updated, index_version
-                            )
-                            SELECT
-                                topic_id, title, author, category, size, seeders, leechers,
-                                magnet_url, torrent_url, cover_url, timestamp, last_updated, index_version
-                            FROM delta_cat.cached_topics
-                            """.trimIndent(),
+                            "INSERT OR REPLACE INTO main.cached_topics ($ctColCsv) SELECT $ctColCsv FROM delta_cat.cached_topics",
                         )
+
                         val mainHasDetails = checkTableExists(rw, "topic_details")
-                        val deltaHasDetails = rw.rawQuery(
-                            "SELECT name FROM delta_cat.sqlite_master WHERE type='table' AND name='topic_details'",
-                            null,
-                        ).use { it.moveToFirst() }
+                        val deltaHasDetails = hasTableInAttached(rw, "delta_cat", "topic_details")
+                        val mainHasDescTable = checkTableExists(rw, "topic_descriptions")
+                        val deltaHasDescTable = hasTableInAttached(rw, "delta_cat", "topic_descriptions")
+
                         if (mainHasDetails && deltaHasDetails) {
                             val hadOriginCol = checkColumnExists(rw, "cached_topics", "origin_minutes")
-                            rw.execSQL(
-                                """
-                                INSERT OR REPLACE INTO main.topic_details (
-                                    topic_id, forum_id, forum_name, raw_title, topic_url, uploader,
-                                    performer, series, genres, duration, bitrate, audio_codec,
-                                    size_bytes, downloads, registered, description, cover_url,
-                                    cover_file, cover_status, details_status, details_error, details_updated_at
+                            val mainTdCols = listTableColumns(rw, "main", "topic_details")
+                            val deltaTdCols = listTableColumns(rw, "delta_cat", "topic_details")
+                            val sharedTdCols = mainTdCols.filter { it in deltaTdCols }
+                            if (sharedTdCols.contains("topic_id")) {
+                                val tdColCsv = sharedTdCols.joinToString(", ")
+                                rw.execSQL(
+                                    "INSERT OR REPLACE INTO main.topic_details ($tdColCsv) SELECT $tdColCsv FROM delta_cat.topic_details",
                                 )
-                                SELECT
-                                    topic_id, forum_id, forum_name, raw_title, topic_url, uploader,
-                                    performer, series, genres, duration, bitrate, audio_codec,
-                                    size_bytes, downloads, registered, description, cover_url,
-                                    cover_file, cover_status, details_status, details_error, details_updated_at
-                                FROM delta_cat.topic_details
-                                """.trimIndent(),
-                            )
+                            }
+
+                            if (mainHasDescTable && deltaHasDescTable) {
+                                rw.execSQL(
+                                    """
+                                    INSERT OR REPLACE INTO main.topic_descriptions (topic_id, desc_z)
+                                    SELECT topic_id, desc_z FROM delta_cat.topic_descriptions
+                                    """.trimIndent(),
+                                )
+                            } else if (mainHasDescTable && "description" in deltaTdCols) {
+                                val stmt = rw.compileStatement("INSERT OR REPLACE INTO main.topic_descriptions(topic_id, desc_z) VALUES (?, ?)")
+                                try {
+                                    rw.rawQuery(
+                                        "SELECT topic_id, description FROM delta_cat.topic_details WHERE COALESCE(description, '') != ''",
+                                        null,
+                                    ).use { c ->
+                                        while (c.moveToNext()) {
+                                            val tid = c.getString(0) ?: continue
+                                            val txt = c.getString(1)?.trim().orEmpty()
+                                            if (txt.isNotEmpty()) {
+                                                stmt.clearBindings()
+                                                stmt.bindString(1, tid)
+                                                stmt.bindBlob(2, deflateZlibUtf8(txt))
+                                                stmt.executeInsert()
+                                            }
+                                        }
+                                    }
+                                } finally {
+                                    runCatching { stmt.close() }
+                                }
+                            } else if (!mainHasDescTable && "description" in mainTdCols && deltaHasDescTable) {
+                                val stmt = rw.compileStatement("UPDATE main.topic_details SET description = ? WHERE topic_id = ?")
+                                try {
+                                    rw.rawQuery("SELECT topic_id, desc_z FROM delta_cat.topic_descriptions", null).use { c ->
+                                        while (c.moveToNext()) {
+                                            val tid = c.getString(0) ?: continue
+                                            val txt = inflateZlibUtf8(c.getBlob(1))
+                                            if (txt.isNotEmpty()) {
+                                                stmt.clearBindings()
+                                                stmt.bindString(1, txt)
+                                                stmt.bindString(2, tid)
+                                                stmt.executeUpdateDelete()
+                                            }
+                                        }
+                                    }
+                                } finally {
+                                    runCatching { stmt.close() }
+                                }
+                            }
+
                             ensureOriginSchemaLocked(rw)
                             if (!hadOriginCol) {
-                                val mainHasDu = checkColumnExists(rw, "topic_details", "details_updated_at")
+                                val mainHasDu = "details_updated_at" in mainTdCols
                                 val mainDuExpr = if (mainHasDu) "COALESCE(details_updated_at, 0)" else "0"
                                 populateOriginMinutesLocked(
                                     rw,
                                     "SELECT topic_id, COALESCE(registered, ''), $mainDuExpr FROM main.topic_details WHERE COALESCE(registered, '') != ''",
                                 )
-                            } else {
-                                val deltaHasDu = rw.rawQuery("PRAGMA delta_cat.table_info(topic_details)", null).use { c ->
-                                    val idx = c.getColumnIndex("name")
-                                    var found = false
-                                    while (c.moveToNext()) {
-                                        if (idx >= 0 && c.getString(idx).equals("details_updated_at", ignoreCase = true)) {
-                                            found = true
-                                            break
-                                        }
-                                    }
-                                    found
-                                }
+                            } else if ("origin_minutes" !in sharedCtCols) {
+                                val deltaHasDu = "details_updated_at" in deltaTdCols
                                 val deltaDuExpr = if (deltaHasDu) "COALESCE(details_updated_at, 0)" else "0"
                                 populateOriginMinutesLocked(
                                     rw,
@@ -1074,62 +1118,76 @@ class CatalogRepository(private val context: Context) {
                 }
             }
 
-            val detailsUpdatedAtExpr = if (hasDetailsUpdatedAt) "COALESCE(d.details_updated_at, 0)" else "0"
-            val sql = if (hasDetailsTable) {
-                """
-                SELECT c.topic_id, c.title, c.author, c.category, c.size, c.seeders, c.leechers,
-                       c.magnet_url, c.torrent_url, c.cover_url,
-                       COALESCE(d.performer, ''), COALESCE(d.series, ''), COALESCE(d.genres, ''),
-                       COALESCE(d.duration, ''), COALESCE(d.bitrate, ''), COALESCE(d.audio_codec, ''),
-                       COALESCE(d.description, ''), d.downloads, COALESCE(d.registered, ''),
-                       COALESCE(d.raw_title, ''), $detailsUpdatedAtExpr
-                FROM cached_topics c
-                LEFT JOIN topic_details d ON d.topic_id = c.topic_id
+            val sql = """
+                ${buildSelectBooksQueryPrefixLocked(includeDescription = !hasDescriptionsTable || !hasReleaseYearCol)}
                 WHERE $whereSql
                 ORDER BY $orderSql
                 LIMIT $limit OFFSET $offset
-                """.trimIndent()
-            } else {
-                """
-                SELECT c.topic_id, c.title, c.author, c.category, c.size, c.seeders, c.leechers,
-                       c.magnet_url, c.torrent_url, c.cover_url,
-                       '', '', '', '', '', '', '', NULL, '', '', 0
-                FROM cached_topics c
-                WHERE $whereSql
-                ORDER BY $orderSql
-                LIMIT $limit OFFSET $offset
-                """.trimIndent()
-            }
+            """.trimIndent()
 
             val activeCoverDirs = findCoverDirs()
+            val descIsZlib = (!hasDescriptionsTable || !hasReleaseYearCol) && hasDescriptionsTable
             val result = mutableListOf<CatalogBook>()
             database.rawQuery(sql, args.toTypedArray()).use { cursor ->
                 while (cursor.moveToNext()) {
-                    result.add(readCatalogBookRow(cursor, nowMs, activeCoverDirs))
+                    result.add(readCatalogBookRow(cursor, nowMs, activeCoverDirs, descIsZlib))
                 }
             }
             CatalogSearchResult(result, totalCount)
         }
     }
 
-    private fun buildSelectBooksQueryPrefixLocked(): String {
+    private fun hasTableInAttached(database: SQLiteDatabase, schema: String, tableName: String): Boolean {
+        return database.rawQuery(
+            "SELECT name FROM $schema.sqlite_master WHERE type='table' AND name=?",
+            arrayOf(tableName),
+        ).use { it.moveToFirst() }
+    }
+
+    private fun listTableColumns(database: SQLiteDatabase, schema: String, tableName: String): List<String> {
+        val out = ArrayList<String>(16)
+        database.rawQuery("PRAGMA $schema.table_info($tableName)", null).use { c ->
+            val idx = c.getColumnIndex("name")
+            while (c.moveToNext()) {
+                if (idx >= 0) {
+                    c.getString(idx)?.takeIf { it.isNotBlank() }?.let { out += it }
+                }
+            }
+        }
+        return out
+    }
+
+    private fun buildSelectBooksQueryPrefixLocked(includeDescription: Boolean): String {
+        val torrentUrlExpr = if (hasTorrentUrlCol) "c.torrent_url" else "NULL"
         val detailsUpdatedAtExpr = if (hasDetailsUpdatedAt) "COALESCE(d.details_updated_at, 0)" else "0"
+        val releaseYearExpr = if (hasReleaseYearCol) "COALESCE(d.release_year, '')" else "''"
         return if (hasDetailsTable) {
+            val descExpr = when {
+                !includeDescription -> "''"
+                hasDescriptionsTable -> "td_desc.desc_z"
+                hasInlineDescriptionCol -> "COALESCE(d.description, '')"
+                else -> "''"
+            }
+            val descJoin = if (includeDescription && hasDescriptionsTable) {
+                "\nLEFT JOIN topic_descriptions td_desc ON td_desc.topic_id = c.topic_id"
+            } else {
+                ""
+            }
             """
             SELECT c.topic_id, c.title, c.author, c.category, c.size, c.seeders, c.leechers,
-                   c.magnet_url, c.torrent_url, c.cover_url,
+                   c.magnet_url, $torrentUrlExpr, c.cover_url,
                    COALESCE(d.performer, ''), COALESCE(d.series, ''), COALESCE(d.genres, ''),
                    COALESCE(d.duration, ''), COALESCE(d.bitrate, ''), COALESCE(d.audio_codec, ''),
-                   COALESCE(d.description, ''), d.downloads, COALESCE(d.registered, ''),
-                   COALESCE(d.raw_title, ''), $detailsUpdatedAtExpr
+                   $descExpr, d.downloads, COALESCE(d.registered, ''),
+                   COALESCE(d.raw_title, ''), $detailsUpdatedAtExpr, $releaseYearExpr
             FROM cached_topics c
-            LEFT JOIN topic_details d ON d.topic_id = c.topic_id
+            LEFT JOIN topic_details d ON d.topic_id = c.topic_id$descJoin
             """.trimIndent()
         } else {
             """
             SELECT c.topic_id, c.title, c.author, c.category, c.size, c.seeders, c.leechers,
-                   c.magnet_url, c.torrent_url, c.cover_url,
-                   '', '', '', '', '', '', '', NULL, '', '', 0
+                   c.magnet_url, $torrentUrlExpr, c.cover_url,
+                   '', '', '', '', '', '', '', NULL, '', '', 0, ''
             FROM cached_topics c
             """.trimIndent()
         }
@@ -1139,13 +1197,19 @@ class CatalogRepository(private val context: Context) {
         cursor: android.database.Cursor,
         nowMs: Long,
         coverDirs: List<File>,
+        descIsZlibBlob: Boolean,
     ): CatalogBook {
         val topicId = cursor.getString(0)
         val rawDuration = cursor.getString(13)
-        val description = cursor.getString(16)
+        val rawDescription = if (descIsZlibBlob) {
+            if (cursor.isNull(16)) "" else inflateZlibUtf8(cursor.getBlob(16))
+        } else {
+            cursor.getString(16).orEmpty()
+        }
         val registered = cursor.getString(18)
         val rawTitle = cursor.getString(19)
         val detailsUpdatedAtMs = cursor.getLong(20)
+        val precomputedYear = cursor.getString(21).orEmpty()
         val formattedRegistered = formatRegistered(registered, detailsUpdatedAtMs, nowMs)
         return CatalogBook(
             topicId = topicId,
@@ -1156,7 +1220,7 @@ class CatalogRepository(private val context: Context) {
             seeders = cursor.getInt(5),
             leechers = cursor.getInt(6),
             magnetUrl = cursor.getString(7),
-            torrentUrl = cursor.getString(8),
+            torrentUrl = if (cursor.isNull(8)) null else cursor.getString(8),
             coverUrl = cursor.getString(9),
             localCoverFile = resolveLocalCover(topicId, coverDirs),
             hasCoversDbEntry = hasCoversDbEntry(topicId),
@@ -1166,11 +1230,35 @@ class CatalogRepository(private val context: Context) {
             duration = cleanDuration(rawDuration),
             bitrate = cursor.getString(14),
             audioCodec = cursor.getString(15),
-            description = formatDescription(description),
+            description = if (rawDescription.isEmpty()) "" else formatDescription(rawDescription),
             downloadsCount = if (cursor.isNull(17)) null else cursor.getInt(17),
             registered = formattedRegistered,
-            releaseYear = extractFourDigitYear(rawTitle, description, formattedRegistered),
+            releaseYear = precomputedYear.ifEmpty { extractFourDigitYear(rawTitle, rawDescription, formattedRegistered) },
         )
+    }
+
+    suspend fun getBookDescription(topicId: String): String = withContext(Dispatchers.IO) {
+        val cleanId = topicId.trim()
+        if (cleanId.isEmpty()) return@withContext ""
+        dbMutex.withLock {
+            val database = ensureOpenLocked() ?: return@withContext ""
+            val raw = when {
+                hasDescriptionsTable -> {
+                    database.rawQuery(
+                        "SELECT desc_z FROM topic_descriptions WHERE topic_id = ? LIMIT 1",
+                        arrayOf(cleanId),
+                    ).use { c -> if (c.moveToFirst() && !c.isNull(0)) inflateZlibUtf8(c.getBlob(0)) else "" }
+                }
+                hasInlineDescriptionCol -> {
+                    database.rawQuery(
+                        "SELECT COALESCE(description, '') FROM topic_details WHERE topic_id = ? LIMIT 1",
+                        arrayOf(cleanId),
+                    ).use { c -> if (c.moveToFirst()) c.getString(0).orEmpty() else "" }
+                }
+                else -> ""
+            }
+            if (raw.isEmpty()) "" else formatDescription(raw)
+        }
     }
 
     suspend fun getBookById(topicId: String): CatalogBook? = withContext(Dispatchers.IO) {
@@ -1178,10 +1266,10 @@ class CatalogRepository(private val context: Context) {
             val database = ensureOpenLocked() ?: return@withContext null
             val nowMs = System.currentTimeMillis()
             val activeCoverDirs = findCoverDirs()
-            val sql = "${buildSelectBooksQueryPrefixLocked()} WHERE c.topic_id = ? LIMIT 1"
+            val sql = "${buildSelectBooksQueryPrefixLocked(includeDescription = true)} WHERE c.topic_id = ? LIMIT 1"
             database.rawQuery(sql, arrayOf(topicId)).use { cursor ->
                 if (!cursor.moveToFirst()) return@withContext null
-                readCatalogBookRow(cursor, nowMs, activeCoverDirs)
+                readCatalogBookRow(cursor, nowMs, activeCoverDirs, descIsZlibBlob = hasDescriptionsTable)
             }
         }
     }
@@ -1195,10 +1283,20 @@ class CatalogRepository(private val context: Context) {
             if (!hasDetailsTable) return@withContext null
             val nowMs = System.currentTimeMillis()
             val detailsUpdatedAtExpr = if (hasDetailsUpdatedAt) "COALESCE(d.details_updated_at, 0)" else "0"
+            val descSelect = when {
+                hasDescriptionsTable -> "td_desc.desc_z"
+                hasInlineDescriptionCol -> "COALESCE(d.description, '')"
+                else -> "''"
+            }
+            val descJoin = if (hasDescriptionsTable) {
+                "\nLEFT JOIN topic_descriptions td_desc ON td_desc.topic_id = c.topic_id"
+            } else {
+                ""
+            }
             val sql = """
                 SELECT c.topic_id,
                        COALESCE(NULLIF(d.raw_title, ''), c.title),
-                       COALESCE(d.description, ''),
+                       $descSelect,
                        COALESCE(d.registered, ''),
                        COALESCE(d.genres, ''),
                        COALESCE(d.series, ''),
@@ -1206,16 +1304,21 @@ class CatalogRepository(private val context: Context) {
                        COALESCE(d.audio_codec, ''),
                        $detailsUpdatedAtExpr
                 FROM cached_topics c
-                LEFT JOIN topic_details d ON d.topic_id = c.topic_id
+                LEFT JOIN topic_details d ON d.topic_id = c.topic_id$descJoin
                 WHERE c.topic_id = ?
                 LIMIT 1
             """.trimIndent()
             database.rawQuery(sql, arrayOf(topicId)).use { cursor ->
                 if (!cursor.moveToFirst()) return@withContext null
+                val rawDesc = if (hasDescriptionsTable) {
+                    if (cursor.isNull(2)) "" else inflateZlibUtf8(cursor.getBlob(2))
+                } else {
+                    cursor.getString(2).orEmpty()
+                }
                 CatalogRawFields(
                     topicId = cursor.getString(0),
                     rawTitle = cursor.getString(1),
-                    rawDescription = cursor.getString(2),
+                    rawDescription = rawDesc,
                     registered = formatRegistered(cursor.getString(3), cursor.getLong(8), nowMs),
                     genres = cursor.getString(4),
                     series = cursor.getString(5),
@@ -1579,14 +1682,14 @@ class CatalogRepository(private val context: Context) {
             val database = ensureOpenLocked() ?: return@withContext emptyList()
             val nowMs = System.currentTimeMillis()
             val activeCoverDirs = findCoverDirs()
-            val queryPrefix = buildSelectBooksQueryPrefixLocked()
+            val queryPrefix = buildSelectBooksQueryPrefixLocked(includeDescription = true)
             val byId = HashMap<String, CatalogBook>(uniqueOrdered.size)
             for (chunk in uniqueOrdered.chunked(400)) {
                 val placeholders = chunk.joinToString(",") { "?" }
                 val sql = "$queryPrefix WHERE c.topic_id IN ($placeholders)"
                 database.rawQuery(sql, chunk.toTypedArray()).use { cursor ->
                     while (cursor.moveToNext()) {
-                        val book = readCatalogBookRow(cursor, nowMs, activeCoverDirs)
+                        val book = readCatalogBookRow(cursor, nowMs, activeCoverDirs, descIsZlibBlob = hasDescriptionsTable)
                         byId[book.topicId] = book
                     }
                 }
@@ -1664,6 +1767,48 @@ class CatalogRepository(private val context: Context) {
     }
 
     companion object {
+        internal fun inflateZlibUtf8(blob: ByteArray?): String {
+            if (blob == null || blob.isEmpty()) return ""
+            val inflater = Inflater()
+            return try {
+                inflater.setInput(blob)
+                val out = ByteArrayOutputStream((blob.size * 3).coerceAtLeast(256))
+                val buf = ByteArray(4096)
+                while (!inflater.finished()) {
+                    val count = inflater.inflate(buf)
+                    if (count > 0) {
+                        out.write(buf, 0, count)
+                    } else if (inflater.needsInput() || inflater.needsDictionary()) {
+                        break
+                    }
+                }
+                out.toString(Charsets.UTF_8.name())
+            } catch (_: Exception) {
+                ""
+            } finally {
+                inflater.end()
+            }
+        }
+
+        internal fun deflateZlibUtf8(text: String, level: Int = Deflater.BEST_COMPRESSION): ByteArray {
+            val input = text.toByteArray(Charsets.UTF_8)
+            if (input.isEmpty()) return ByteArray(0)
+            val deflater = Deflater(level)
+            return try {
+                deflater.setInput(input)
+                deflater.finish()
+                val out = ByteArrayOutputStream(input.size / 2 + 64)
+                val buf = ByteArray(4096)
+                while (!deflater.finished()) {
+                    val count = deflater.deflate(buf)
+                    if (count > 0) out.write(buf, 0, count)
+                }
+                out.toByteArray()
+            } finally {
+                deflater.end()
+            }
+        }
+
         internal fun buildCaseInsensitiveGlobPattern(token: String): String = buildString {
             append('*')
             for (ch in token) {

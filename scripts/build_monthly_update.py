@@ -2,11 +2,13 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import shutil
 import sqlite3
 import subprocess
 import sys
 import time
+import zlib
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from functools import partial
@@ -15,6 +17,113 @@ from pathlib import Path
 from PIL import Image
 
 IMAGE_EXTS = (".jpg", ".jpeg", ".png", ".webp", ".gif")
+DURATION_TIME_RE = re.compile(r"\b\d{1,4}:\d{2}(?::\d{2})?\b")
+MAGNET_DN_RE = re.compile(r"&dn=[^&]*", re.IGNORECASE)
+EXPLICIT_REG_DATE_RE = re.compile(r"^\d{1,2}-[А-Яа-яA-Za-z]+-\d{2,4}")
+AGE_UNIT_PAIR_RE = re.compile(r"(\d+)\s*([А-Яа-яA-Za-z]+\.?)")
+DESC_YEAR_4_RE = re.compile(r"Год(?:\s+выпуска|\s+издания)?\s*[:\-]\s*((?:19|20)\d{2})\b", re.IGNORECASE)
+DESC_YEAR_2_RE = re.compile(r"Год(?:\s+выпуска|\s+издания)?\s*[:\-]\s*'?(\d{2})\b", re.IGNORECASE)
+BRACKETS_CAPTURE_RE = re.compile(r"\[(.*?)\]")
+FOUR_DIGIT_YEAR_RE = re.compile(r"\b((?:19|20)\d{2})\b")
+REG_DATE_YEAR_RE = re.compile(r"\d{1,2}-[А-Яа-яA-Za-z]+-(\d{2,4})")
+AGE_YEARS_RE = re.compile(r"(\d{1,2})\s+(?:год|года|лет)", re.IGNORECASE)
+
+
+def _clean_duration(raw: str | None) -> str:
+    if not raw:
+        return ""
+    trimmed = raw.strip()
+    if not trimmed:
+        return ""
+    cut = trimmed.split("Описание")[0].split("Содержание")[0].split("Доп.")[0].strip()
+    m = DURATION_TIME_RE.search(cut)
+    return m.group(0) if m else cut[:24].strip()
+
+
+def _strip_magnet_dn(magnet_url: str | None) -> str | None:
+    if not magnet_url:
+        return None
+    cleaned = MAGNET_DN_RE.sub("", magnet_url.strip())
+    return cleaned or None
+
+
+def _compute_origin_minutes(registered: str | None, details_updated_at: int | None) -> int:
+    if not details_updated_at or details_updated_at <= 0:
+        return 0
+    text = (registered or "").strip()
+    if not text or EXPLICIT_REG_DATE_RE.search(text):
+        return 0
+    matches = AGE_UNIT_PAIR_RE.findall(text)
+    if not matches:
+        return 0
+    age_min = 0
+    matched_any = False
+    for val_str, unit_raw in matches:
+        try:
+            val = int(val_str)
+        except ValueError:
+            continue
+        u = unit_raw.lower()
+        if u.startswith(("год", "лет")):
+            mult = 525_600
+        elif u.startswith("месяц"):
+            mult = 43_200
+        elif u.startswith("недел"):
+            mult = 10_080
+        elif u.startswith(("ден", "дня", "дне")):
+            mult = 1_440
+        elif u.startswith("час"):
+            mult = 60
+        elif u.startswith("мин"):
+            mult = 1
+        elif u.startswith("сек"):
+            mult = 0
+        else:
+            continue
+        age_min += val * mult
+        matched_any = True
+    if not matched_any:
+        return 0
+    parsed_ms = details_updated_at * 1000 if details_updated_at < 100_000_000_000 else int(details_updated_at)
+    return max(1, (parsed_ms // 60_000) - age_min)
+
+
+def _extract_four_digit_year(raw_title: str, description: str, registered: str) -> str:
+    def _exp2(two: int) -> str:
+        return str(2000 + two if two <= 35 else 1900 + two)
+
+    m4 = DESC_YEAR_4_RE.search(description)
+    if m4:
+        return m4.group(1)
+    m2 = DESC_YEAR_2_RE.search(description)
+    if m2:
+        try:
+            return _exp2(int(m2.group(1)))
+        except ValueError:
+            pass
+    bm = BRACKETS_CAPTURE_RE.search(raw_title)
+    brackets = bm.group(1) if bm else ""
+    tm = FOUR_DIGIT_YEAR_RE.search(brackets) or FOUR_DIGIT_YEAR_RE.search(raw_title)
+    if tm:
+        return tm.group(1)
+    rm = REG_DATE_YEAR_RE.search(registered)
+    if rm:
+        ry = rm.group(1)
+        if len(ry) == 4:
+            return ry
+        try:
+            return _exp2(int(ry))
+        except ValueError:
+            pass
+    am = AGE_YEARS_RE.search(registered)
+    if am:
+        try:
+            yr = datetime.now(timezone.utc).year - int(am.group(1))
+            if 1995 <= yr <= 2035:
+                return str(yr)
+        except ValueError:
+            pass
+    return ""
 
 
 def resolve_source_catalog_db(catalog_dir: Path) -> Path:
@@ -203,6 +312,7 @@ def merge_sqlite_dbs(
         if table_mode == "catalog":
             dst.executescript(
                 """
+                PRAGMA page_size = 8192;
                 PRAGMA journal_mode = OFF;
                 PRAGMA synchronous = OFF;
                 CREATE TABLE cached_topics (
@@ -214,19 +324,12 @@ def merge_sqlite_dbs(
                     seeders INTEGER NOT NULL,
                     leechers INTEGER NOT NULL,
                     magnet_url TEXT,
-                    torrent_url TEXT,
                     cover_url TEXT,
-                    timestamp INTEGER NOT NULL,
-                    last_updated INTEGER NOT NULL DEFAULT 0,
-                    index_version INTEGER NOT NULL DEFAULT 1
+                    origin_minutes INTEGER NOT NULL DEFAULT 0
                 );
                 CREATE TABLE topic_details (
                     topic_id TEXT PRIMARY KEY NOT NULL,
-                    forum_id INTEGER NOT NULL DEFAULT 0,
-                    forum_name TEXT NOT NULL DEFAULT '',
                     raw_title TEXT NOT NULL DEFAULT '',
-                    topic_url TEXT NOT NULL DEFAULT '',
-                    uploader TEXT NOT NULL DEFAULT '',
                     performer TEXT NOT NULL DEFAULT '',
                     series TEXT NOT NULL DEFAULT '',
                     genres TEXT NOT NULL DEFAULT '',
@@ -236,14 +339,13 @@ def merge_sqlite_dbs(
                     size_bytes INTEGER,
                     downloads INTEGER,
                     registered TEXT NOT NULL DEFAULT '',
-                    description TEXT NOT NULL DEFAULT '',
-                    cover_url TEXT,
-                    cover_file TEXT,
-                    cover_status TEXT NOT NULL DEFAULT 'pending',
-                    details_status TEXT NOT NULL DEFAULT 'pending',
-                    details_error TEXT,
+                    release_year TEXT NOT NULL DEFAULT '',
                     details_updated_at INTEGER NOT NULL DEFAULT 0
                 );
+                CREATE TABLE topic_descriptions (
+                    topic_id TEXT PRIMARY KEY NOT NULL,
+                    desc_z BLOB NOT NULL
+                ) WITHOUT ROWID;
                 CREATE TABLE catalog_meta (
                     key TEXT PRIMARY KEY NOT NULL,
                     value TEXT NOT NULL
@@ -251,16 +353,107 @@ def merge_sqlite_dbs(
                 """
             )
             for p in source_paths:
-                dst.execute("ATTACH DATABASE ? AS part", (str(p),))
-                dst.execute("INSERT OR REPLACE INTO main.cached_topics SELECT * FROM part.cached_topics")
-                dst.execute("INSERT OR REPLACE INTO main.topic_details SELECT * FROM part.topic_details")
-                dst.commit()
-                dst.execute("DETACH DATABASE part")
+                pconn = sqlite3.connect(f"file:{p}?mode=ro", uri=True)
+                try:
+                    ptables = {r[0] for r in pconn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+                    ct_cols = {r[1].lower() for r in pconn.execute("PRAGMA table_info(cached_topics)").fetchall()}
+                    td_cols = {r[1].lower() for r in pconn.execute("PRAGMA table_info(topic_details)").fetchall()} if "topic_details" in ptables else set()
+
+                    z_map: dict[str, bytes] = {}
+                    if "topic_descriptions" in ptables:
+                        for tid, zb in pconn.execute("SELECT topic_id, desc_z FROM topic_descriptions").fetchall():
+                            if tid and zb:
+                                z_map[str(tid)] = bytes(zb)
+
+                    origin_by_tid: dict[str, int] = {}
+                    if "topic_details" in ptables:
+                        desc_col = "COALESCE(description, '')" if "description" in td_cols else "''"
+                        yr_col = "COALESCE(release_year, '')" if "release_year" in td_cols else "''"
+                        det_rows = pconn.execute(
+                            f"""
+                            SELECT topic_id, COALESCE(raw_title, ''), COALESCE(performer, ''),
+                                   COALESCE(series, ''), COALESCE(genres, ''), COALESCE(duration, ''),
+                                   COALESCE(bitrate, ''), COALESCE(audio_codec, ''), size_bytes,
+                                   downloads, COALESCE(registered, ''), {yr_col}, {desc_col},
+                                   COALESCE(details_updated_at, 0)
+                            FROM topic_details
+                            """
+                        ).fetchall()
+                        td_batch = []
+                        dz_batch = []
+                        for (tid_r, rt, perf, ser, gen, dur, br, ac, sb, dl, reg, yr, desc_txt, du) in det_rows:
+                            tid = str(tid_r)
+                            du_i = int(du or 0)
+                            orig = _compute_origin_minutes(reg, du_i)
+                            if orig > 0:
+                                origin_by_tid[tid] = orig
+                            zb = z_map.get(tid)
+                            if zb is not None:
+                                try:
+                                    full_desc = zlib.decompress(zb).decode("utf-8", errors="replace")
+                                except Exception:
+                                    full_desc = desc_txt or ""
+                            else:
+                                full_desc = (desc_txt or "").strip()
+                                zb = zlib.compress(full_desc.encode("utf-8"), level=9) if full_desc else None
+                            final_yr = yr or _extract_four_digit_year(rt, full_desc, reg)
+                            td_batch.append((tid, rt, perf, ser, gen, _clean_duration(dur), br, ac, sb, dl, reg, final_yr, du_i))
+                            if zb:
+                                dz_batch.append((tid, zb))
+                        dst.executemany(
+                            """
+                            INSERT OR REPLACE INTO topic_details(
+                                topic_id, raw_title, performer, series, genres, duration,
+                                bitrate, audio_codec, size_bytes, downloads, registered,
+                                release_year, details_updated_at
+                            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                            """,
+                            td_batch,
+                        )
+                        if dz_batch:
+                            dst.executemany("INSERT OR REPLACE INTO topic_descriptions(topic_id, desc_z) VALUES (?, ?)", dz_batch)
+
+                    orig_expr = "COALESCE(origin_minutes, 0)" if "origin_minutes" in ct_cols else "0"
+                    ct_rows = pconn.execute(
+                        f"SELECT topic_id, title, author, category, size, seeders, leechers, magnet_url, cover_url, {orig_expr} FROM cached_topics"
+                    ).fetchall()
+                    ct_batch = [
+                        (
+                            str(tid_r),
+                            title,
+                            author,
+                            cat,
+                            sz,
+                            int(sd or 0),
+                            int(lc or 0),
+                            _strip_magnet_dn(mag),
+                            cov or None,
+                            int(orig_v) if int(orig_v or 0) > 0 else origin_by_tid.get(str(tid_r), 0),
+                        )
+                        for (tid_r, title, author, cat, sz, sd, lc, mag, cov, orig_v) in ct_rows
+                    ]
+                    dst.executemany(
+                        """
+                        INSERT OR REPLACE INTO cached_topics(
+                            topic_id, title, author, category, size, seeders, leechers,
+                            magnet_url, cover_url, origin_minutes
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        ct_batch,
+                    )
+                    dst.commit()
+                finally:
+                    pconn.close()
             count = dst.execute("SELECT COUNT(*) FROM cached_topics").fetchone()[0]
             enriched = dst.execute("SELECT COUNT(*) FROM topic_details").fetchone()[0]
             dst.executemany(
                 "INSERT OR REPLACE INTO catalog_meta(key, value) VALUES (?, ?)",
-                [("built_at", built_at), ("total_books", str(count)), ("enriched_books", str(enriched))],
+                [
+                    ("schema_version", "2"),
+                    ("built_at", built_at),
+                    ("total_books", str(count)),
+                    ("enriched_books", str(enriched)),
+                ],
             )
             dst.commit()
         else:
@@ -395,15 +588,60 @@ def build_monthly_patch(
         cov_out = patches_dir / cov_asset_name
         hires_out = patches_dir / hires_asset_name
 
-        # Export matching rows into monthly catalog delta DB
+        # Preserve entries already published in this month's delta so re-publishing in the same month
+        # stays cumulative instead of overwriting earlier updates of the same patch_id.
+        if cat_out.is_file():
+            try:
+                prev_cat = sqlite3.connect(f"file:{cat_out}?mode=ro", uri=True)
+                try:
+                    existing_tids = [r[0] for r in prev_cat.execute("SELECT topic_id FROM cached_topics").fetchall()]
+                finally:
+                    prev_cat.close()
+                seen_ids = set(changed_ids)
+                for tid in existing_tids:
+                    if tid not in seen_ids:
+                        changed_ids.append(tid)
+                        seen_ids.add(tid)
+            except sqlite3.Error:
+                pass
+
+        for existing_cov_db in (hires_out, cov_out):
+            if existing_cov_db.is_file():
+                try:
+                    prev_cov = sqlite3.connect(f"file:{existing_cov_db}?mode=ro", uri=True)
+                    try:
+                        existing_cov_tids = [r[0] for r in prev_cov.execute("SELECT topic_id FROM covers").fetchall()]
+                    finally:
+                        prev_cov.close()
+                    seen_cover_paths = {p.resolve() for p in changed_cover_files}
+                    for tid in existing_cov_tids:
+                        cov_info = cover_files_by_id.get(tid)
+                        if cov_info and cov_info[0].resolve() not in seen_cover_paths:
+                            changed_cover_files.append(cov_info[0])
+                            seen_cover_paths.add(cov_info[0].resolve())
+                except sqlite3.Error:
+                    pass
+
+        # Export matching rows into monthly catalog delta DB (Schema v2)
         tmp_cat = cat_out.with_suffix(".tmp.db")
         for p in (tmp_cat, cat_out):
             if p.exists():
                 p.unlink()
+
+        src_tables = {r[0] for r in src.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+        has_src_desc_table = "topic_descriptions" in src_tables
+        src_td_cols = {r[1].lower() for r in src.execute("PRAGMA table_info(topic_details)").fetchall()} if "topic_details" in src_tables else set()
+        src_ct_cols = {r[1].lower() for r in src.execute("PRAGMA table_info(cached_topics)").fetchall()}
+        has_inline_desc = "description" in src_td_cols
+        has_rel_year = "release_year" in src_td_cols
+        has_details_status = "details_status" in src_td_cols
+        has_origin_col = "origin_minutes" in src_ct_cols
+
         dst = sqlite3.connect(str(tmp_cat))
         try:
             dst.executescript(
                 """
+                PRAGMA page_size = 8192;
                 PRAGMA journal_mode = OFF;
                 PRAGMA synchronous = OFF;
                 CREATE TABLE cached_topics (
@@ -415,19 +653,12 @@ def build_monthly_patch(
                     seeders INTEGER NOT NULL,
                     leechers INTEGER NOT NULL,
                     magnet_url TEXT,
-                    torrent_url TEXT,
                     cover_url TEXT,
-                    timestamp INTEGER NOT NULL,
-                    last_updated INTEGER NOT NULL DEFAULT 0,
-                    index_version INTEGER NOT NULL DEFAULT 1
+                    origin_minutes INTEGER NOT NULL DEFAULT 0
                 );
                 CREATE TABLE topic_details (
                     topic_id TEXT PRIMARY KEY NOT NULL,
-                    forum_id INTEGER NOT NULL DEFAULT 0,
-                    forum_name TEXT NOT NULL DEFAULT '',
                     raw_title TEXT NOT NULL DEFAULT '',
-                    topic_url TEXT NOT NULL DEFAULT '',
-                    uploader TEXT NOT NULL DEFAULT '',
                     performer TEXT NOT NULL DEFAULT '',
                     series TEXT NOT NULL DEFAULT '',
                     genres TEXT NOT NULL DEFAULT '',
@@ -437,39 +668,118 @@ def build_monthly_patch(
                     size_bytes INTEGER,
                     downloads INTEGER,
                     registered TEXT NOT NULL DEFAULT '',
-                    description TEXT NOT NULL DEFAULT '',
-                    cover_url TEXT,
-                    cover_file TEXT,
-                    cover_status TEXT NOT NULL DEFAULT 'pending',
-                    details_status TEXT NOT NULL DEFAULT 'pending',
-                    details_error TEXT,
+                    release_year TEXT NOT NULL DEFAULT '',
                     details_updated_at INTEGER NOT NULL DEFAULT 0
                 );
+                CREATE TABLE topic_descriptions (
+                    topic_id TEXT PRIMARY KEY NOT NULL,
+                    desc_z BLOB NOT NULL
+                ) WITHOUT ROWID;
                 CREATE TABLE catalog_meta (
                     key TEXT PRIMARY KEY NOT NULL,
                     value TEXT NOT NULL
                 );
                 """
             )
-            dst.execute("ATTACH DATABASE ? AS src_full", (str(src_db),))
             for i in range(0, len(changed_ids), 500):
                 chunk = changed_ids[i : i + 500]
                 placeholders = ",".join("?" for _ in chunk)
-                dst.execute(
-                    f"INSERT OR REPLACE INTO main.cached_topics SELECT * FROM src_full.cached_topics WHERE topic_id IN ({placeholders})",
+                z_chunk_map: dict[str, bytes] = {}
+                if has_src_desc_table:
+                    for tid_z, zb in src.execute(
+                        f"SELECT topic_id, desc_z FROM topic_descriptions WHERE topic_id IN ({placeholders})",
+                        chunk,
+                    ).fetchall():
+                        if tid_z and zb:
+                            z_chunk_map[str(tid_z)] = bytes(zb)
+
+                origin_chunk_map: dict[str, int] = {}
+                if "topic_details" in src_tables:
+                    status_cond = "details_status = 'ok' AND " if has_details_status else ""
+                    desc_expr = "COALESCE(description, '')" if has_inline_desc else "''"
+                    yr_expr = "COALESCE(release_year, '')" if has_rel_year else "''"
+                    det_rows = src.execute(
+                        f"""
+                        SELECT topic_id, COALESCE(raw_title, ''), COALESCE(performer, ''),
+                               COALESCE(series, ''), COALESCE(genres, ''), COALESCE(duration, ''),
+                               COALESCE(bitrate, ''), COALESCE(audio_codec, ''), size_bytes,
+                               downloads, COALESCE(registered, ''), {yr_expr}, {desc_expr},
+                               COALESCE(details_updated_at, 0)
+                        FROM topic_details
+                        WHERE {status_cond}topic_id IN ({placeholders})
+                        """,
+                        chunk,
+                    ).fetchall()
+                    td_batch = []
+                    dz_batch = []
+                    for (tid_r, rt, perf, ser, gen, dur, br, ac, sb, dl, reg, yr, desc_txt, du) in det_rows:
+                        tid = str(tid_r)
+                        du_i = int(du or 0)
+                        orig = _compute_origin_minutes(reg, du_i)
+                        if orig > 0:
+                            origin_chunk_map[tid] = orig
+                        zb = z_chunk_map.get(tid)
+                        if zb is not None:
+                            try:
+                                full_desc = zlib.decompress(zb).decode("utf-8", errors="replace")
+                            except Exception:
+                                full_desc = desc_txt or ""
+                        else:
+                            full_desc = (desc_txt or "").strip()
+                            zb = zlib.compress(full_desc.encode("utf-8"), level=9) if full_desc else None
+                        final_yr = yr or _extract_four_digit_year(rt, full_desc, reg)
+                        td_batch.append((tid, rt, perf, ser, gen, _clean_duration(dur), br, ac, sb, dl, reg, final_yr, du_i))
+                        if zb:
+                            dz_batch.append((tid, zb))
+                    dst.executemany(
+                        """
+                        INSERT OR REPLACE INTO topic_details(
+                            topic_id, raw_title, performer, series, genres, duration,
+                            bitrate, audio_codec, size_bytes, downloads, registered,
+                            release_year, details_updated_at
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        td_batch,
+                    )
+                    if dz_batch:
+                        dst.executemany("INSERT OR REPLACE INTO topic_descriptions(topic_id, desc_z) VALUES (?, ?)", dz_batch)
+
+                orig_expr = "COALESCE(origin_minutes, 0)" if has_origin_col else "0"
+                ct_rows = src.execute(
+                    f"SELECT topic_id, title, author, category, size, seeders, leechers, magnet_url, cover_url, {orig_expr} FROM cached_topics WHERE topic_id IN ({placeholders})",
                     chunk,
-                )
-                dst.execute(
-                    f"INSERT OR REPLACE INTO main.topic_details SELECT * FROM src_full.topic_details WHERE details_status = 'ok' AND topic_id IN ({placeholders})",
-                    chunk,
+                ).fetchall()
+                ct_batch = [
+                    (
+                        str(tid_r),
+                        title,
+                        author,
+                        cat,
+                        sz,
+                        int(sd or 0),
+                        int(lc or 0),
+                        _strip_magnet_dn(mag),
+                        cov or None,
+                        int(orig_v) if int(orig_v or 0) > 0 else origin_chunk_map.get(str(tid_r), 0),
+                    )
+                    for (tid_r, title, author, cat, sz, sd, lc, mag, cov, orig_v) in ct_rows
+                ]
+                dst.executemany(
+                    """
+                    INSERT OR REPLACE INTO cached_topics(
+                        topic_id, title, author, category, size, seeders, leechers,
+                        magnet_url, cover_url, origin_minutes
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    ct_batch,
                 )
             dst.commit()
-            dst.execute("DETACH DATABASE src_full")
             topics_cnt = dst.execute("SELECT COUNT(*) FROM cached_topics").fetchone()[0]
             details_cnt = dst.execute("SELECT COUNT(*) FROM topic_details").fetchone()[0]
             dst.executemany(
                 "INSERT OR REPLACE INTO catalog_meta(key, value) VALUES (?, ?)",
                 [
+                    ("schema_version", "2"),
                     ("patch_id", patch_id),
                     ("base_epoch", base_epoch),
                     ("built_at", built_at),

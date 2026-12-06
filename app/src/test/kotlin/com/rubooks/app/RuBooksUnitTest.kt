@@ -3787,4 +3787,43 @@ class RuBooksUnitTest {
         assertNotNull(cfg)
         assertEquals("main_admin", cfg?.username)
     }
+
+    @Test
+    fun `catalog schema v2 zlib inflate and deflate roundtrip preserves cyrillic descriptions`() {
+        val sample = "**Издательство:** Союз\n\nКлассический роман Аркадия и Бориса Стругацких «Пикник на обочине».\n• Глава 01 (12:34)\n• Глава 02 (15:10)"
+        val compressed = CatalogRepository.deflateZlibUtf8(sample)
+        assertTrue(compressed.isNotEmpty())
+        assertTrue(compressed.size < sample.toByteArray(Charsets.UTF_8).size)
+        assertEquals(sample, CatalogRepository.inflateZlibUtf8(compressed))
+        assertEquals("", CatalogRepository.inflateZlibUtf8(null))
+        assertEquals("", CatalogRepository.inflateZlibUtf8(ByteArray(0)))
+    }
+
+    @Test
+    fun `watchFolderExporter ensureMagnetDisplayName appends dn only when absent`() {
+        val stripped = "magnet:?xt=urn:btih:0123456789ABCDEF0123456789ABCDEF01234567&tr=http%3A%2F%2Fbt2.t-ru.org%2Fann"
+        val withDn = com.rubooks.app.data.torrent.WatchFolderExporter.ensureMagnetDisplayName(
+            stripped,
+            "Лем Станислав - Солярис",
+        )
+        assertTrue(withDn.startsWith("$stripped&dn="))
+        assertFalse(withDn.contains("+"))
+        // Calling twice must be idempotent
+        assertEquals(withDn, com.rubooks.app.data.torrent.WatchFolderExporter.ensureMagnetDisplayName(withDn, "Другое имя"))
+    }
+
+    @Test
+    fun `bookFolderMatcher fast char tokenizer handles brackets yo and 4-digit years`() {
+        val tokens = com.rubooks.app.data.torrent.BookFolderMatcher.tokenize(
+            "Аксёнов Василий - Остров Крым [Иван Литвинов, 2023, 128 kbps, MP3] Часть 1",
+        )
+        assertTrue("аксенов" in tokens)
+        assertTrue("василий" in tokens)
+        assertTrue("остров" in tokens)
+        assertTrue("крым" in tokens)
+        assertFalse("2023" in tokens)
+        assertFalse("mp3" in tokens)
+        assertFalse("часть" in tokens)
+        assertFalse("литвинов" in tokens)
+    }
 }
