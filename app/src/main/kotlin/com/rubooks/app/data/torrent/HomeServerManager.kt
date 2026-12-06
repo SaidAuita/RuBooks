@@ -59,19 +59,72 @@ object BookFolderMatcher {
         "mp3", "m4b", "m4a", "flac", "ogg", "opus", "kbps", "кбит", "кб", "сек",
         "читает", "аудиокнига", "audiobook", "часть", "том", "книга", "серия",
     )
+    private val BRACKETS_REGEX = Regex("\\[[^\\]]*]")
+    private val PARENS_REGEX = Regex("\\([^)]*\\)")
+    private val NON_ALNUM_REGEX = Regex("[^a-zа-яё0-9]+", RegexOption.IGNORE_CASE)
+    private val VOL_NUM_REGEX = Regex("\\b(\\d{1,3})\\b")
+
+    private fun normalizeTokenChar(ch: Char): Char {
+        return when (ch) {
+            in 'a'..'z', in '0'..'9', in 'а'..'я' -> ch
+            in 'A'..'Z' -> (ch.code + 32).toChar()
+            in 'А'..'Я' -> (ch.code + 32).toChar()
+            'ё', 'Ё' -> 'е'
+            else -> '\u0000'
+        }
+    }
+
+    private fun isFourDigits(s: String): Boolean =
+        s.length == 4 && s[0] in '0'..'9' && s[1] in '0'..'9' && s[2] in '0'..'9' && s[3] in '0'..'9'
 
     internal fun tokenize(raw: String): Set<String> {
-        val noBrackets = raw.replace(Regex("\\[[^\\]]*]"), " ")
-        return Regex("[a-zа-яё0-9]{2,}", RegexOption.IGNORE_CASE)
-            .findAll(noBrackets.lowercase())
-            .map { it.value.replace('ё', 'е') }
-            .filter { it !in STOP_WORDS && !Regex("^\\d{4}$").matches(it) }
-            .toSet()
+        val len = raw.length
+        if (len < 2) return emptySet()
+        var out: LinkedHashSet<String>? = null
+        val sb = StringBuilder(24)
+        var i = 0
+        while (i < len) {
+            val ch = raw[i]
+            if (ch == '[') {
+                val closeIdx = raw.indexOf(']', i + 1)
+                if (closeIdx > i) {
+                    if (sb.length >= 2) {
+                        val tok = sb.toString()
+                        if (!isFourDigits(tok) && tok !in STOP_WORDS) {
+                            (out ?: LinkedHashSet<String>(8).also { out = it }).add(tok)
+                        }
+                    }
+                    sb.setLength(0)
+                    i = closeIdx + 1
+                    continue
+                }
+            }
+            val norm = normalizeTokenChar(ch)
+            if (norm != '\u0000') {
+                sb.append(norm)
+            } else if (sb.isNotEmpty()) {
+                if (sb.length >= 2) {
+                    val tok = sb.toString()
+                    if (!isFourDigits(tok) && tok !in STOP_WORDS) {
+                        (out ?: LinkedHashSet<String>(8).also { out = it }).add(tok)
+                    }
+                }
+                sb.setLength(0)
+            }
+            i++
+        }
+        if (sb.length >= 2) {
+            val tok = sb.toString()
+            if (!isFourDigits(tok) && tok !in STOP_WORDS) {
+                (out ?: LinkedHashSet<String>(8).also { out = it }).add(tok)
+            }
+        }
+        return out ?: emptySet()
     }
 
     internal fun extractVolumeNumbers(raw: String): Set<String> {
-        val noBrackets = raw.replace(Regex("\\[[^\\]]*]"), " ")
-        return Regex("\\b(\\d{1,3})\\b")
+        val noBrackets = if ('[' in raw) raw.replace(BRACKETS_REGEX, " ") else raw
+        return VOL_NUM_REGEX
             .findAll(noBrackets)
             .map { it.groupValues[1].trimStart('0').ifEmpty { "0" } }
             .filter { it != "0" }
@@ -91,15 +144,15 @@ object BookFolderMatcher {
         }
 
         val cleanTitleSub = bookTitle
-            .replace(Regex("\\[[^\\]]*]"), "")
-            .replace(Regex("\\([^)]*\\)"), "")
-            .replace(Regex("[^a-zа-яё0-9]+", RegexOption.IGNORE_CASE), "")
+            .replace(BRACKETS_REGEX, "")
+            .replace(PARENS_REGEX, "")
+            .replace(NON_ALNUM_REGEX, "")
             .lowercase()
             .replace('ё', 'е')
         val cleanRemoteSub = fullHint
-            .replace(Regex("\\[[^\\]]*]"), "")
-            .replace(Regex("\\([^)]*\\)"), "")
-            .replace(Regex("[^a-zа-яё0-9]+", RegexOption.IGNORE_CASE), "")
+            .replace(BRACKETS_REGEX, "")
+            .replace(PARENS_REGEX, "")
+            .replace(NON_ALNUM_REGEX, "")
             .lowercase()
             .replace('ё', 'е')
 

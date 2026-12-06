@@ -1300,9 +1300,8 @@ class CatalogRepository(private val context: Context) {
         folderName: String,
         relativePath: String = "",
     ): CatalogBook? = withContext(Dispatchers.IO) {
-        val topicPrefixRegex = Regex("(?:^|[\\\\/_])(\\d{4,9})(?:[\\s_.-]|$)")
-        val explicitId = topicPrefixRegex.find(folderName)?.groupValues?.get(1)
-            ?: topicPrefixRegex.find(relativePath)?.groupValues?.get(1)
+        val explicitId = TOPIC_PREFIX_REGEX.find(folderName)?.groupValues?.get(1)
+            ?: TOPIC_PREFIX_REGEX.find(relativePath)?.groupValues?.get(1)
         if (!explicitId.isNullOrBlank()) {
             getBookById(explicitId)?.let { return@withContext it }
         }
@@ -1796,6 +1795,7 @@ class CatalogRepository(private val context: Context) {
             return "(CAST($c AS INTEGER) * $m1 + CAST($s2 AS INTEGER) * $m2)"
         }
 
+        private val TOPIC_PREFIX_REGEX = Regex("(?:^|[\\\\/_])(\\d{4,9})(?:[\\s_.-]|$)")
         private val DURATION_TIME_REGEX = Regex("\\b\\d{1,3}:\\d{2}(?::\\d{2})?\\b")
         private val EXPLICIT_REG_DATE_REGEX = Regex("^\\d{1,2}-[А-Яа-яA-Za-z]+-\\d{2,4}")
         private val AGE_UNIT_PAIR_REGEX = Regex("(\\d+)\\s*([А-Яа-яA-Za-z]+\\.?)")

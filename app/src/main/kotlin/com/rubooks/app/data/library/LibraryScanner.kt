@@ -159,6 +159,8 @@ class LibraryScanner(
     suspend fun scanBooks(
         extraFolders: List<String>,
         downloadFolderPath: String? = null,
+        matchWithCatalog: Boolean = true,
+        onProgress: ((current: Int, total: Int) -> Unit)? = null,
     ): List<LocalBook> = withContext(Dispatchers.IO) {
         val progressMap = userDatabase.getAllProgress()
         val savedTorrents = userDatabase.getSavedTorrents()
@@ -181,14 +183,17 @@ class LibraryScanner(
 
         val seenBookIds = HashSet<String>()
         val books = mutableListOf<LocalBook>()
+        val totalDirs = bookDirs.size
+        var processedDirs = 0
         for (dir in bookDirs) {
+            processedDirs++
+            onProgress?.invoke(processedDirs, totalDirs)
             val audioFiles = collectLocalBookAudioFiles(dir)
             if (audioFiles.isEmpty()) continue
 
             val dirName = dir.name
-            val topicRegex = Regex("^(\\d{4,9})_(.+)$")
-            val selfMatch = topicRegex.matchEntire(dirName)
-            val parentMatch = dir.parentFile?.name?.let { topicRegex.matchEntire(it) }
+            val selfMatch = TOPIC_DIR_REGEX.matchEntire(dirName)
+            val parentMatch = dir.parentFile?.name?.let { TOPIC_DIR_REGEX.matchEntire(it) }
             val savedMatch = savedTorrents.firstOrNull { rec ->
                 rec.savePath == dir.absolutePath ||
                     dir.absolutePath.startsWith(rec.savePath.trimEnd(File.separatorChar) + File.separatorChar)
@@ -199,7 +204,7 @@ class LibraryScanner(
                         dir.absolutePath.startsWith(hb.localPath.trimEnd(File.separatorChar) + File.separatorChar)
                     )
             }
-            val cleanDirLeaf = dirName.replace(Regex("\\s*\\[[^\\]]*]\\s*$"), "").trim()
+            val cleanDirLeaf = dirName.replace(BRACKET_TAIL_REGEX, "").trim()
             val managedMatch = managedTasks.firstOrNull { mt ->
                 val localMatchOk = mt.localPath.isNotBlank() && (
                     dir.absolutePath == mt.localPath ||
@@ -227,8 +232,12 @@ class LibraryScanner(
             val firstAudioPath = audioFiles.firstOrNull()?.absolutePath
             var tagAuthor = ""
             var tagAlbum = ""
-            var catalogMatch = if (explicitTopicId != null) catalogRepository.getBookById(explicitTopicId) else null
-            if (catalogMatch == null) {
+            var catalogMatch = if (matchWithCatalog && explicitTopicId != null) {
+                catalogRepository.getBookById(explicitTopicId)
+            } else {
+                null
+            }
+            if (matchWithCatalog && catalogMatch == null) {
                 catalogMatch = catalogRepository.findBestMatchForLocalBook(
                     title = rawTitle,
                     author = managedMatch?.author.orEmpty(),
@@ -256,9 +265,13 @@ class LibraryScanner(
                 firstAudioPath = firstAudioPath,
                 bookKey = bookId,
             )
-            val catalogCover = resolvedTopicId?.let { catalogRepository.resolveLocalCoverModel(it) }
-                ?: catalogMatch?.coverModel
-                ?: resolvedTopicId?.let { catalogRepository.resolveBestCoverModel(it, catalogMatch?.coverUrl) }
+            val catalogCover = if (matchWithCatalog) {
+                resolvedTopicId?.let { catalogRepository.resolveLocalCoverModel(it) }
+                    ?: catalogMatch?.coverModel
+                    ?: resolvedTopicId?.let { catalogRepository.resolveBestCoverModel(it, catalogMatch?.coverUrl) }
+            } else {
+                null
+            }
 
             val savedProgress = progressMap[bookId] ?: progressMap[dir.absolutePath]
 
@@ -294,6 +307,9 @@ class LibraryScanner(
     }
 
     companion object {
+        private val TOPIC_DIR_REGEX = Regex("^(\\d{4,9})_(.+)$")
+        private val BRACKET_TAIL_REGEX = Regex("\\s*\\[[^\\]]*]\\s*$")
+
         internal fun resolveUniqueBookId(
             explicitTopicId: String?,
             folderPath: String,

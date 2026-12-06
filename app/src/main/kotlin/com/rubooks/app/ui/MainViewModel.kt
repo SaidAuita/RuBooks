@@ -155,6 +155,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _localBooks = MutableStateFlow<List<LocalBook>>(emptyList())
     val localBooks: StateFlow<List<LocalBook>> = _localBooks.asStateFlow()
 
+    private val _isLibraryLoading = MutableStateFlow(true)
+    val isLibraryLoading: StateFlow<Boolean> = _isLibraryLoading.asStateFlow()
+
+    private val _libraryLoadingStage = MutableStateFlow<String?>("Подключаем базу книг, подождите…")
+    val libraryLoadingStage: StateFlow<String?> = _libraryLoadingStage.asStateFlow()
+
+    private val _libraryScanProgress = MutableStateFlow<Pair<Int, Int>?>(null)
+    val libraryScanProgress: StateFlow<Pair<Int, Int>?> = _libraryScanProgress.asStateFlow()
+
     private val _playbackHistory = MutableStateFlow<List<BookProgressRecord>>(emptyList())
     val playbackHistory: StateFlow<List<BookProgressRecord>> = _playbackHistory.asStateFlow()
 
@@ -254,6 +263,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         container.homeServerManager.setOnLibraryUpdatedListener { refreshLibrary() }
         container.homeServerManager.start()
         container.torrentStorageManager.start()
+        runInitialQuickLibraryScan()
         refreshAll()
         viewModelScope.launch {
             _liveSeederChecks.value = container.userDatabase.getAllSeederChecks()
@@ -286,11 +296,42 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private fun runInitialQuickLibraryScan() {
+        viewModelScope.launch {
+            _isLibraryLoading.value = true
+            _libraryLoadingStage.value = "Поиск книг на устройстве…"
+            runCatching {
+                libraryRefreshMutex.withLock {
+                    if (_localBooks.value.isNotEmpty()) return@withLock
+                    val snap = container.settingsRepository.getSnapshot()
+                    val quickScanned = container.libraryScanner.scanBooks(
+                        extraFolders = snap.extraLibraryFolders.toList(),
+                        downloadFolderPath = snap.downloadFolderPath,
+                        matchWithCatalog = false,
+                        onProgress = { cur, total ->
+                            if (total > 0) _libraryScanProgress.value = cur to total
+                        },
+                    )
+                    if (quickScanned.isNotEmpty() && _localBooks.value.isEmpty()) {
+                        _localBooks.value = quickScanned
+                        container.playerController.refreshActiveBookFromLibrary(quickScanned)
+                    }
+                }
+            }
+            if (_isCatalogInitializing.value) {
+                _libraryLoadingStage.value = "Подключаем базу каталога, подождите…"
+                _libraryScanProgress.value = null
+            }
+        }
+    }
+
     fun refreshAll() {
         viewModelScope.launch {
             if (_catalogStats.value.dbPath == null) {
                 _isCatalogInitializing.value = true
             }
+            _isLibraryLoading.value = true
+            _libraryLoadingStage.value = "Подключаем базу каталога, подождите…"
             try {
                 val snap = container.settingsRepository.getSnapshot()
                 if (!catalogPrefsRestored) {
@@ -318,7 +359,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         container.torrentStorageManager.reloadTasksFromDb()
         container.homeServerManager.reloadTrackedFromDb()
         runSearch(immediate = true)
-        refreshLibrary()
+        scanLibraryAndUpdateState()
         container.homeServerManager.reloadCoversForAllSources()
     }
 
@@ -1846,17 +1887,34 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun refreshLibrary() {
-        viewModelScope.launch {
-            libraryRefreshMutex.withLock {
+    private suspend fun scanLibraryAndUpdateState() {
+        libraryRefreshMutex.withLock {
+            _isLibraryLoading.value = true
+            _libraryLoadingStage.value = "Сканирование локальных книг и сопоставление с базой…"
+            _libraryScanProgress.value = null
+            try {
                 val snap = container.settingsRepository.getSnapshot()
                 val scanned = container.libraryScanner.scanBooks(
                     extraFolders = snap.extraLibraryFolders.toList(),
                     downloadFolderPath = snap.downloadFolderPath,
+                    matchWithCatalog = true,
+                    onProgress = { cur, total ->
+                        if (total > 0) _libraryScanProgress.value = cur to total
+                    },
                 )
                 _localBooks.value = scanned
                 container.playerController.refreshActiveBookFromLibrary(scanned)
+            } finally {
+                _libraryScanProgress.value = null
+                _libraryLoadingStage.value = null
+                _isLibraryLoading.value = false
             }
+        }
+    }
+
+    fun refreshLibrary() {
+        viewModelScope.launch {
+            scanLibraryAndUpdateState()
         }
     }
 

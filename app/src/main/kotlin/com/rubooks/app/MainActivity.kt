@@ -138,6 +138,9 @@ private fun RuBooksRoot(viewModel: MainViewModel) {
     val liveSeeders by viewModel.liveSeeders.collectAsStateWithLifecycle()
     val downloads by viewModel.downloads.collectAsStateWithLifecycle()
     val localBooks by viewModel.localBooks.collectAsStateWithLifecycle()
+    val isLibraryLoading by viewModel.isLibraryLoading.collectAsStateWithLifecycle()
+    val libraryLoadingStage by viewModel.libraryLoadingStage.collectAsStateWithLifecycle()
+    val libraryScanProgress by viewModel.libraryScanProgress.collectAsStateWithLifecycle()
     val playbackHistory by viewModel.playbackHistory.collectAsStateWithLifecycle()
     val playerState by viewModel.playerState.collectAsStateWithLifecycle()
     val settings by viewModel.settings.collectAsStateWithLifecycle()
@@ -622,6 +625,8 @@ private fun RuBooksRoot(viewModel: MainViewModel) {
                             val libCountText = remember(
                                 librarySubTab,
                                 localBooks.size,
+                                isLibraryLoading,
+                                isCatalogInitializing,
                                 remoteServerBooks,
                                 libraryStates,
                                 settings.enabledLibraries,
@@ -631,7 +636,11 @@ private fun RuBooksRoot(viewModel: MainViewModel) {
                                 libraryRemoteQuery,
                             ) {
                                 when (librarySubTab) {
-                                    0 -> numFmt.format(localBooks.size)
+                                    0 -> if (localBooks.isEmpty() && (isCatalogInitializing || isLibraryLoading)) {
+                                        "…"
+                                    } else {
+                                        numFmt.format(localBooks.size)
+                                    }
                                     1 -> {
                                         val total = remoteServerBooks.size
                                         val filtered = RemoteServerBooksHelper.filterAndSort(
@@ -908,6 +917,10 @@ private fun RuBooksRoot(viewModel: MainViewModel) {
                         uploadTargetLabel = uploadTarget,
                         uploadProgress = uploadProgressState,
                         hasAllFilesAccess = hasAllFilesAccess,
+                        isLibraryLoading = isLibraryLoading,
+                        isCatalogInitializing = isCatalogInitializing,
+                        libraryLoadingStage = libraryLoadingStage,
+                        libraryScanProgress = libraryScanProgress,
                         managedTasks = managedTasks,
                         downloads = downloads,
                         activeManagedServerId = activeManaged?.id,

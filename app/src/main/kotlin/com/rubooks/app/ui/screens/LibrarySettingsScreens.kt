@@ -2,6 +2,7 @@ package com.rubooks.app.ui.screens
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -40,6 +41,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -118,6 +120,10 @@ fun LibraryScreen(
     uploadTargetLabel: String = "",
     uploadProgress: BookUploadProgressState = BookUploadProgressState(),
     hasAllFilesAccess: Boolean = true,
+    isLibraryLoading: Boolean = false,
+    isCatalogInitializing: Boolean = false,
+    libraryLoadingStage: String? = null,
+    libraryScanProgress: Pair<Int, Int>? = null,
     managedTasks: List<com.rubooks.app.data.library.ManagedTorrentTaskRecord> = emptyList(),
     downloads: List<com.rubooks.app.data.model.TorrentDownloadItem> = emptyList(),
     activeManagedServerId: String? = null,
@@ -320,6 +326,7 @@ fun LibraryScreen(
         }
 
         if (selectedSubTab == 0) {
+            val isBusyLoading = isCatalogInitializing || isLibraryLoading
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -328,7 +335,11 @@ fun LibraryScreen(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    text = "Книги на устройстве (${books.size})",
+                    text = if (books.isEmpty() && isBusyLoading) {
+                        "Книги на устройстве (загрузка…)"
+                    } else {
+                        "Книги на устройстве (${books.size})"
+                    },
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.SemiBold,
                 )
@@ -469,7 +480,109 @@ fun LibraryScreen(
                 }
             }
 
-            if (books.isEmpty()) {
+            if (books.isNotEmpty() && isBusyLoading) {
+                val prog = libraryScanProgress
+                val stageLabel = when {
+                    prog != null && prog.second > 0 ->
+                        "Обновление данных из базы каталога (${prog.first}/${prog.second})…"
+                    !libraryLoadingStage.isNullOrBlank() -> libraryLoadingStage
+                    else -> "Загружается база книг, подождите…"
+                }
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 4.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Text(
+                        text = stageLabel,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (prog != null && prog.second > 1) {
+                        LinearProgressIndicator(
+                            progress = { (prog.first.toFloat() / prog.second.toFloat()).coerceIn(0f, 1f) },
+                            modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(4.dp)),
+                        )
+                    } else {
+                        LinearProgressIndicator(
+                            modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(4.dp)),
+                        )
+                    }
+                }
+            }
+
+            if (books.isEmpty() && isBusyLoading) {
+                val isDark = isSystemInDarkTheme()
+                val greenBg = if (isDark) Color(0xFF132E22) else Color(0xFFEAF7EE)
+                val greenFg = if (isDark) Color(0xFF81C784) else Color(0xFF1B5E20)
+                val greenBody = if (isDark) Color(0xFFC8E6C9) else Color(0xFF234D2C)
+                val greenBorder = if (isDark) Color(0xFF2E6F4E) else Color(0xFF81C784)
+                val prog = libraryScanProgress
+                val titleText = when {
+                    isCatalogInitializing -> "Подключаем базу книг, подождите…"
+                    !libraryLoadingStage.isNullOrBlank() -> libraryLoadingStage
+                    else -> "Проверяем книги на устройстве…"
+                }
+                val subtitleText = if (prog != null && prog.second > 0) {
+                    "Обработано папок: ${prog.first} из ${prog.second}. После запуска или обновления программы загрузка базы может занять несколько секунд."
+                } else {
+                    "Идёт подключение базы каталога и поиск локальных аудиокниг. После запуска или обновления программы это может занять несколько секунд — пожалуйста, подождите."
+                }
+
+                Box(
+                    modifier = Modifier.fillMaxSize().padding(24.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Card(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(16.dp),
+                        colors = CardDefaults.cardColors(containerColor = greenBg),
+                        border = BorderStroke(1.dp, greenBorder),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(22.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(34.dp),
+                                color = greenFg,
+                                strokeWidth = 3.dp,
+                            )
+                            Text(
+                                text = titleText,
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = greenFg,
+                                textAlign = TextAlign.Center,
+                            )
+                            Text(
+                                text = subtitleText,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = greenBody,
+                                textAlign = TextAlign.Center,
+                            )
+                            if (prog != null && prog.second > 1) {
+                                LinearProgressIndicator(
+                                    progress = { (prog.first.toFloat() / prog.second.toFloat()).coerceIn(0f, 1f) },
+                                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(4.dp)),
+                                    color = greenFg,
+                                    trackColor = greenBorder.copy(alpha = 0.35f),
+                                )
+                            } else {
+                                LinearProgressIndicator(
+                                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(4.dp)),
+                                    color = greenFg,
+                                    trackColor = greenBorder.copy(alpha = 0.35f),
+                                )
+                            }
+                        }
+                    }
+                }
+            } else if (books.isEmpty()) {
                 Box(
                     modifier = Modifier.fillMaxSize().padding(24.dp),
                     contentAlignment = Alignment.Center,
