@@ -1140,7 +1140,7 @@ class SettingsRepository internal constructor(
             host = parsed.first,
             share = parsed.second,
             subPath = parsed.third,
-            username = profile.smbUsername.trim(),
+            username = profile.smbUsername.trim().ifBlank { profile.username.trim() },
             password = getManagedServerSmbPassword(profile.id),
             domain = profile.smbDomain.trim(),
             anonymous = profile.smbAnonymous,
@@ -1902,17 +1902,18 @@ class SettingsRepository internal constructor(
                 ?.takeIf { id -> importedManagedServers.any { it.id == id } }
                 ?: importedManagedServers.firstOrNull()?.id
 
-            val prevManagedIds = store.data.first()[Keys.TSM_MANAGED_SERVERS_JSON]
+            val prevPrefs = store.data.first()
+            val prevManagedIds = prevPrefs[Keys.TSM_MANAGED_SERVERS_JSON]
                 ?.let { decodeManagedServers(it) }
                 ?.flatMap { listOf("tsm_api_${it.id}", "tsm_smb_${it.id}") }
                 ?: emptyList()
 
-            val previousLibIds = store.data.first()[Keys.LIBRARY_PROFILES_JSON]
+            val previousLibIds = prevPrefs[Keys.LIBRARY_PROFILES_JSON]
                 ?.let { decodeLibraryProfiles(it) }
                 ?.map { it.id }
                 ?: emptyList()
 
-            val previousIds = (store.data.first()[Keys.SERVER_PROFILES_JSON]
+            val previousIds = (prevPrefs[Keys.SERVER_PROFILES_JSON]
                 ?.let { decodeProfiles(it) }
                 ?.map { it.id }
                 ?: emptyList()) + previousLibIds + prevManagedIds

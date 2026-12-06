@@ -110,8 +110,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
-        viewModel.refreshAll()
-        viewModel.onAppResumed()
+        viewModel.onActivityResumed(Environment.isExternalStorageManager())
     }
 }
 
@@ -235,7 +234,6 @@ private fun RuBooksRoot(viewModel: MainViewModel) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 hasAllFilesAccess = Environment.isExternalStorageManager()
-                viewModel.onAppResumed()
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)

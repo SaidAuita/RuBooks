@@ -4,8 +4,11 @@ import android.app.Application
 import android.content.IntentSender
 import android.net.Uri
 import android.os.Build
+import android.os.Environment
 import android.provider.DocumentsContract
 import android.provider.MediaStore
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.rubooks.app.BuildConfig
@@ -243,6 +246,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var batchCheckJob: Job? = null
     private var autoCheckAttemptedThisSession = false
     private var appAutoCheckAttemptedThisSession = false
+    private var initialResumeHandled = false
+    private var lastKnownAllFilesAccess = Environment.isExternalStorageManager()
+    private val libraryRefreshMutex = Mutex()
 
     init {
         container.homeServerManager.setOnLibraryUpdatedListener { refreshLibrary() }
@@ -879,6 +885,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val switched = container.homeServerManager.autoSwitchServersIfNeeded(force = true)
             _messages.tryEmit(switched ?: "Текущий набор серверов соответствует сети")
         }
+    }
+
+    fun onActivityResumed(currentAllFilesAccess: Boolean) {
+        if (!initialResumeHandled) {
+            initialResumeHandled = true
+            lastKnownAllFilesAccess = currentAllFilesAccess
+            return
+        }
+        val accessChanged = currentAllFilesAccess != lastKnownAllFilesAccess
+        lastKnownAllFilesAccess = currentAllFilesAccess
+        if (accessChanged || (_catalogStats.value.dbPath == null && !_isCatalogInitializing.value)) {
+            refreshAll()
+        } else {
+            refreshLibrary()
+        }
+        onAppResumed()
     }
 
     fun onAppResumed() {
@@ -1826,13 +1848,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun refreshLibrary() {
         viewModelScope.launch {
-            val snap = container.settingsRepository.getSnapshot()
-            val scanned = container.libraryScanner.scanBooks(
-                extraFolders = snap.extraLibraryFolders.toList(),
-                downloadFolderPath = snap.downloadFolderPath,
-            )
-            _localBooks.value = scanned
-            container.playerController.refreshActiveBookFromLibrary(scanned)
+            libraryRefreshMutex.withLock {
+                val snap = container.settingsRepository.getSnapshot()
+                val scanned = container.libraryScanner.scanBooks(
+                    extraFolders = snap.extraLibraryFolders.toList(),
+                    downloadFolderPath = snap.downloadFolderPath,
+                )
+                _localBooks.value = scanned
+                container.playerController.refreshActiveBookFromLibrary(scanned)
+            }
         }
     }
 

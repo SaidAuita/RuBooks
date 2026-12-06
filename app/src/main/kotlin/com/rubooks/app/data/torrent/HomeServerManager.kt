@@ -249,6 +249,8 @@ class HomeServerManager(
     private var onLibraryUpdated: (() -> Unit)? = null
     @Volatile
     private var lastAutoSwitchCheckAtMs: Long = 0L
+    @Volatile
+    private var lastScheduledWorkerState: Boolean? = null
 
     fun setOnLibraryUpdatedListener(listener: () -> Unit) {
         onLibraryUpdated = listener
@@ -691,6 +693,8 @@ class HomeServerManager(
     }
 
     private fun syncBackgroundWorker(shouldRun: Boolean) {
+        if (lastScheduledWorkerState == shouldRun) return
+        lastScheduledWorkerState = shouldRun
         val wm = WorkManager.getInstance(context)
         if (!shouldRun) {
             wm.cancelUniqueWork(HOME_CHECK_WORK_NAME)
