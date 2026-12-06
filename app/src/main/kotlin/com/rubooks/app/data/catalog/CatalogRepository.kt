@@ -49,6 +49,18 @@ class CatalogRepository(private val context: Context) {
     private var hasOriginMinutes: Boolean = false
     private var hasMetaTable: Boolean = false
     private var lastError: String? = null
+    private var cachedCoreStats: CachedCatalogCoreStats? = null
+
+    private data class CachedCatalogCoreStats(
+        val forDb: SQLiteDatabase,
+        val totalBooks: Int,
+        val withMagnet: Int,
+        val withCoverUrl: Int,
+        val builtAt: String,
+        val baseEpoch: String,
+        val appliedPatches: List<String>,
+        val categories: List<String>,
+    )
     @Volatile
     private var coversDbIds: Set<String> = emptySet()
     @Volatile
@@ -223,10 +235,11 @@ class CatalogRepository(private val context: Context) {
         return writeCoverJpgBytesToFolder(bytes, destDir)
     }
 
-    fun resolveLocalCover(topicId: String): File? {
+    fun resolveLocalCover(topicId: String, coverDirs: List<File> = findCoverDirs()): File? {
+        if (coverDirs.isEmpty()) return null
         val cleanId = topicId.trim()
         if (cleanId.isEmpty()) return null
-        for (dir in findCoverDirs()) {
+        for (dir in coverDirs) {
             for (ext in coverExtensions) {
                 val f = File(dir, "$cleanId.$ext")
                 if (f.exists() && f.isFile && f.length() > 0) {
@@ -396,6 +409,7 @@ class CatalogRepository(private val context: Context) {
             runCatching { db?.close() }
             db = null
             activeDbFile = null
+            cachedCoreStats = null
             synchronized(coversMutex) {
                 resetCoversStateLocked()
                 coversCacheSeq.incrementAndGet()
@@ -451,6 +465,7 @@ class CatalogRepository(private val context: Context) {
             dbMutex.withLock {
                 runCatching { db?.close() }
                 db = null
+                cachedCoreStats = null
                 if (destFile.exists()) destFile.delete()
                 check(tempFile.renameTo(destFile)) { "Не удалось сохранить файл базы" }
                 ensureOpenLocked()
@@ -519,6 +534,7 @@ class CatalogRepository(private val context: Context) {
                 val internalDest = File(catalogDir(), "rubooks_catalog.db")
                 runCatching { current?.close() }
                 db = null
+                cachedCoreStats = null
 
                 if (sourceFile.absolutePath != internalDest.absolutePath) {
                     val tmpCopy = File(catalogDir(), "rubooks_catalog.copy.tmp")
@@ -790,6 +806,10 @@ class CatalogRepository(private val context: Context) {
 
                 val existing = ensureCoversOpenLocked()
                 val sourceFile = activeCoversDbFile
+                val prevIds = coversDbIds
+                val prevMaxPx = coversMaxPx
+                val prevQuality = coversQuality
+                val prevBuiltAt = coversBuiltAt
                 val internalDest = File(catalogDir(), "covers.db")
                 resetCoversStateLocked()
 
@@ -806,6 +826,7 @@ class CatalogRepository(private val context: Context) {
                 }
 
                 val rw = SQLiteDatabase.openOrCreateDatabase(internalDest, null)
+                var newTotalCount = 0
                 try {
                     rw.beginTransaction()
                     try {
@@ -815,11 +836,15 @@ class CatalogRepository(private val context: Context) {
                             "INSERT OR IGNORE INTO covers(topic_id, webp) VALUES (?, ?)",
                             arrayOf<Any>(cleanId, webpBytes),
                         )
-                        val count = rw.rawQuery("SELECT COUNT(*) FROM covers", null)
-                            .use { c -> if (c.moveToFirst()) c.getInt(0) else 0 }
+                        newTotalCount = if (prevIds.isNotEmpty()) {
+                            prevIds.size + 1
+                        } else {
+                            rw.rawQuery("SELECT COUNT(*) FROM covers", null)
+                                .use { c -> if (c.moveToFirst()) c.getInt(0) else 0 }
+                        }
                         rw.execSQL(
                             "INSERT OR REPLACE INTO covers_meta(key, value) VALUES ('count', ?)",
-                            arrayOf(count.toString()),
+                            arrayOf(newTotalCount.toString()),
                         )
                         rw.execSQL("INSERT OR IGNORE INTO covers_meta(key, value) VALUES ('max_px', '400')")
                         rw.execSQL("INSERT OR IGNORE INTO covers_meta(key, value) VALUES ('quality', '35')")
@@ -831,7 +856,25 @@ class CatalogRepository(private val context: Context) {
                 } finally {
                     rw.close()
                 }
-                ensureCoversOpenLocked()
+                if (prevIds.isNotEmpty()) {
+                    val reopened = SQLiteDatabase.openDatabase(
+                        internalDest.absolutePath,
+                        null,
+                        SQLiteDatabase.OPEN_READONLY or SQLiteDatabase.NO_LOCALIZED_COLLATORS,
+                    )
+                    val updatedIds = HashSet<String>(prevIds.size + 4).apply {
+                        addAll(prevIds)
+                        add(cleanId)
+                    }
+                    coversMaxPx = if (prevMaxPx > 0) prevMaxPx else 400
+                    coversQuality = if (prevQuality > 0) prevQuality else 35
+                    coversBuiltAt = prevBuiltAt
+                    coversDbIds = updatedIds
+                    activeCoversDbFile = internalDest
+                    coversDb = reopened
+                } else {
+                    ensureCoversOpenLocked()
+                }
                 hasCoversDbEntry(cleanId)
             }
         }.onFailure { err ->
@@ -859,67 +902,79 @@ class CatalogRepository(private val context: Context) {
                     lastError = lastError,
                 )
             }
-            val total = database.rawQuery("SELECT COUNT(*) FROM cached_topics", null).use { c ->
-                if (c.moveToFirst()) c.getInt(0) else 0
-            }
-            val withMagnet = database.rawQuery(
-                "SELECT COUNT(*) FROM cached_topics WHERE magnet_url IS NOT NULL AND magnet_url != ''",
-                null,
-            ).use { c -> if (c.moveToFirst()) c.getInt(0) else 0 }
-            val withCoverUrl = database.rawQuery(
-                "SELECT COUNT(*) FROM cached_topics WHERE cover_url IS NOT NULL AND cover_url != ''",
-                null,
-            ).use { c -> if (c.moveToFirst()) c.getInt(0) else 0 }
-            val metaMap = if (hasMetaTable) {
-                runCatching {
-                    val out = mutableMapOf<String, String>()
-                    database.rawQuery(
-                        "SELECT key, value FROM catalog_meta WHERE key IN ('built_at', 'base_epoch', 'applied_patches')",
-                        null,
-                    ).use { c ->
-                        while (c.moveToNext()) {
-                            out[c.getString(0)] = c.getString(1).orEmpty()
-                        }
-                    }
-                    out
-                }.getOrDefault(emptyMap())
-            } else {
-                emptyMap()
-            }
-            val builtAt = metaMap["built_at"].orEmpty()
-            val baseEpoch = metaMap["base_epoch"].orEmpty().trim()
-            val appliedPatches = metaMap["applied_patches"].orEmpty()
-                .split(',', ';', ' ')
-                .map { it.trim() }
-                .filter { it.isNotEmpty() }
-                .distinct()
-            val categories = mutableListOf<String>()
-            database.rawQuery(
-                "SELECT DISTINCT category FROM cached_topics WHERE category != '' ORDER BY category ASC",
-                null,
-            ).use { c ->
-                while (c.moveToNext()) {
-                    categories.add(c.getString(0))
+            val core = cachedCoreStats?.takeIf { it.forDb === database } ?: run {
+                val total = database.rawQuery("SELECT COUNT(*) FROM cached_topics", null).use { c ->
+                    if (c.moveToFirst()) c.getInt(0) else 0
                 }
+                val withMagnet = database.rawQuery(
+                    "SELECT COUNT(*) FROM cached_topics WHERE magnet_url IS NOT NULL AND magnet_url != ''",
+                    null,
+                ).use { c -> if (c.moveToFirst()) c.getInt(0) else 0 }
+                val withCoverUrl = database.rawQuery(
+                    "SELECT COUNT(*) FROM cached_topics WHERE cover_url IS NOT NULL AND cover_url != ''",
+                    null,
+                ).use { c -> if (c.moveToFirst()) c.getInt(0) else 0 }
+                val metaMap = if (hasMetaTable) {
+                    runCatching {
+                        val out = mutableMapOf<String, String>()
+                        database.rawQuery(
+                            "SELECT key, value FROM catalog_meta WHERE key IN ('built_at', 'base_epoch', 'applied_patches')",
+                            null,
+                        ).use { c ->
+                            while (c.moveToNext()) {
+                                out[c.getString(0)] = c.getString(1).orEmpty()
+                            }
+                        }
+                        out
+                    }.getOrDefault(emptyMap())
+                } else {
+                    emptyMap()
+                }
+                val builtAt = metaMap["built_at"].orEmpty()
+                val baseEpoch = metaMap["base_epoch"].orEmpty().trim()
+                val appliedPatches = metaMap["applied_patches"].orEmpty()
+                    .split(',', ';', ' ')
+                    .map { it.trim() }
+                    .filter { it.isNotEmpty() }
+                    .distinct()
+                val categories = mutableListOf<String>()
+                database.rawQuery(
+                    "SELECT DISTINCT category FROM cached_topics WHERE category != '' ORDER BY category ASC",
+                    null,
+                ).use { c ->
+                    while (c.moveToNext()) {
+                        categories.add(c.getString(0))
+                    }
+                }
+                CachedCatalogCoreStats(
+                    forDb = database,
+                    totalBooks = total,
+                    withMagnet = withMagnet,
+                    withCoverUrl = withCoverUrl,
+                    builtAt = builtAt,
+                    baseEpoch = baseEpoch,
+                    appliedPatches = appliedPatches,
+                    categories = categories,
+                ).also { cachedCoreStats = it }
             }
 
             CatalogStats(
                 dbPath = activeDbFile?.absolutePath,
                 coversDirPath = coverDirs.firstOrNull()?.absolutePath,
                 coversDbPath = activeCoversDbFile?.absolutePath,
-                totalBooks = total,
-                withMagnet = withMagnet,
-                withCoverUrl = withCoverUrl,
+                totalBooks = core.totalBooks,
+                withMagnet = core.withMagnet,
+                withCoverUrl = core.withCoverUrl,
                 localCoversCount = localCovers,
                 coversDbCount = coversInDb,
                 coversMaxPx = coversMaxPx,
                 coversQuality = coversQuality,
                 coversFileSizeBytes = coversSize,
-                builtAt = builtAt,
+                builtAt = core.builtAt,
                 coversBuiltAt = coversBuiltAt,
-                baseEpoch = baseEpoch,
-                appliedPatches = appliedPatches,
-                categories = categories,
+                baseEpoch = core.baseEpoch,
+                appliedPatches = core.appliedPatches,
+                categories = core.categories,
             )
         }
     }
@@ -1046,108 +1101,87 @@ class CatalogRepository(private val context: Context) {
                 """.trimIndent()
             }
 
+            val activeCoverDirs = findCoverDirs()
             val result = mutableListOf<CatalogBook>()
             database.rawQuery(sql, args.toTypedArray()).use { cursor ->
                 while (cursor.moveToNext()) {
-                    val topicId = cursor.getString(0)
-                    val rawDuration = cursor.getString(13)
-                    val description = cursor.getString(16)
-                    val registered = cursor.getString(18)
-                    val rawTitle = cursor.getString(19)
-                    val detailsUpdatedAtMs = cursor.getLong(20)
-                    val formattedRegistered = formatRegistered(registered, detailsUpdatedAtMs, nowMs)
-                    result.add(
-                        CatalogBook(
-                            topicId = topicId,
-                            title = cursor.getString(1),
-                            author = cursor.getString(2),
-                            category = cursor.getString(3),
-                            size = cursor.getString(4),
-                            seeders = cursor.getInt(5),
-                            leechers = cursor.getInt(6),
-                            magnetUrl = cursor.getString(7),
-                            torrentUrl = cursor.getString(8),
-                            coverUrl = cursor.getString(9),
-                            localCoverFile = resolveLocalCover(topicId),
-                            hasCoversDbEntry = hasCoversDbEntry(topicId),
-                            performer = cursor.getString(10),
-                            series = cursor.getString(11),
-                            genres = cursor.getString(12),
-                            duration = cleanDuration(rawDuration),
-                            bitrate = cursor.getString(14),
-                            audioCodec = cursor.getString(15),
-                            description = formatDescription(description),
-                            downloadsCount = if (cursor.isNull(17)) null else cursor.getInt(17),
-                            registered = formattedRegistered,
-                            releaseYear = extractFourDigitYear(rawTitle, description, formattedRegistered),
-                        ),
-                    )
+                    result.add(readCatalogBookRow(cursor, nowMs, activeCoverDirs))
                 }
             }
             CatalogSearchResult(result, totalCount)
         }
     }
 
+    private fun buildSelectBooksQueryPrefixLocked(): String {
+        val detailsUpdatedAtExpr = if (hasDetailsUpdatedAt) "COALESCE(d.details_updated_at, 0)" else "0"
+        return if (hasDetailsTable) {
+            """
+            SELECT c.topic_id, c.title, c.author, c.category, c.size, c.seeders, c.leechers,
+                   c.magnet_url, c.torrent_url, c.cover_url,
+                   COALESCE(d.performer, ''), COALESCE(d.series, ''), COALESCE(d.genres, ''),
+                   COALESCE(d.duration, ''), COALESCE(d.bitrate, ''), COALESCE(d.audio_codec, ''),
+                   COALESCE(d.description, ''), d.downloads, COALESCE(d.registered, ''),
+                   COALESCE(d.raw_title, ''), $detailsUpdatedAtExpr
+            FROM cached_topics c
+            LEFT JOIN topic_details d ON d.topic_id = c.topic_id
+            """.trimIndent()
+        } else {
+            """
+            SELECT c.topic_id, c.title, c.author, c.category, c.size, c.seeders, c.leechers,
+                   c.magnet_url, c.torrent_url, c.cover_url,
+                   '', '', '', '', '', '', '', NULL, '', '', 0
+            FROM cached_topics c
+            """.trimIndent()
+        }
+    }
+
+    private fun readCatalogBookRow(
+        cursor: android.database.Cursor,
+        nowMs: Long,
+        coverDirs: List<File>,
+    ): CatalogBook {
+        val topicId = cursor.getString(0)
+        val rawDuration = cursor.getString(13)
+        val description = cursor.getString(16)
+        val registered = cursor.getString(18)
+        val rawTitle = cursor.getString(19)
+        val detailsUpdatedAtMs = cursor.getLong(20)
+        val formattedRegistered = formatRegistered(registered, detailsUpdatedAtMs, nowMs)
+        return CatalogBook(
+            topicId = topicId,
+            title = cursor.getString(1),
+            author = cursor.getString(2),
+            category = cursor.getString(3),
+            size = cursor.getString(4),
+            seeders = cursor.getInt(5),
+            leechers = cursor.getInt(6),
+            magnetUrl = cursor.getString(7),
+            torrentUrl = cursor.getString(8),
+            coverUrl = cursor.getString(9),
+            localCoverFile = resolveLocalCover(topicId, coverDirs),
+            hasCoversDbEntry = hasCoversDbEntry(topicId),
+            performer = cursor.getString(10),
+            series = cursor.getString(11),
+            genres = cursor.getString(12),
+            duration = cleanDuration(rawDuration),
+            bitrate = cursor.getString(14),
+            audioCodec = cursor.getString(15),
+            description = formatDescription(description),
+            downloadsCount = if (cursor.isNull(17)) null else cursor.getInt(17),
+            registered = formattedRegistered,
+            releaseYear = extractFourDigitYear(rawTitle, description, formattedRegistered),
+        )
+    }
+
     suspend fun getBookById(topicId: String): CatalogBook? = withContext(Dispatchers.IO) {
         dbMutex.withLock {
             val database = ensureOpenLocked() ?: return@withContext null
             val nowMs = System.currentTimeMillis()
-            val detailsUpdatedAtExpr = if (hasDetailsUpdatedAt) "COALESCE(d.details_updated_at, 0)" else "0"
-            val sql = if (hasDetailsTable) {
-                """
-                SELECT c.topic_id, c.title, c.author, c.category, c.size, c.seeders, c.leechers,
-                       c.magnet_url, c.torrent_url, c.cover_url,
-                       COALESCE(d.performer, ''), COALESCE(d.series, ''), COALESCE(d.genres, ''),
-                       COALESCE(d.duration, ''), COALESCE(d.bitrate, ''), COALESCE(d.audio_codec, ''),
-                       COALESCE(d.description, ''), d.downloads, COALESCE(d.registered, ''),
-                       COALESCE(d.raw_title, ''), $detailsUpdatedAtExpr
-                FROM cached_topics c
-                LEFT JOIN topic_details d ON d.topic_id = c.topic_id
-                WHERE c.topic_id = ?
-                LIMIT 1
-                """.trimIndent()
-            } else {
-                """
-                SELECT c.topic_id, c.title, c.author, c.category, c.size, c.seeders, c.leechers,
-                       c.magnet_url, c.torrent_url, c.cover_url,
-                       '', '', '', '', '', '', '', NULL, '', '', 0
-                FROM cached_topics c
-                WHERE c.topic_id = ?
-                LIMIT 1
-                """.trimIndent()
-            }
+            val activeCoverDirs = findCoverDirs()
+            val sql = "${buildSelectBooksQueryPrefixLocked()} WHERE c.topic_id = ? LIMIT 1"
             database.rawQuery(sql, arrayOf(topicId)).use { cursor ->
                 if (!cursor.moveToFirst()) return@withContext null
-                val rawDuration = cursor.getString(13)
-                val description = cursor.getString(16)
-                val registered = cursor.getString(18)
-                val rawTitle = cursor.getString(19)
-                val detailsUpdatedAtMs = cursor.getLong(20)
-                val formattedRegistered = formatRegistered(registered, detailsUpdatedAtMs, nowMs)
-                CatalogBook(
-                    topicId = cursor.getString(0),
-                    title = cursor.getString(1),
-                    author = cursor.getString(2),
-                    category = cursor.getString(3),
-                    size = cursor.getString(4),
-                    seeders = cursor.getInt(5),
-                    leechers = cursor.getInt(6),
-                    magnetUrl = cursor.getString(7),
-                    torrentUrl = cursor.getString(8),
-                    coverUrl = cursor.getString(9),
-                    localCoverFile = resolveLocalCover(topicId),
-                    hasCoversDbEntry = hasCoversDbEntry(topicId),
-                    performer = cursor.getString(10),
-                    series = cursor.getString(11),
-                    genres = cursor.getString(12),
-                    duration = cleanDuration(rawDuration),
-                    bitrate = cursor.getString(14),
-                    audioCodec = cursor.getString(15),
-                    description = formatDescription(description),
-                    downloadsCount = if (cursor.isNull(17)) null else cursor.getInt(17),
-                    registered = formattedRegistered,
-                    releaseYear = extractFourDigitYear(rawTitle, description, formattedRegistered),
-                )
+                readCatalogBookRow(cursor, nowMs, activeCoverDirs)
             }
         }
     }
@@ -1540,12 +1574,26 @@ class CatalogRepository(private val context: Context) {
 
     suspend fun getBooksByIds(topicIds: List<String>): List<CatalogBook> = withContext(Dispatchers.IO) {
         if (topicIds.isEmpty()) return@withContext emptyList()
-        val uniqueOrdered = topicIds.distinct()
-        val byId = HashMap<String, CatalogBook>(uniqueOrdered.size)
-        for (id in uniqueOrdered) {
-            getBookById(id)?.let { byId[id] = it }
+        val uniqueOrdered = topicIds.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        if (uniqueOrdered.isEmpty()) return@withContext emptyList()
+        dbMutex.withLock {
+            val database = ensureOpenLocked() ?: return@withContext emptyList()
+            val nowMs = System.currentTimeMillis()
+            val activeCoverDirs = findCoverDirs()
+            val queryPrefix = buildSelectBooksQueryPrefixLocked()
+            val byId = HashMap<String, CatalogBook>(uniqueOrdered.size)
+            for (chunk in uniqueOrdered.chunked(400)) {
+                val placeholders = chunk.joinToString(",") { "?" }
+                val sql = "$queryPrefix WHERE c.topic_id IN ($placeholders)"
+                database.rawQuery(sql, chunk.toTypedArray()).use { cursor ->
+                    while (cursor.moveToNext()) {
+                        val book = readCatalogBookRow(cursor, nowMs, activeCoverDirs)
+                        byId[book.topicId] = book
+                    }
+                }
+            }
+            uniqueOrdered.mapNotNull { byId[it] }
         }
-        uniqueOrdered.mapNotNull { byId[it] }
     }
 
     suspend fun getLatestCatalogBooks(limit: Int = 100): List<CatalogBook> = withContext(Dispatchers.IO) {
@@ -1748,11 +1796,38 @@ class CatalogRepository(private val context: Context) {
             return "(CAST($c AS INTEGER) * $m1 + CAST($s2 AS INTEGER) * $m2)"
         }
 
+        private val DURATION_TIME_REGEX = Regex("\\b\\d{1,3}:\\d{2}(?::\\d{2})?\\b")
+        private val EXPLICIT_REG_DATE_REGEX = Regex("^\\d{1,2}-[А-Яа-яA-Za-z]+-\\d{2,4}")
+        private val AGE_UNIT_PAIR_REGEX = Regex("(\\d+)\\s*([А-Яа-яA-Za-z]+\\.?)")
+        private val SHORT_REG_DATE_EXPAND_REGEX = Regex("(\\d{1,2}-[А-Яа-яA-Za-z]+-)(\\d{2})(?!\\d)")
+        private val DESC_YEAR_4_REGEX = Regex("Год(?:\\s+выпуска|\\s+издания)?\\s*[:\\-]\\s*((?:19|20)\\d{2})\\b", RegexOption.IGNORE_CASE)
+        private val DESC_YEAR_2_REGEX = Regex("Год(?:\\s+выпуска|\\s+издания)?\\s*[:\\-]\\s*'?(\\d{2})\\b", RegexOption.IGNORE_CASE)
+        private val BRACKETS_CAPTURE_REGEX = Regex("\\[(.*?)\\]")
+        private val FOUR_DIGIT_YEAR_REGEX = Regex("\\b((?:19|20)\\d{2})\\b")
+        private val REG_DATE_YEAR_REGEX = Regex("\\d{1,2}-[А-Яа-яA-Za-z]+-(\\d{2,4})")
+        private val AGE_YEARS_REGEX = Regex("(\\d{1,2})\\s+(?:год|года|лет)")
+        private val DESC_HEADER_REGEX = Regex("(?:^|\\s)Описание\\s*[:\\-]\\s*", RegexOption.IGNORE_CASE)
+        private val SECTION_BREAK_REGEX = Regex("\\s+(Содержание|Треклист|Список произведений|Доп\\.? информация|Примечание)\\s*:?\\s+", RegexOption.IGNORE_CASE)
+        private val MULTI_NEWLINE_REGEX = Regex("\\n{3,}")
+        private val EXTRA_LABEL_REGEXES: List<Pair<String, Regex>> = listOf(
+            "Издательство",
+            "Переводчик",
+            "Перевод",
+            "Режиссёр",
+            "Режиссер",
+            "В ролях",
+        ).map { label ->
+            label to Regex(
+                "$label\\s*[:\\-]\\s*(.+?)(?=\\s+(?:Год|Автор|Фамилия|Имя|Исполнитель|Жанр|Цикл|Номер|Издательство|Аудиокодек|Битрейт|Вид|Частота|Количество|Время|Описание)(?:\\s|:|$)|$)",
+                RegexOption.IGNORE_CASE,
+            )
+        }
+
         internal fun cleanDuration(raw: String): String {
             val trimmed = raw.trim()
             if (trimmed.isEmpty()) return ""
             val cut = trimmed.substringBefore("Описание").substringBefore("Доп.").trim()
-            val timeMatch = Regex("\\b\\d{1,3}:\\d{2}(?::\\d{2})?\\b").find(cut)
+            val timeMatch = DURATION_TIME_REGEX.find(cut)
             if (timeMatch != null) return timeMatch.value
             return cut.take(24).trim()
         }
@@ -1778,8 +1853,8 @@ class CatalogRepository(private val context: Context) {
         internal fun parseRegisteredAgeMinutes(raw: String): Long? {
             val text = raw.trim()
             if (text.isEmpty()) return null
-            if (Regex("^\\d{1,2}-[А-Яа-яA-Za-z]+-\\d{2,4}").containsMatchIn(text)) return null
-            val matches = Regex("(\\d+)\\s*([А-Яа-яA-Za-z]+\\.?)").findAll(text).toList()
+            if (EXPLICIT_REG_DATE_REGEX.containsMatchIn(text)) return null
+            val matches = AGE_UNIT_PAIR_REGEX.findAll(text).toList()
             if (matches.isEmpty()) return null
             var totalMinutes = 0L
             var matchedAnyUnit = false
@@ -1848,7 +1923,7 @@ class CatalogRepository(private val context: Context) {
             val text = raw.trim()
             if (text.isEmpty()) return ""
             // Convert DD-Ммм-YY -> DD-Ммм-YYYY (e.g. 21-Май-05 -> 21-Май-2005)
-            val expandedDate = Regex("(\\d{1,2}-[А-Яа-яA-Za-z]+-)(\\d{2})(?!\\d)").replace(text) { m ->
+            val expandedDate = SHORT_REG_DATE_EXPAND_REGEX.replace(text) { m ->
                 val y = m.groupValues[2].toIntOrNull() ?: return@replace m.value
                 "${m.groupValues[1]}${expandTwoDigitYear(y)}"
             }
@@ -1867,22 +1942,22 @@ class CatalogRepository(private val context: Context) {
 
         internal fun extractFourDigitYear(rawTitle: String, description: String, registered: String): String {
             // 1. Explicit "Год выпуска : 2005" or "'05" in description
-            val descMatch4 = Regex("Год(?:\\s+выпуска|\\s+издания)?\\s*[:\\-]\\s*((?:19|20)\\d{2})\\b", RegexOption.IGNORE_CASE).find(description)
+            val descMatch4 = DESC_YEAR_4_REGEX.find(description)
             if (descMatch4 != null) return descMatch4.groupValues[1]
 
-            val descMatch2 = Regex("Год(?:\\s+выпуска|\\s+издания)?\\s*[:\\-]\\s*'?(\\d{2})\\b", RegexOption.IGNORE_CASE).find(description)
+            val descMatch2 = DESC_YEAR_2_REGEX.find(description)
             if (descMatch2 != null) {
                 descMatch2.groupValues[1].toIntOrNull()?.let { return expandTwoDigitYear(it) }
             }
 
             // 2. Bracketed metadata in rawTitle: [..., 2005, ...]
-            val brackets = Regex("\\[(.*?)\\]").find(rawTitle)?.groupValues?.get(1).orEmpty()
-            val titleYear4 = Regex("\\b((?:19|20)\\d{2})\\b").find(brackets)
-                ?: Regex("\\b((?:19|20)\\d{2})\\b").find(rawTitle)
+            val brackets = BRACKETS_CAPTURE_REGEX.find(rawTitle)?.groupValues?.get(1).orEmpty()
+            val titleYear4 = FOUR_DIGIT_YEAR_REGEX.find(brackets)
+                ?: FOUR_DIGIT_YEAR_REGEX.find(rawTitle)
             if (titleYear4 != null) return titleYear4.groupValues[1]
 
             // 3. Date DD-Ммм-YY in registered
-            val regMatch = Regex("\\d{1,2}-[А-Яа-яA-Za-z]+-(\\d{2,4})").find(registered)
+            val regMatch = REG_DATE_YEAR_REGEX.find(registered)
             if (regMatch != null) {
                 val rawY = regMatch.groupValues[1]
                 if (rawY.length == 4) return rawY
@@ -1890,7 +1965,7 @@ class CatalogRepository(private val context: Context) {
             }
 
             // 4. Relative age in registered ("19 лет", "5 лет 7 месяцев")
-            val ageYears = Regex("(\\d{1,2})\\s+(?:год|года|лет)").find(registered)?.groupValues?.get(1)?.toIntOrNull()
+            val ageYears = AGE_YEARS_REGEX.find(registered)?.groupValues?.get(1)?.toIntOrNull()
             if (ageYears != null) {
                 val approx = java.util.Calendar.getInstance().get(java.util.Calendar.YEAR) - ageYears
                 if (approx in 1995..2035) return approx.toString()
@@ -1933,16 +2008,13 @@ class CatalogRepository(private val context: Context) {
             }
 
             // If "Описание :" marker exists, extract optional издательство/переводчик/режиссер + main synopsis
-            val descMatch = Regex("(?:^|\\s)Описание\\s*[:\\-]\\s*", RegexOption.IGNORE_CASE).find(text)
+            val descMatch = DESC_HEADER_REGEX.find(text)
             if (descMatch != null) {
                 val beforeDesc = text.substring(0, descMatch.range.first).trim()
                 val afterDesc = text.substring(descMatch.range.last + 1).trim()
                 val extraLines = mutableListOf<String>()
-                for (label in listOf("Издательство", "Переводчик", "Перевод", "Режиссёр", "Режиссер", "В ролях")) {
-                    val m = Regex(
-                        "$label\\s*[:\\-]\\s*(.+?)(?=\\s+(?:Год|Автор|Фамилия|Имя|Исполнитель|Жанр|Цикл|Номер|Издательство|Аудиокодек|Битрейт|Вид|Частота|Количество|Время|Описание)(?:\\s|:|$)|$)",
-                        RegexOption.IGNORE_CASE,
-                    ).find(beforeDesc)
+                for ((label, regex) in EXTRA_LABEL_REGEXES) {
+                    val m = regex.find(beforeDesc)
                     val valText = m?.groupValues?.get(1)?.trim()
                     if (!valText.isNullOrBlank()) {
                         extraLines += "**$label:** $valText"
@@ -1958,10 +2030,10 @@ class CatalogRepository(private val context: Context) {
             }
 
             // Break major sections onto their own paragraphs cleanly
-            text = Regex("\\s+(Содержание|Треклист|Список произведений|Доп\\.? информация|Примечание)\\s*:?\\s+", RegexOption.IGNORE_CASE)
+            text = SECTION_BREAK_REGEX
                 .replace(text) { m -> "\n\n**${m.groupValues[1]}:**\n" }
 
-            return text.replace(Regex("\\n{3,}"), "\n\n").trim()
+            return text.replace(MULTI_NEWLINE_REGEX, "\n\n").trim()
         }
 
         fun compressImageToWebp400(rawBytes: ByteArray, maxPx: Int = 400, quality: Int = 35): ByteArray? {

@@ -39,6 +39,15 @@ object MetadataResolver {
         "(?:\\*\\*)?Язык(?:\\*\\*)?\\s*[:\\-]\\s*(.+?)$FIELD_BOUNDARY_LOOKAHEAD",
         RegexOption.IGNORE_CASE,
     )
+    private val TRAILING_TECH_BRACKETS_REGEX = Regex("\\s*\\[[^\\]]*]\\s*$")
+    private val AUTHOR_DASH_SPLIT_REGEX = Regex("^(.{2,90}?)\\s+[-–—]\\s+(.+)$")
+    private val IDENTITY_TOKEN_REGEX = Regex("[a-zа-яё]{2,}", RegexOption.IGNORE_CASE)
+    private val BRACKETS_CAPTURE_REGEX = Regex("\\[(.*?)\\]")
+    private val FOUR_DIGIT_YEAR_REGEX = Regex("\\b((?:19|20)\\d{2})\\b")
+    private val FORMAT_TOKEN_REGEX = Regex(
+        "\\b(MP3|M4B|M4A|FLAC|OGG|OPUS|AAC|EPUB|FB2|MOBI|PDF|DJVU)\\b",
+        RegexOption.IGNORE_CASE,
+    )
     private val EBOOK_EXTENSIONS = setOf("fb2", "epub", "mobi", "azw3", "pdf", "djvu", "txt", "rtf")
 
     fun resolve(
@@ -95,7 +104,7 @@ object MetadataResolver {
     }
 
     internal fun stripTrailingTechBrackets(title: String): String {
-        return title.replace(Regex("\\s*\\[[^\\]]*]\\s*$"), "").trim()
+        return title.replace(TRAILING_TECH_BRACKETS_REGEX, "").trim()
     }
 
     /**
@@ -104,7 +113,7 @@ object MetadataResolver {
      */
     internal fun stripLeadingAuthorPrefix(title: String, author: String): String {
         if (title.isBlank() || author.isBlank()) return title
-        val dashSep = Regex("^(.{2,90}?)\\s+[-–—]\\s+(.+)$").find(title) ?: return title
+        val dashSep = AUTHOR_DASH_SPLIT_REGEX.find(title) ?: return title
         val prefix = dashSep.groupValues[1].trim()
         val rest = dashSep.groupValues[2].trim()
         if (rest.length < 2) return title
@@ -121,7 +130,7 @@ object MetadataResolver {
     }
 
     internal fun tokenizeIdentity(raw: String): Set<String> =
-        Regex("[a-zа-яё]{2,}", RegexOption.IGNORE_CASE)
+        IDENTITY_TOKEN_REGEX
             .findAll(raw.lowercase().replace('ё', 'е'))
             .map { it.value }
             .toSet()
@@ -152,8 +161,8 @@ object MetadataResolver {
         if (m2 != null && !m2.value.lowercase().contains("написания")) {
             m2.groupValues[1].toIntOrNull()?.let { return expandTwoDigitYear(it) }
         }
-        val brackets = Regex("\\[(.*?)\\]").find(rawTitle)?.groupValues?.get(1).orEmpty()
-        val bracketYear = Regex("\\b((?:19|20)\\d{2})\\b").find(brackets)
+        val brackets = BRACKETS_CAPTURE_REGEX.find(rawTitle)?.groupValues?.get(1).orEmpty()
+        val bracketYear = FOUR_DIGIT_YEAR_REGEX.find(brackets)
         return bracketYear?.groupValues?.get(1).orEmpty()
     }
 
@@ -208,9 +217,8 @@ object MetadataResolver {
     internal fun resolveFormat(audioCodec: String, rawTitle: String): String {
         val clean = audioCodec.trim()
         if (clean.isNotEmpty()) return clean.uppercase()
-        val brackets = Regex("\\[(.*?)\\]").find(rawTitle)?.groupValues?.get(1).orEmpty()
-        val token = Regex("\\b(MP3|M4B|M4A|FLAC|OGG|OPUS|AAC|EPUB|FB2|MOBI|PDF|DJVU)\\b", RegexOption.IGNORE_CASE)
-            .find(brackets)
+        val brackets = BRACKETS_CAPTURE_REGEX.find(rawTitle)?.groupValues?.get(1).orEmpty()
+        val token = FORMAT_TOKEN_REGEX.find(brackets)
         return token?.groupValues?.get(1)?.uppercase().orEmpty()
     }
 
@@ -241,6 +249,8 @@ object PhoneBookPathHelper {
     private val TRAILING_PARENS_REGEX = Regex("\\s*\\(([^)]{2,80})\\)\\s*$")
     private val TRAILING_BRACKETS_REGEX = Regex("\\s*\\[([^\\]]{2,80})]\\s*$")
     private val TECH_HINT_REGEX = Regex("\\b(?:mp3|m4b|m4a|flac|ogg|opus|aac|kbps|кбит|vbr|cbr|20\\d{2}|19\\d{2})\\b", RegexOption.IGNORE_CASE)
+    private val TOPIC_ID_PREFIX_REGEX = Regex("^\\d{5,9}_")
+    private val DASH_SPLIT_REGEX = Regex("^(.{2,90}?)\\s+[-–—]\\s+(.+)$")
 
     fun resolveDirectory(
         rootDir: java.io.File,
@@ -321,7 +331,7 @@ object PhoneBookPathHelper {
         explicitPerformer: String?,
         stripAuthorPrefix: Boolean,
     ): BookPathMetadata {
-        var workingTitle = rawTitle.trim().replace(Regex("^\\d{5,9}_"), "").trim()
+        var workingTitle = rawTitle.trim().replace(TOPIC_ID_PREFIX_REGEX, "").trim()
         var reader = explicitPerformer?.trim().orEmpty()
 
         // Peel trailing [brackets] or (parens) as reader hint when performer is not known yet.
@@ -344,7 +354,7 @@ object PhoneBookPathHelper {
 
         var author = explicitAuthor?.trim().orEmpty()
         if (author.isBlank()) {
-            val dashSplit = Regex("^(.{2,90}?)\\s+[-–—]\\s+(.+)$").find(workingTitle)
+            val dashSplit = DASH_SPLIT_REGEX.find(workingTitle)
             if (dashSplit != null) {
                 author = dashSplit.groupValues[1].trim()
                 if (stripAuthorPrefix) {

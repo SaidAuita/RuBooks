@@ -788,17 +788,22 @@ class UserDatabase(context: Context) : SQLiteOpenHelper(context, "rubooks_user.d
                 )
                 VALUES (?, ?, ?, ?, ?)
             """.trimIndent()
-            for (hit in hits) {
-                if (hit.topicId.isBlank()) continue
-                val stmt = db.compileStatement(sql)
-                stmt.bindString(1, hit.topicId)
-                stmt.bindString(2, hit.matchedRuleLabel)
-                stmt.bindString(3, hit.updateTag)
-                stmt.bindLong(4, hit.detectedAtMs)
-                stmt.bindLong(5, if (hit.isSeen) 1L else 0L)
-                if (stmt.executeInsert() != -1L) {
-                    inserted++
+            val stmt = db.compileStatement(sql)
+            try {
+                for (hit in hits) {
+                    if (hit.topicId.isBlank()) continue
+                    stmt.clearBindings()
+                    stmt.bindString(1, hit.topicId)
+                    stmt.bindString(2, hit.matchedRuleLabel)
+                    stmt.bindString(3, hit.updateTag)
+                    stmt.bindLong(4, hit.detectedAtMs)
+                    stmt.bindLong(5, if (hit.isSeen) 1L else 0L)
+                    if (stmt.executeInsert() != -1L) {
+                        inserted++
+                    }
                 }
+            } finally {
+                runCatching { stmt.close() }
             }
             db.setTransactionSuccessful()
         } finally {
