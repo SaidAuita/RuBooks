@@ -1,0 +1,673 @@
+package com.rubooks.app.ui.screens.settings
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import androidx.compose.material.icons.rounded.DeleteSweep
+import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.PhoneAndroid
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Wifi
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.IconButtonDefaults
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedIconButton
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.DialogProperties
+import com.rubooks.app.data.library.BookPositionCheckpoint
+import com.rubooks.app.data.library.BookProgressRecord
+import com.rubooks.app.ui.components.BookCoverImage
+import com.rubooks.app.ui.components.ExpandableBookTitle
+import com.rubooks.app.ui.components.formatDurationMs
+import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Calendar
+import java.util.Date
+import java.util.Locale
+
+internal data class DisplayPositionEntry(
+    val key: String,
+    val chapterIndex: Int,
+    val positionMs: Long,
+    val totalChapters: Int,
+    val createdAtMs: Long,
+    val badgeLabel: String,
+    val isCurrent: Boolean,
+)
+
+internal fun cutoffMsForMonths(months: Int, nowMs: Long = System.currentTimeMillis()): Long {
+    if (months <= 0) return 0L
+    val cal = Calendar.getInstance().apply {
+        timeInMillis = nowMs
+        add(Calendar.MONTH, -months)
+    }
+    return cal.timeInMillis
+}
+
+internal fun filterHistoryByMonths(
+    history: List<BookProgressRecord>,
+    months: Int,
+    nowMs: Long = System.currentTimeMillis(),
+): List<BookProgressRecord> {
+    if (months <= 0) return history
+    val cutoff = cutoffMsForMonths(months, nowMs)
+    return history.filter { it.updatedAtMs >= cutoff }
+}
+
+internal fun buildDisplayPositionEntries(
+    record: BookProgressRecord,
+    checkpoints: List<BookPositionCheckpoint>,
+): List<DisplayPositionEntry> {
+    val result = mutableListOf<DisplayPositionEntry>()
+    result += DisplayPositionEntry(
+        key = "current_${record.bookId}",
+        chapterIndex = record.lastChapterIndex,
+        positionMs = record.lastPositionMs,
+        totalChapters = record.totalChapters,
+        createdAtMs = record.updatedAtMs,
+        badgeLabel = "Текущая",
+        isCurrent = true,
+    )
+    checkpoints.forEach { cp ->
+        val sameAsCurrent = cp.chapterIndex == record.lastChapterIndex &&
+            kotlin.math.abs(cp.positionMs - record.lastPositionMs) < 10_000L
+        if (!sameAsCurrent) {
+            val label = when (cp.source) {
+                "backup" -> "Бэкап"
+                "manual" -> "Сохранено"
+                else -> "История"
+            }
+            result += DisplayPositionEntry(
+                key = "cp_${cp.id}",
+                chapterIndex = cp.chapterIndex,
+                positionMs = cp.positionMs,
+                totalChapters = if (cp.totalChapters > 0) cp.totalChapters else record.totalChapters,
+                createdAtMs = cp.createdAtMs,
+                badgeLabel = label,
+                isCurrent = false,
+            )
+        }
+    }
+    return result
+}
+
+private data class PendingHistoryCleanup(
+    val isAll: Boolean = false,
+    val weeks: Int = 0,
+    val months: Int = 0,
+) {
+    val periodLabel: String
+        get() = when {
+            isAll -> "всю историю"
+            weeks > 0 -> "историю старше $weeks нед."
+            else -> "историю старше $months мес."
+        }
+}
+
+@Composable
+fun PlaybackHistorySettingsSubScreen(
+    history: List<BookProgressRecord>,
+    selectedFilterMonths: Int = 0,
+    onSelectFilterMonths: (Int) -> Unit = {},
+    onClearOlderThanDays: (Int) -> Unit = {},
+    onClearOlderThanMonths: (Int) -> Unit = {},
+    onClearAll: () -> Unit = {},
+    expandTitlesByDefault: Boolean = false,
+    resolveCoverModel: (BookProgressRecord) -> Any? = { null },
+    loadCheckpoints: suspend (String) -> List<BookPositionCheckpoint>,
+    onPlayAtPosition: (BookProgressRecord, Int, Long) -> Unit,
+) {
+    var selectedBook by remember { mutableStateOf<BookProgressRecord?>(null) }
+    var showCleanupPicker by remember { mutableStateOf(false) }
+    var pendingConfirm by remember { mutableStateOf<PendingHistoryCleanup?>(null) }
+
+    val isDark = isSystemInDarkTheme()
+    val startedGreen = if (isDark) Color(0xFF81C784) else Color(0xFF2E7D32)
+    val dateFmt = remember { SimpleDateFormat("dd.MM.yyyy HH:mm", Locale.forLanguageTag("ru-RU")) }
+
+    val activeBook = selectedBook
+    if (activeBook != null) {
+        BackHandler { selectedBook = null }
+        var checkpoints by remember(activeBook.bookId) { mutableStateOf<List<BookPositionCheckpoint>>(emptyList()) }
+        var isLoading by remember(activeBook.bookId) { mutableStateOf(true) }
+
+        LaunchedEffect(activeBook.bookId, activeBook.updatedAtMs) {
+            isLoading = true
+            checkpoints = runCatching { loadCheckpoints(activeBook.bookId) }.getOrDefault(emptyList())
+            isLoading = false
+        }
+
+        val entries = remember(activeBook, checkpoints) {
+            buildDisplayPositionEntries(activeBook, checkpoints)
+        }
+
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            item {
+                TextButton(
+                    onClick = { selectedBook = null },
+                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp),
+                ) {
+                    Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Все книги")
+                }
+            }
+
+            item {
+                val coverModel = remember(activeBook.bookId, activeBook.coverPath) {
+                    resolveCoverModel(activeBook)
+                        ?: activeBook.coverPath?.takeIf { it.isNotBlank() }?.let(::File)?.takeIf { it.exists() }
+                }
+                Card(
+                    shape = RoundedCornerShape(16.dp),
+                    colors = CardDefaults.cardColors(
+                        containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                    ),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        BookCoverImage(
+                            model = coverModel,
+                            contentDescription = activeBook.title,
+                            modifier = Modifier.size(56.dp),
+                            cornerRadius = 8.dp,
+                        )
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                            Text(
+                                text = activeBook.title.ifBlank { "Без названия" },
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            if (activeBook.author.isNotBlank()) {
+                                Text(
+                                    text = activeBook.author,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            Text(
+                                text = "Сохранённых позиций: ${entries.size}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (isLoading) {
+                item {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 24.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        CircularProgressIndicator(modifier = Modifier.size(24.dp), strokeWidth = 2.dp)
+                    }
+                }
+            } else {
+                items(entries, key = { it.key }) { entry ->
+                    val chapterText = if (entry.totalChapters > 0) {
+                        "Глава ${entry.chapterIndex + 1}/${entry.totalChapters}"
+                    } else {
+                        "Глава ${entry.chapterIndex + 1}"
+                    }
+                    val posText = "$chapterText • ${formatDurationMs(entry.positionMs)}"
+                    val dateText = if (entry.createdAtMs > 0L) dateFmt.format(Date(entry.createdAtMs)) else "—"
+
+                    Card(
+                        shape = RoundedCornerShape(14.dp),
+                        colors = CardDefaults.cardColors(
+                            containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                onPlayAtPosition(activeBook, entry.chapterIndex, entry.positionMs)
+                            },
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(3.dp),
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Text(
+                                        text = posText,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = if (entry.chapterIndex > 0 || entry.positionMs > 0L) startedGreen else MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Surface(
+                                        shape = RoundedCornerShape(6.dp),
+                                        color = if (entry.isCurrent) {
+                                            startedGreen.copy(alpha = 0.18f)
+                                        } else {
+                                            MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f)
+                                        },
+                                    ) {
+                                        Text(
+                                            text = entry.badgeLabel,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = if (entry.isCurrent) startedGreen else MaterialTheme.colorScheme.onSecondaryContainer,
+                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                        )
+                                    }
+                                }
+                                Text(
+                                    text = dateText,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            OutlinedIconButton(
+                                onClick = {
+                                    onPlayAtPosition(activeBook, entry.chapterIndex, entry.positionMs)
+                                },
+                                colors = IconButtonDefaults.outlinedIconButtonColors(contentColor = startedGreen),
+                                modifier = Modifier.size(38.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.PlayArrow,
+                                    contentDescription = "Продолжить",
+                                    modifier = Modifier.size(20.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return
+    }
+
+    val filteredHistory = remember(history, selectedFilterMonths) {
+        filterHistoryByMonths(history, selectedFilterMonths)
+    }
+
+    val filterTabs = remember {
+        listOf(
+            1 to "1 мес.",
+            3 to "3 мес.",
+            6 to "6 мес.",
+            0 to "Все",
+        )
+    }
+
+    Column(modifier = Modifier.fillMaxSize()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 16.dp, end = 8.dp, top = 8.dp, bottom = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                filterTabs.forEach { (months, label) ->
+                    val selected = selectedFilterMonths == months
+                    FilterChip(
+                        selected = selected,
+                        onClick = { onSelectFilterMonths(months) },
+                        label = { Text(label, maxLines = 1) },
+                    )
+                }
+            }
+            IconButton(
+                onClick = { showCleanupPicker = true },
+                enabled = history.isNotEmpty(),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.DeleteSweep,
+                    contentDescription = "Стереть историю",
+                    tint = if (history.isNotEmpty()) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f),
+                )
+            }
+        }
+
+        if (filteredHistory.isEmpty()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(24.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.History,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(40.dp),
+                    )
+                    Text(
+                        text = if (history.isEmpty()) {
+                            "История прослушивания пока пуста"
+                        } else {
+                            "За последние $selectedFilterMonths мес. записей нет"
+                        },
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Text(
+                        text = if (history.isEmpty()) {
+                            "Здесь будут отображаться прослушанные книги и сохранённые позиции для восстановления."
+                        } else {
+                            "Всего в истории книг: ${history.size}. Переключите фильтр на «Все», чтобы увидеть старые записи."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    if (history.isNotEmpty() && selectedFilterMonths != 0) {
+                        OutlinedButton(onClick = { onSelectFilterMonths(0) }) {
+                            Text("Показать все")
+                        }
+                    }
+                }
+            }
+        } else {
+            LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                item {
+                    Text(
+                        text = "Показано книг: ${filteredHistory.size} из ${history.size}. Выберите книгу, чтобы открыть сохранённые позиции.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                items(filteredHistory, key = { it.bookId }) { record ->
+                    val coverModel = remember(record.bookId, record.coverPath) {
+                        resolveCoverModel(record)
+                            ?: record.coverPath?.takeIf { it.isNotBlank() }?.let(::File)?.takeIf { it.exists() }
+                    }
+                    val isRemote = record.bookId.startsWith("smb:")
+                    val chapterText = if (record.totalChapters > 0) {
+                        "Глава ${record.lastChapterIndex + 1}/${record.totalChapters}"
+                    } else {
+                        "Глава ${record.lastChapterIndex + 1}"
+                    }
+                    val timeText = formatDurationMs(record.lastPositionMs)
+                    val updatedText = if (record.updatedAtMs > 0L) dateFmt.format(Date(record.updatedAtMs)) else ""
+
+                    Card(
+                        shape = RoundedCornerShape(14.dp),
+                        colors = CardDefaults.cardColors(
+                            containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { selectedBook = record },
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            BookCoverImage(
+                                model = coverModel,
+                                contentDescription = record.title,
+                                modifier = Modifier.size(52.dp),
+                                cornerRadius = 8.dp,
+                            )
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(3.dp),
+                            ) {
+                                ExpandableBookTitle(
+                                    title = record.title.ifBlank { "Без названия" },
+                                    titleKey = "settings_hist_${record.bookId}",
+                                    expandByDefault = expandTitlesByDefault,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                )
+                                if (record.author.isNotBlank()) {
+                                    Text(
+                                        text = record.author,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                Text(
+                                    text = "$chapterText • $timeText",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = startedGreen,
+                                    fontWeight = FontWeight.Medium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = if (isRemote) Icons.Rounded.Wifi else Icons.Rounded.PhoneAndroid,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(13.dp),
+                                    )
+                                    Text(
+                                        text = buildString {
+                                            append(if (isRemote) "Wi-Fi" else "Телефон")
+                                            if (updatedText.isNotEmpty()) {
+                                                append(" • ")
+                                                append(updatedText)
+                                            }
+                                        },
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                                contentDescription = "Открыть историю позиций",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (showCleanupPicker) {
+        AlertDialog(
+            onDismissRequest = { showCleanupPicker = false },
+            properties = DialogProperties(usePlatformDefaultWidth = false),
+            modifier = Modifier.fillMaxWidth(0.90f),
+            title = { Text("Очистить историю") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "Стереть записи старше выбранного срока:",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        (1..4).forEach { w ->
+                            OutlinedButton(
+                                onClick = {
+                                    showCleanupPicker = false
+                                    pendingConfirm = PendingHistoryCleanup(weeks = w)
+                                },
+                                contentPadding = PaddingValues(horizontal = 4.dp, vertical = 8.dp),
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Text("$w нед.", style = MaterialTheme.typography.labelMedium, maxLines = 1)
+                            }
+                        }
+                    }
+                    val rows = listOf(1..4, 5..8, 9..12)
+                    rows.forEach { range ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            range.forEach { m ->
+                                OutlinedButton(
+                                    onClick = {
+                                        showCleanupPicker = false
+                                        pendingConfirm = PendingHistoryCleanup(months = m)
+                                    },
+                                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = 8.dp),
+                                    modifier = Modifier.weight(1f),
+                                ) {
+                                    Text("$m мес.", style = MaterialTheme.typography.labelMedium, maxLines = 1)
+                                }
+                            }
+                        }
+                    }
+                    HorizontalDivider(modifier = Modifier.padding(vertical = 2.dp))
+                    OutlinedButton(
+                        onClick = {
+                            showCleanupPicker = false
+                            pendingConfirm = PendingHistoryCleanup(isAll = true)
+                        },
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.7f)),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Icon(Icons.Rounded.DeleteSweep, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Стереть всё (${history.size})")
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showCleanupPicker = false }) {
+                    Text("Отмена")
+                }
+            },
+        )
+    }
+
+    pendingConfirm?.let { target ->
+        AlertDialog(
+            onDismissRequest = { pendingConfirm = null },
+            properties = DialogProperties(usePlatformDefaultWidth = false),
+            modifier = Modifier.fillMaxWidth(0.90f),
+            title = {
+                Text("Стереть ${target.periodLabel}?")
+            },
+            text = {
+                Text(
+                    if (target.isAll) {
+                        "Это действие необратимо. Все сохранённые позиции и чекпоинты прослушивания (${history.size}) будут удалены навсегда. Сами аудиокниги останутся на месте."
+                    } else if (target.weeks > 0) {
+                        "Это действие необратимо. Все сохранённые позиции и чекпоинты старше ${target.weeks} нед. будут удалены навсегда. Сами аудиокниги останутся на месте."
+                    } else {
+                        "Это действие необратимо. Все сохранённые позиции и чекпоинты старше ${target.months} мес. будут удалены навсегда. Сами аудиокниги останутся на месте."
+                    },
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        pendingConfirm = null
+                        when {
+                            target.isAll -> onClearAll()
+                            target.weeks > 0 -> onClearOlderThanDays(target.weeks * 7)
+                            else -> onClearOlderThanMonths(target.months)
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                ) {
+                    Text("Стереть")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingConfirm = null }) {
+                    Text("Отмена")
+                }
+            },
+        )
+    }
+}

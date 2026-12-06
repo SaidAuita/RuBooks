@@ -3587,4 +3587,140 @@ class RuBooksUnitTest {
             ),
         )
     }
+
+    @Test
+    fun `torrentServicePolicy keeps foreground service alive for downloading metadata checking and seeding`() {
+        assertTrue(com.rubooks.app.torrent.TorrentServicePolicy.isActiveForForeground(com.rubooks.app.data.model.TorrentStateLabel.DOWNLOADING))
+        assertTrue(com.rubooks.app.torrent.TorrentServicePolicy.isActiveForForeground(com.rubooks.app.data.model.TorrentStateLabel.METADATA))
+        assertTrue(com.rubooks.app.torrent.TorrentServicePolicy.isActiveForForeground(com.rubooks.app.data.model.TorrentStateLabel.CHECKING))
+        assertTrue(com.rubooks.app.torrent.TorrentServicePolicy.isActiveForForeground(com.rubooks.app.data.model.TorrentStateLabel.SEEDING))
+        assertFalse(com.rubooks.app.torrent.TorrentServicePolicy.isActiveForForeground(com.rubooks.app.data.model.TorrentStateLabel.PAUSED))
+        assertFalse(com.rubooks.app.torrent.TorrentServicePolicy.isActiveForForeground(com.rubooks.app.data.model.TorrentStateLabel.COMPLETED))
+        assertFalse(com.rubooks.app.torrent.TorrentServicePolicy.isActiveForForeground(com.rubooks.app.data.model.TorrentStateLabel.ERROR))
+
+        assertTrue(com.rubooks.app.torrent.TorrentServicePolicy.isDownloadingState(com.rubooks.app.data.model.TorrentStateLabel.DOWNLOADING))
+        assertTrue(com.rubooks.app.torrent.TorrentServicePolicy.isDownloadingState(com.rubooks.app.data.model.TorrentStateLabel.METADATA))
+        assertTrue(com.rubooks.app.torrent.TorrentServicePolicy.isDownloadingState(com.rubooks.app.data.model.TorrentStateLabel.CHECKING))
+        assertFalse(com.rubooks.app.torrent.TorrentServicePolicy.isDownloadingState(com.rubooks.app.data.model.TorrentStateLabel.SEEDING))
+    }
+
+    @Test
+    fun `libraryScanner resolveUniqueBookId prevents duplicate topicId keys across multiple folders`() {
+        val seen = HashSet<String>()
+        val first = com.rubooks.app.data.library.LibraryScanner.resolveUniqueBookId(
+            explicitTopicId = "4910607",
+            folderPath = "/storage/emulated/0/Download/RuBooks/4910607_Book/Part1",
+            seenBookIds = seen,
+        )
+        val second = com.rubooks.app.data.library.LibraryScanner.resolveUniqueBookId(
+            explicitTopicId = "4910607",
+            folderPath = "/storage/emulated/0/Download/RuBooks/4910607_Book/Part2",
+            seenBookIds = seen,
+        )
+        assertEquals("4910607", first)
+        assertEquals("/storage/emulated/0/Download/RuBooks/4910607_Book/Part2", second)
+        assertTrue(first != second)
+    }
+
+    @Test
+    fun `playbackProgressMigrationHelper computes progress fraction and restores reset record from backup`() {
+        val unstarted = BookProgressRecord(
+            bookId = "6851951",
+            title = "Акунин Борис - Два Дао",
+            author = "Акунин",
+            folderPath = "/storage/emulated/0/Audiobooks/DvaDao",
+            coverPath = null,
+            lastChapterIndex = 0,
+            lastPositionMs = 0L,
+            totalChapters = 31,
+            updatedAtMs = 2000L,
+        )
+        val backup = unstarted.copy(
+            lastChapterIndex = 11,
+            lastPositionMs = 2_079_491L,
+            updatedAtMs = 1000L,
+        )
+        assertEquals(0f, PlaybackProgressMigrationHelper.computeProgressFraction(null), 0.0001f)
+        assertEquals(0f, PlaybackProgressMigrationHelper.computeProgressFraction(unstarted), 0.0001f)
+        val frac = PlaybackProgressMigrationHelper.computeProgressFraction(backup)
+        assertTrue(frac in 0.35f..0.45f)
+
+        // Backup is older by timestamp, but current was reset to 0 -> must restore!
+        assertTrue(PlaybackProgressMigrationHelper.shouldRestoreBackupRecord(unstarted, backup))
+        // If current already has real progress and is newer -> do not overwrite with older backup
+        val currentReal = unstarted.copy(lastChapterIndex = 15, lastPositionMs = 120_000L, updatedAtMs = 3000L)
+        assertFalse(PlaybackProgressMigrationHelper.shouldRestoreBackupRecord(currentReal, backup))
+
+        assertTrue(PlaybackProgressMigrationHelper.isSignificantPositionJump(11, 2_079_491L, 0, 0L))
+        assertTrue(PlaybackProgressMigrationHelper.isSignificantPositionJump(5, 300_000L, 5, 100_000L))
+        assertFalse(PlaybackProgressMigrationHelper.isSignificantPositionJump(5, 300_000L, 5, 310_000L))
+        assertFalse(PlaybackProgressMigrationHelper.isSignificantPositionJump(0, 5_000L, 0, 0L))
+    }
+
+    @Test
+    fun `filterHistoryByMonths filters records by 1 3 6 months and keeps all for 0`() {
+        val now = 1_760_000_000_000L
+        val dayMs = 24L * 60L * 60L * 1000L
+        fun rec(id: String, daysAgo: Long) = BookProgressRecord(
+            bookId = id,
+            title = id,
+            author = "",
+            folderPath = "",
+            coverPath = null,
+            lastChapterIndex = 1,
+            lastPositionMs = 10_000L,
+            totalChapters = 10,
+            updatedAtMs = now - daysAgo * dayMs,
+        )
+        val items = listOf(
+            rec("recent", 10),
+            rec("twoMonths", 65),
+            rec("fiveMonths", 140),
+            rec("oldYear", 300),
+        )
+        assertEquals(listOf("recent", "twoMonths", "fiveMonths", "oldYear"), com.rubooks.app.ui.screens.settings.filterHistoryByMonths(items, 0, now).map { it.bookId })
+        assertEquals(listOf("recent"), com.rubooks.app.ui.screens.settings.filterHistoryByMonths(items, 1, now).map { it.bookId })
+        assertEquals(listOf("recent", "twoMonths"), com.rubooks.app.ui.screens.settings.filterHistoryByMonths(items, 3, now).map { it.bookId })
+        assertEquals(listOf("recent", "twoMonths", "fiveMonths"), com.rubooks.app.ui.screens.settings.filterHistoryByMonths(items, 6, now).map { it.bookId })
+    }
+
+    @Test
+    fun `catalogAlertMatcher matches author performer and genre case-insensitively with yo normalization`() {
+        val rules = listOf(
+            com.rubooks.app.data.model.CatalogAlertRule("1", com.rubooks.app.data.model.CatalogAlertRuleType.AUTHOR, "Аксёнов"),
+            com.rubooks.app.data.model.CatalogAlertRule("2", com.rubooks.app.data.model.CatalogAlertRuleType.PERFORMER, "Олег Троицкий"),
+            com.rubooks.app.data.model.CatalogAlertRule("3", com.rubooks.app.data.model.CatalogAlertRuleType.GENRE, "Фантастика", enabled = false),
+        )
+        assertEquals(
+            "Автор: Аксёнов",
+            com.rubooks.app.data.model.CatalogAlertMatcher.findMatchingRuleLabel(
+                rules = rules,
+                author = "Василий Аксенов",
+                performer = "",
+                category = "",
+                genres = "",
+            ),
+        )
+        assertEquals(
+            "Чтец: Олег Троицкий",
+            com.rubooks.app.data.model.CatalogAlertMatcher.findMatchingRuleLabel(
+                rules = rules,
+                author = "Глебов Макс",
+                performer = "Олег Троицкий",
+                category = "[Аудио] Российская фантастика",
+                genres = "Фантастика",
+            ),
+        )
+        // Disabled genre rule must not match
+        assertEquals(
+            null,
+            com.rubooks.app.data.model.CatalogAlertMatcher.findMatchingRuleLabel(
+                rules = rules,
+                author = "Другой автор",
+                performer = "Другой чтец",
+                category = "[Аудио] Фантастика",
+                genres = "Фантастика",
+            ),
+        )
+    }
 }

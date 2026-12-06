@@ -29,9 +29,11 @@ import androidx.compose.material.icons.rounded.CloudOff
 import androidx.compose.material.icons.rounded.Dns
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Folder
+import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.LibraryBooks
 import androidx.compose.material.icons.rounded.MenuBook
+import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
@@ -97,6 +99,8 @@ enum class SettingsSection {
     FOLDERS,
     TORRENT,
     TORRENT_STORAGE,
+    PLAYBACK_HISTORY,
+    ALERTS,
     GENERAL,
     ABOUT,
 }
@@ -107,6 +111,21 @@ fun SettingsNavRoot(
     stats: CatalogStats,
     settings: AppSettings,
     downloadState: CatalogDownloadState,
+    playbackHistory: List<com.rubooks.app.data.library.BookProgressRecord> = emptyList(),
+    resolveHistoryCoverModel: (com.rubooks.app.data.library.BookProgressRecord) -> Any? = { null },
+    loadPositionCheckpoints: suspend (String) -> List<com.rubooks.app.data.library.BookPositionCheckpoint> = { emptyList() },
+    onPlayHistoryAtPosition: (com.rubooks.app.data.library.BookProgressRecord, Int, Long) -> Unit = { _, _, _ -> },
+    onSelectHistoryFilterMonths: (Int) -> Unit = {},
+    onClearHistoryOlderThanDays: (Int) -> Unit = {},
+    onClearHistoryOlderThanMonths: (Int) -> Unit = {},
+    onClearAllHistory: () -> Unit = {},
+    unseenAlertHitsCount: Int = 0,
+    totalAlertHitsCount: Int = 0,
+    onSuggestAlertValues: suspend (com.rubooks.app.data.model.CatalogAlertRuleType, String) -> List<String> = { _, _ -> emptyList() },
+    onAddAlertRule: (com.rubooks.app.data.model.CatalogAlertRuleType, String) -> Unit = { _, _ -> },
+    onToggleAlertRule: (String, Boolean) -> Unit = { _, _ -> },
+    onRemoveAlertRule: (String) -> Unit = {},
+    onCheckRecentAlertsNow: (Int) -> Unit = {},
     appUpdateState: com.rubooks.app.data.model.AppUpdateState = com.rubooks.app.data.model.AppUpdateState(),
     onCheckAppUpdate: () -> Unit = {},
     onDownloadAndInstallAppUpdate: () -> Unit = {},
@@ -250,6 +269,8 @@ fun SettingsNavRoot(
             SettingsSection.FOLDERS,
             SettingsSection.TORRENT,
             SettingsSection.TORRENT_STORAGE,
+            SettingsSection.PLAYBACK_HISTORY,
+            SettingsSection.ALERTS,
             SettingsSection.GENERAL,
             SettingsSection.ABOUT,
             -> {
@@ -277,6 +298,8 @@ fun SettingsNavRoot(
                         SettingsSection.FOLDERS -> "Папки и загрузки"
                         SettingsSection.TORRENT -> "Раздача на телефоне"
                         SettingsSection.TORRENT_STORAGE -> "Локации и серверы"
+                        SettingsSection.PLAYBACK_HISTORY -> "История прослушивания"
+                        SettingsSection.ALERTS -> "Оповещения о новинках"
                         SettingsSection.GENERAL -> "Общие настройки"
                         SettingsSection.ABOUT -> "О приложении"
                     }
@@ -356,6 +379,8 @@ fun SettingsNavRoot(
                     stats = stats,
                     settings = settings,
                     downloadState = downloadState,
+                    playbackHistoryCount = playbackHistory.size,
+                    unseenAlertHitsCount = unseenAlertHitsCount,
                     appUpdateState = appUpdateState,
                     searchOpen = searchOpen,
                     searchQuery = searchQuery,
@@ -503,6 +528,28 @@ fun SettingsNavRoot(
                     onOpenShelvesAndLegacy = { section = SettingsSection.SERVERS },
                     onOpenBatchTorrentLink = onOpenBatchTorrentLink,
                 )
+                SettingsSection.PLAYBACK_HISTORY -> PlaybackHistorySettingsSubScreen(
+                    history = playbackHistory,
+                    selectedFilterMonths = settings.historyFilterMonths,
+                    onSelectFilterMonths = onSelectHistoryFilterMonths,
+                    onClearOlderThanDays = onClearHistoryOlderThanDays,
+                    onClearOlderThanMonths = onClearHistoryOlderThanMonths,
+                    onClearAll = onClearAllHistory,
+                    expandTitlesByDefault = settings.expandBookTitles,
+                    resolveCoverModel = resolveHistoryCoverModel,
+                    loadCheckpoints = loadPositionCheckpoints,
+                    onPlayAtPosition = onPlayHistoryAtPosition,
+                )
+                SettingsSection.ALERTS -> CatalogAlertsSettingsSubScreen(
+                    rules = settings.alertRules,
+                    unseenHitsCount = unseenAlertHitsCount,
+                    totalHitsCount = totalAlertHitsCount,
+                    suggestValues = onSuggestAlertValues,
+                    onAddRule = onAddAlertRule,
+                    onToggleRule = onToggleAlertRule,
+                    onRemoveRule = onRemoveAlertRule,
+                    onCheckRecentNow = onCheckRecentAlertsNow,
+                )
                 SettingsSection.GENERAL -> GeneralSettingsSubScreen(
                     settings = settings,
                     onToggleShowCovers = onToggleShowCovers,
@@ -536,6 +583,8 @@ private fun SettingsHomeScreen(
     stats: CatalogStats,
     settings: AppSettings,
     downloadState: CatalogDownloadState,
+    playbackHistoryCount: Int = 0,
+    unseenAlertHitsCount: Int = 0,
     appUpdateState: com.rubooks.app.data.model.AppUpdateState,
     searchOpen: Boolean,
     searchQuery: String,
@@ -793,6 +842,45 @@ private fun SettingsHomeScreen(
                     title = "Раздача на телефоне",
                     subtitle = subtitle,
                     onClick = { onOpenSection(SettingsSection.TORRENT) },
+                )
+            }
+        }
+
+        if (matches("оповещ", "подписк", "новинк", "автор", "чтец", "жанр", "уведомл")) {
+            item {
+                val activeRules = settings.alertRules.count { it.enabled }
+                val alertsSub = if (activeRules > 0) {
+                    "Подписок: $activeRules" + if (unseenAlertHitsCount > 0) "  •  новых книг: $unseenAlertHitsCount" else "  •  любимые авторы, чтецы и жанры"
+                } else {
+                    "Любимые авторы, чтецы и жанры при обновлениях"
+                }
+                SettingsMenuCard(
+                    icon = Icons.Rounded.NotificationsActive,
+                    iconBg = Color(0xFF1F3D2B),
+                    iconTint = Color(0xFF66BB6A),
+                    title = "Оповещения",
+                    subtitle = alertsSub,
+                    badgeText = if (unseenAlertHitsCount > 0) "+$unseenAlertHitsCount" else null,
+                    badgeGreen = unseenAlertHitsCount > 0,
+                    onClick = { onOpenSection(SettingsSection.ALERTS) },
+                )
+            }
+        }
+
+        if (matches("истор", "прослуш", "позиц", "глав", "чекпоинт", "восстанов", "бэкап")) {
+            item {
+                val histSub = if (playbackHistoryCount > 0) {
+                    "Книг: $playbackHistoryCount  •  сохранённые позиции и восстановление"
+                } else {
+                    "Сохранённые позиции прослушивания книг"
+                }
+                SettingsMenuCard(
+                    icon = Icons.Rounded.History,
+                    iconBg = Color(0xFF1F3D2B),
+                    iconTint = Color(0xFF81C784),
+                    title = "История прослушивания",
+                    subtitle = histSub,
+                    onClick = { onOpenSection(SettingsSection.PLAYBACK_HISTORY) },
                 )
             }
         }

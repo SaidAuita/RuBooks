@@ -37,6 +37,25 @@ data class BookProgressRecord(
     val updatedAtMs: Long,
 )
 
+data class BookPositionCheckpoint(
+    val id: Long,
+    val bookId: String,
+    val chapterIndex: Int,
+    val positionMs: Long,
+    val totalChapters: Int,
+    val source: String,
+    val createdAtMs: Long,
+)
+
+data class CatalogUpdateLogEntry(
+    val id: Long,
+    val updateTag: String,
+    val appliedAtMs: Long,
+    val addedCount: Int,
+    val totalBooks: Int,
+    val sampleTopicIds: List<String>,
+)
+
 data class SavedTorrentRecord(
     val infoHash: String,
     val topicId: String?,
@@ -217,6 +236,69 @@ object PlaybackProgressMigrationHelper {
         }
         return null
     }
+
+    fun findProgressForTorrent(
+        topicId: String?,
+        infoHash: String,
+        savePath: String,
+        allProgress: Map<String, BookProgressRecord>,
+    ): BookProgressRecord? {
+        if (allProgress.isEmpty()) return null
+        return selectBestProgressCandidate(
+            all = allProgress,
+            oldBookIds = listOfNotNull(
+                topicId?.takeIf { it.isNotBlank() },
+                infoHash.takeIf { it.isNotBlank() },
+            ),
+            oldFolderPath = savePath,
+        )
+    }
+
+    /**
+     * Вычисляет общий прогресс прослушивания книги в диапазоне 0f..1f для визуальной индикации на кнопке.
+     * Возвращает 0f, если книга ещё не начата.
+     */
+    fun computeProgressFraction(record: BookProgressRecord?): Float {
+        if (record == null) return 0f
+        if (record.lastChapterIndex <= 0 && record.lastPositionMs <= 0L) return 0f
+        val total = record.totalChapters
+        if (total <= 0) {
+            return if (record.lastChapterIndex > 0 || record.lastPositionMs > 0L) 0.08f else 0f
+        }
+        val clampedChapter = record.lastChapterIndex.coerceIn(0, total - 1)
+        // Оцениваем прогресс внутри текущей главы (предполагаем ~25 мин на главу как мягкую оценку, если длительность неизвестна)
+        val inChapterEst = (record.lastPositionMs.toFloat() / (25f * 60f * 1000f)).coerceIn(0f, 0.92f)
+        val raw = (clampedChapter.toFloat() + inChapterEst) / total.toFloat()
+        return raw.coerceIn(0.05f, 1f)
+    }
+
+    /**
+     * Определяет, должна ли запись из бэкапа перезаписать текущую запись в БД.
+     * Помимо более нового updatedAtMs, восстанавливает прогресс из бэкапа,
+     * если текущая позиция была случайно сброшена в начало (глава 0, < 60с),
+     * а в бэкапе прогресс существенно дальше.
+     */
+    fun shouldRestoreBackupRecord(
+        current: BookProgressRecord?,
+        backup: BookProgressRecord,
+    ): Boolean {
+        if (current == null) return true
+        if (backup.updatedAtMs >= current.updatedAtMs) return true
+        val currentLooksReset = current.lastChapterIndex == 0 && current.lastPositionMs < 60_000L
+        val backupHasRealProgress = backup.lastChapterIndex > 0 || backup.lastPositionMs >= 60_000L
+        return currentLooksReset && backupHasRealProgress
+    }
+
+    fun isSignificantPositionJump(
+        oldChapter: Int,
+        oldPositionMs: Long,
+        newChapter: Int,
+        newPositionMs: Long,
+    ): Boolean {
+        if (oldChapter <= 0 && oldPositionMs < 15_000L) return false
+        if (oldChapter != newChapter) return true
+        return kotlin.math.abs(oldPositionMs - newPositionMs) >= 90_000L
+    }
 }
 
 /**
@@ -295,7 +377,7 @@ class RemoteServerCacheStore(
     }
 }
 
-class UserDatabase(context: Context) : SQLiteOpenHelper(context, "rubooks_user.db", null, 12) {
+class UserDatabase(context: Context) : SQLiteOpenHelper(context, "rubooks_user.db", null, 15) {
     private val dbJson = Json {
         ignoreUnknownKeys = true
         encodeDefaults = true
@@ -417,6 +499,48 @@ class UserDatabase(context: Context) : SQLiteOpenHelper(context, "rubooks_user.d
             )
             """.trimIndent(),
         )
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS book_position_history (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                book_id TEXT NOT NULL,
+                chapter_index INTEGER NOT NULL DEFAULT 0,
+                position_ms INTEGER NOT NULL DEFAULT 0,
+                total_chapters INTEGER NOT NULL DEFAULT 0,
+                source TEXT NOT NULL DEFAULT 'auto',
+                created_at INTEGER NOT NULL DEFAULT 0
+            )
+            """.trimIndent(),
+        )
+        db.execSQL(
+            """
+            CREATE INDEX IF NOT EXISTS idx_book_position_history_book
+            ON book_position_history(book_id, created_at DESC)
+            """.trimIndent(),
+        )
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS catalog_alert_hits (
+                topic_id TEXT PRIMARY KEY NOT NULL,
+                matched_rule_label TEXT NOT NULL DEFAULT '',
+                update_tag TEXT NOT NULL DEFAULT '',
+                detected_at INTEGER NOT NULL DEFAULT 0,
+                is_seen INTEGER NOT NULL DEFAULT 0
+            )
+            """.trimIndent(),
+        )
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS catalog_update_log (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                update_tag TEXT NOT NULL,
+                applied_at INTEGER NOT NULL DEFAULT 0,
+                added_count INTEGER NOT NULL DEFAULT 0,
+                total_books INTEGER NOT NULL DEFAULT 0,
+                sample_topic_ids_csv TEXT NOT NULL DEFAULT ''
+            )
+            """.trimIndent(),
+        )
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
@@ -461,7 +585,29 @@ class UserDatabase(context: Context) : SQLiteOpenHelper(context, "rubooks_user.d
         positionMs: Long,
         totalChapters: Int,
     ) = withContext(Dispatchers.IO) {
-        writableDatabase.execSQL(
+        val db = writableDatabase
+        val nowMs = System.currentTimeMillis()
+        // Сохраняем предыдущую позицию в историю чекпоинтов при заметном скачке (смена главы или перемотка > 90с)
+        readSingleProgressLocked(db, bookId)?.let { prev ->
+            if (PlaybackProgressMigrationHelper.isSignificantPositionJump(
+                    oldChapter = prev.lastChapterIndex,
+                    oldPositionMs = prev.lastPositionMs,
+                    newChapter = chapterIndex,
+                    newPositionMs = positionMs,
+                )
+            ) {
+                insertPositionCheckpointLocked(
+                    db = db,
+                    bookId = bookId,
+                    chapterIndex = prev.lastChapterIndex,
+                    positionMs = prev.lastPositionMs,
+                    totalChapters = if (prev.totalChapters > 0) prev.totalChapters else totalChapters,
+                    source = "auto",
+                    createdAtMs = prev.updatedAtMs.takeIf { it > 0L } ?: nowMs,
+                )
+            }
+        }
+        db.execSQL(
             """
             INSERT INTO book_progress(
                 book_id, title, author, folder_path, cover_path,
@@ -487,10 +633,260 @@ class UserDatabase(context: Context) : SQLiteOpenHelper(context, "rubooks_user.d
                 chapterIndex,
                 positionMs,
                 totalChapters,
-                System.currentTimeMillis(),
+                nowMs,
             ),
         )
         _progressChanged.tryEmit(Unit)
+    }
+
+    private fun readSingleProgressLocked(db: SQLiteDatabase, bookId: String): BookProgressRecord? {
+        return db.rawQuery(
+            """
+            SELECT book_id, title, author, folder_path, cover_path, last_chapter_index, last_position_ms, total_chapters, updated_at
+            FROM book_progress
+            WHERE book_id = ?
+            LIMIT 1
+            """.trimIndent(),
+            arrayOf(bookId),
+        ).use { c ->
+            if (c.moveToFirst()) {
+                BookProgressRecord(
+                    bookId = c.getString(0),
+                    title = c.getString(1),
+                    author = c.getString(2),
+                    folderPath = c.getString(3),
+                    coverPath = c.getString(4),
+                    lastChapterIndex = c.getInt(5),
+                    lastPositionMs = c.getLong(6),
+                    totalChapters = c.getInt(7),
+                    updatedAtMs = c.getLong(8),
+                )
+            } else {
+                null
+            }
+        }
+    }
+
+    private fun insertPositionCheckpointLocked(
+        db: SQLiteDatabase,
+        bookId: String,
+        chapterIndex: Int,
+        positionMs: Long,
+        totalChapters: Int,
+        source: String,
+        createdAtMs: Long,
+    ) {
+        if (bookId.isBlank()) return
+        if (source != "backup" && chapterIndex <= 0 && positionMs < 5_000L) return
+        // Проверяем, нет ли уже почти такой же последней точки
+        val isDuplicate = db.rawQuery(
+            """
+            SELECT chapter_index, position_ms
+            FROM book_position_history
+            WHERE book_id = ?
+            ORDER BY created_at DESC, id DESC
+            LIMIT 1
+            """.trimIndent(),
+            arrayOf(bookId),
+        ).use { c ->
+            if (c.moveToFirst()) {
+                val lastCh = c.getInt(0)
+                val lastPos = c.getLong(1)
+                lastCh == chapterIndex && kotlin.math.abs(lastPos - positionMs) < 20_000L
+            } else {
+                false
+            }
+        }
+        if (isDuplicate) return
+        db.execSQL(
+            """
+            INSERT INTO book_position_history(book_id, chapter_index, position_ms, total_chapters, source, created_at)
+            VALUES (?, ?, ?, ?, ?, ?)
+            """.trimIndent(),
+            arrayOf<Any>(
+                bookId,
+                chapterIndex.coerceAtLeast(0),
+                positionMs.coerceAtLeast(0L),
+                totalChapters.coerceAtLeast(0),
+                source,
+                createdAtMs.coerceAtLeast(0L),
+            ),
+        )
+        db.execSQL(
+            """
+            DELETE FROM book_position_history
+            WHERE book_id = ?
+              AND id NOT IN (
+                  SELECT id FROM book_position_history
+                  WHERE book_id = ?
+                  ORDER BY created_at DESC, id DESC
+                  LIMIT 20
+              )
+            """.trimIndent(),
+            arrayOf(bookId, bookId),
+        )
+    }
+
+    suspend fun savePositionCheckpoint(
+        bookId: String,
+        chapterIndex: Int,
+        positionMs: Long,
+        totalChapters: Int,
+        source: String = "manual",
+        createdAtMs: Long = System.currentTimeMillis(),
+    ) = withContext(Dispatchers.IO) {
+        insertPositionCheckpointLocked(
+            db = writableDatabase,
+            bookId = bookId,
+            chapterIndex = chapterIndex,
+            positionMs = positionMs,
+            totalChapters = totalChapters,
+            source = source,
+            createdAtMs = createdAtMs,
+        )
+    }
+
+    suspend fun getPositionCheckpoints(bookId: String): List<BookPositionCheckpoint> = withContext(Dispatchers.IO) {
+        val list = mutableListOf<BookPositionCheckpoint>()
+        readableDatabase.rawQuery(
+            """
+            SELECT id, book_id, chapter_index, position_ms, total_chapters, source, created_at
+            FROM book_position_history
+            WHERE book_id = ?
+            ORDER BY created_at DESC, id DESC
+            """.trimIndent(),
+            arrayOf(bookId),
+        ).use { c ->
+            while (c.moveToNext()) {
+                list += BookPositionCheckpoint(
+                    id = c.getLong(0),
+                    bookId = c.getString(1),
+                    chapterIndex = c.getInt(2),
+                    positionMs = c.getLong(3),
+                    totalChapters = c.getInt(4),
+                    source = c.getString(5),
+                    createdAtMs = c.getLong(6),
+                )
+            }
+        }
+        list
+    }
+
+    suspend fun deletePositionCheckpoint(id: Long): Int = withContext(Dispatchers.IO) {
+        writableDatabase.delete("book_position_history", "id = ?", arrayOf(id.toString()))
+    }
+
+    suspend fun saveCatalogAlertHits(hits: List<com.rubooks.app.data.model.CatalogAlertHit>): Int = withContext(Dispatchers.IO) {
+        if (hits.isEmpty()) return@withContext 0
+        val db = writableDatabase
+        var inserted = 0
+        db.beginTransaction()
+        try {
+            val sql = """
+                INSERT OR IGNORE INTO catalog_alert_hits(
+                    topic_id, matched_rule_label, update_tag, detected_at, is_seen
+                )
+                VALUES (?, ?, ?, ?, ?)
+            """.trimIndent()
+            for (hit in hits) {
+                if (hit.topicId.isBlank()) continue
+                val stmt = db.compileStatement(sql)
+                stmt.bindString(1, hit.topicId)
+                stmt.bindString(2, hit.matchedRuleLabel)
+                stmt.bindString(3, hit.updateTag)
+                stmt.bindLong(4, hit.detectedAtMs)
+                stmt.bindLong(5, if (hit.isSeen) 1L else 0L)
+                if (stmt.executeInsert() != -1L) {
+                    inserted++
+                }
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+        inserted
+    }
+
+    suspend fun getCatalogAlertHits(limit: Int = 300): List<com.rubooks.app.data.model.CatalogAlertHit> = withContext(Dispatchers.IO) {
+        val list = mutableListOf<com.rubooks.app.data.model.CatalogAlertHit>()
+        readableDatabase.rawQuery(
+            """
+            SELECT topic_id, matched_rule_label, update_tag, detected_at, is_seen
+            FROM catalog_alert_hits
+            ORDER BY detected_at DESC
+            LIMIT ?
+            """.trimIndent(),
+            arrayOf(limit.toString()),
+        ).use { c ->
+            while (c.moveToNext()) {
+                list += com.rubooks.app.data.model.CatalogAlertHit(
+                    topicId = c.getString(0),
+                    matchedRuleLabel = c.getString(1),
+                    updateTag = c.getString(2),
+                    detectedAtMs = c.getLong(3),
+                    isSeen = c.getInt(4) != 0,
+                )
+            }
+        }
+        list
+    }
+
+    suspend fun markAllCatalogAlertHitsSeen(): Int = withContext(Dispatchers.IO) {
+        val cv = android.content.ContentValues().apply { put("is_seen", 1) }
+        writableDatabase.update("catalog_alert_hits", cv, "is_seen = 0", null)
+    }
+
+    suspend fun clearCatalogAlertHits(): Int = withContext(Dispatchers.IO) {
+        writableDatabase.delete("catalog_alert_hits", null, null)
+    }
+
+    suspend fun insertCatalogUpdateLog(
+        updateTag: String,
+        addedCount: Int,
+        totalBooks: Int,
+        sampleTopicIds: List<String>,
+        appliedAtMs: Long = System.currentTimeMillis(),
+    ) = withContext(Dispatchers.IO) {
+        val csv = sampleTopicIds.asSequence()
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .distinct()
+            .take(200)
+            .joinToString(",")
+        writableDatabase.execSQL(
+            """
+            INSERT INTO catalog_update_log(update_tag, applied_at, added_count, total_books, sample_topic_ids_csv)
+            VALUES (?, ?, ?, ?, ?)
+            """.trimIndent(),
+            arrayOf<Any>(updateTag, appliedAtMs, addedCount.coerceAtLeast(0), totalBooks.coerceAtLeast(0), csv),
+        )
+    }
+
+    suspend fun getCatalogUpdateLogs(limit: Int = 50): List<CatalogUpdateLogEntry> = withContext(Dispatchers.IO) {
+        val list = mutableListOf<CatalogUpdateLogEntry>()
+        readableDatabase.rawQuery(
+            """
+            SELECT id, update_tag, applied_at, added_count, total_books, sample_topic_ids_csv
+            FROM catalog_update_log
+            ORDER BY applied_at DESC, id DESC
+            LIMIT ?
+            """.trimIndent(),
+            arrayOf(limit.toString()),
+        ).use { c ->
+            while (c.moveToNext()) {
+                val csv = c.getString(5).orEmpty()
+                val ids = if (csv.isBlank()) emptyList() else csv.split(',').map { it.trim() }.filter { it.isNotEmpty() }
+                list += CatalogUpdateLogEntry(
+                    id = c.getLong(0),
+                    updateTag = c.getString(1).orEmpty(),
+                    appliedAtMs = c.getLong(2),
+                    addedCount = c.getInt(3),
+                    totalBooks = c.getInt(4),
+                    sampleTopicIds = ids,
+                )
+            }
+        }
+        list
     }
 
     suspend fun getPlaybackHistory(): List<BookProgressRecord> = withContext(Dispatchers.IO) {
@@ -541,25 +937,56 @@ class UserDatabase(context: Context) : SQLiteOpenHelper(context, "rubooks_user.d
                     last_position_ms = excluded.last_position_ms,
                     total_chapters = excluded.total_chapters,
                     updated_at = excluded.updated_at
-                WHERE excluded.updated_at >= book_progress.updated_at
             """.trimIndent()
             for (rec in records) {
                 if (rec.bookId.isBlank()) continue
-                db.execSQL(
-                    sql,
-                    arrayOf<Any?>(
-                        rec.bookId,
-                        rec.title,
-                        rec.author,
-                        rec.folderPath,
-                        rec.coverPath,
-                        rec.lastChapterIndex.coerceAtLeast(0),
-                        rec.lastPositionMs.coerceAtLeast(0L),
-                        rec.totalChapters.coerceAtLeast(0),
-                        rec.updatedAtMs.coerceAtLeast(0L),
-                    ),
-                )
-                applied++
+                val existing = readSingleProgressLocked(db, rec.bookId)
+                // Всегда сохраняем ненулевую позицию из бэкапа в историю чекпоинтов
+                if (rec.lastChapterIndex > 0 || rec.lastPositionMs > 0L) {
+                    insertPositionCheckpointLocked(
+                        db = db,
+                        bookId = rec.bookId,
+                        chapterIndex = rec.lastChapterIndex,
+                        positionMs = rec.lastPositionMs,
+                        totalChapters = rec.totalChapters,
+                        source = "backup",
+                        createdAtMs = rec.updatedAtMs.takeIf { it > 0L } ?: System.currentTimeMillis(),
+                    )
+                }
+                if (PlaybackProgressMigrationHelper.shouldRestoreBackupRecord(existing, rec)) {
+                    // Если заменяем существующую ненулевую позицию — сохраним её тоже в чекпоинты
+                    if (existing != null && (existing.lastChapterIndex > 0 || existing.lastPositionMs > 0L)) {
+                        insertPositionCheckpointLocked(
+                            db = db,
+                            bookId = existing.bookId,
+                            chapterIndex = existing.lastChapterIndex,
+                            positionMs = existing.lastPositionMs,
+                            totalChapters = existing.totalChapters,
+                            source = "auto",
+                            createdAtMs = existing.updatedAtMs.takeIf { it > 0L } ?: System.currentTimeMillis(),
+                        )
+                    }
+                    val effectiveUpdatedAt = if (existing != null && rec.updatedAtMs < existing.updatedAtMs) {
+                        existing.updatedAtMs + 1L
+                    } else {
+                        rec.updatedAtMs.coerceAtLeast(0L)
+                    }
+                    db.execSQL(
+                        sql,
+                        arrayOf<Any?>(
+                            rec.bookId,
+                            rec.title,
+                            rec.author,
+                            rec.folderPath,
+                            rec.coverPath,
+                            rec.lastChapterIndex.coerceAtLeast(0),
+                            rec.lastPositionMs.coerceAtLeast(0L),
+                            rec.totalChapters.coerceAtLeast(0),
+                            effectiveUpdatedAt,
+                        ),
+                    )
+                    applied++
+                }
             }
             db.setTransactionSuccessful()
         } finally {
@@ -572,19 +999,29 @@ class UserDatabase(context: Context) : SQLiteOpenHelper(context, "rubooks_user.d
     }
 
     suspend fun deleteProgressByBookId(bookId: String): Int = withContext(Dispatchers.IO) {
-        val deleted = writableDatabase.delete("book_progress", "book_id = ?", arrayOf(bookId))
+        val db = writableDatabase
+        val deleted = db.delete("book_progress", "book_id = ?", arrayOf(bookId))
+        db.delete("book_position_history", "book_id = ?", arrayOf(bookId))
         if (deleted > 0) _progressChanged.tryEmit(Unit)
         deleted
     }
 
     suspend fun clearProgressOlderThan(cutoffMs: Long): Int = withContext(Dispatchers.IO) {
-        val deleted = writableDatabase.delete("book_progress", "updated_at < ?", arrayOf(cutoffMs.toString()))
+        val db = writableDatabase
+        val deleted = db.delete("book_progress", "updated_at < ?", arrayOf(cutoffMs.toString()))
+        db.delete(
+            "book_position_history",
+            "created_at < ? OR book_id NOT IN (SELECT book_id FROM book_progress)",
+            arrayOf(cutoffMs.toString()),
+        )
         if (deleted > 0) _progressChanged.tryEmit(Unit)
         deleted
     }
 
     suspend fun clearAllProgress(): Int = withContext(Dispatchers.IO) {
-        val deleted = writableDatabase.delete("book_progress", null, null)
+        val db = writableDatabase
+        val deleted = db.delete("book_progress", null, null)
+        db.delete("book_position_history", null, null)
         if (deleted > 0) _progressChanged.tryEmit(Unit)
         deleted
     }

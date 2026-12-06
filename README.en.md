@@ -57,6 +57,29 @@ To avoid typing IP addresses, UNC paths, and templates on a phone keyboard:
 
 ---
 
+## What's New (v1.72 → v1.83)
+
+* **Reliable Background Torrent Downloads (`v1.72`)**:
+  * added `PARTIAL_WAKE_LOCK` and `WifiLock` in `TorrentDownloadService`, Android 15/16 `onTimeout()` handling, state-transition grace period, foreground service start on torrent restore, and `NetworkCallback` socket reconnect/reannounce;
+  * added a Doze / battery optimization check with one-tap permission prompt in **Downloads** and **Settings → Phone Seeding**.
+* **Tab-Switch Crash Fix (`v1.73`)**:
+  * deduplicated `LocalBook.id` when multiple local folders share the same `topicId`, preventing Compose `LazyColumn` duplicate key crashes.
+* **Position Checkpoints, Reset Protection & Progress Buttons (`v1.74–v1.78`)**:
+  * playing a book from **Downloads (Torrents)** now resumes saved progress instead of resetting to `00:00`;
+  * added `book_position_history` checkpoints (auto-saved on chapter switches, >90s seeks, and backup imports) plus smart backup restoration when current progress was accidentally reset;
+  * **long-press** any book in Playback History or open the new **Settings → Playback History** section (with persisted **1m / 3m / 6m / All** tabs, per-book checkpoint list, and cleanup older than **1–4 weeks / 1–12 months** or all with irreversible confirmation);
+  * unified **Listen** buttons in Torrents with Server Books (gray outline, light-green text, warm yellow for partial downloads) and added a subtle left-to-right green progress fill on all **Listen / Listen Wi-Fi** buttons;
+  * highlighted started books' chapter/time line in light green.
+* **New Release Alerts by Author, Narrator & Genre (`v1.79`)**:
+  * new **Settings → Alerts** section with live catalog suggestions, 30-day manual check, and JSON backup support;
+  * automatic check of newly added books on `UPDATES` catalog patches;
+  * book-icon alert indicator in the **Catalog** top bar (hidden when unconfigured, green with badge when unseen hits exist, gray after viewing; short tap toggles the new-releases filter, long tap opens **New Releases History**);
+  * quick alert bell icon in the book detail sheet with checkboxes for author, narrator, and genre.
+* **Full-Screen Catalog Update History & Compact Top Bar (`v1.80–v1.83`)**:
+  * tapping the catalog book counter opens full-screen **Update History** with patch logs, expandable compact book lists (light-green authors, wrapped titles), latest catalog additions, and a **Check for updates** button;
+  * highlighted **"Up-to-date catalog installed"** status in green with a checkmark;
+  * made the Catalog top bar more compact for smaller screens and larger system font scales.
+
 ## What's New (v1.57 → v1.71)
 
 * **"1 Chapter + Pause" Trial Mode & Selective Chapter Download (`v1.58–v1.65`)**:
@@ -116,7 +139,7 @@ To avoid typing IP addresses, UNC paths, and templates on a phone keyboard:
 
 ## Installation & Quick Start
 
-1. Download **`RuBooks-v1.71.apk`** from [GitHub Releases](https://github.com/SaidAuita/RuBooks/releases) and install it on Android 11+ (built-in updater in **Settings → About** handles subsequent updates automatically).
+1. Download **`RuBooks-v1.83.apk`** from [GitHub Releases](https://github.com/SaidAuita/RuBooks/releases) and install it on Android 11+ (built-in updater in **Settings → About** handles subsequent updates automatically).
 2. Run the initial setup wizard to pick your download folder and optionally connect a server or use **Phone only** mode.
 3. On the **Catalog** tab, download **`Catalog DB + Covers`** (or DB only) directly from Releases, or import `.db` files manually via USB/SMB.
 

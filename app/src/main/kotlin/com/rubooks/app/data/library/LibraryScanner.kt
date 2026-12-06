@@ -179,6 +179,7 @@ class LibraryScanner(
             collectAudioDirectories(root, depth = 0, out = bookDirs)
         }
 
+        val seenBookIds = HashSet<String>()
         val books = mutableListOf<LocalBook>()
         for (dir in bookDirs) {
             val audioFiles = collectLocalBookAudioFiles(dir)
@@ -248,7 +249,7 @@ class LibraryScanner(
             }
 
             val resolvedTopicId = explicitTopicId ?: catalogMatch?.topicId
-            val bookId = explicitTopicId ?: dir.absolutePath
+            val bookId = resolveUniqueBookId(explicitTopicId, dir.absolutePath, seenBookIds)
             val localCoverFile = EmbeddedCoverExtractor.resolveLocalOrEmbeddedCover(
                 context = context,
                 bookDir = dir,
@@ -293,6 +294,18 @@ class LibraryScanner(
     }
 
     companion object {
+        internal fun resolveUniqueBookId(
+            explicitTopicId: String?,
+            folderPath: String,
+            seenBookIds: MutableSet<String>,
+        ): String {
+            if (!explicitTopicId.isNullOrBlank() && seenBookIds.add(explicitTopicId)) {
+                return explicitTopicId
+            }
+            seenBookIds.add(folderPath)
+            return folderPath
+        }
+
         private fun hasAudioInside(dir: File, maxDepth: Int): Boolean {
             if (maxDepth < 0 || !dir.isDirectory) return false
             val children = dir.listFiles() ?: return false

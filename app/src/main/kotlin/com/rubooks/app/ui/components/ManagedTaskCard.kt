@@ -45,6 +45,7 @@ fun ManagedTaskCard(
     smbCopyJob: SmbCopyProgress? = null,
     isPreparingCopy: Boolean = false,
     expandTitlesByDefault: Boolean = false,
+    listenProgressFraction: Float = 0f,
     onRetry: () -> Unit,
     onPause: () -> Unit = {},
     onResume: () -> Unit = {},
@@ -179,6 +180,7 @@ fun ManagedTaskCard(
                     onCopyRemoteBook = onCopyToPhone,
                     onGoToPhone = onGoToPhone,
                     onCancelCopy = onCancelCopy,
+                    listenProgressFraction = listenProgressFraction,
                 )
                 if (activeCopy) {
                     if (smbCopyJob != null) {

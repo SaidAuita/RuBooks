@@ -385,7 +385,7 @@ class AudioPlayerController(
         }
     }
 
-    fun playOrUpdateFromTorrent(item: TorrentDownloadItem, performer: String = "") {
+    suspend fun playOrUpdateFromTorrent(item: TorrentDownloadItem, performer: String = "") {
         val ready = item.readyAudioFiles
         if (ready.isEmpty()) return
 
@@ -429,6 +429,22 @@ class AudioPlayerController(
             return
         }
 
+        val saved = runCatching {
+            val all = userDatabase.getAllProgress()
+            com.rubooks.app.data.library.PlaybackProgressMigrationHelper.findProgressForTorrent(
+                topicId = item.topicId,
+                infoHash = item.infoHash,
+                savePath = item.savePath,
+                allProgress = all,
+            )
+        }.getOrNull()
+        val startChapter = saved?.lastChapterIndex?.coerceIn(0, chapters.lastIndex) ?: 0
+        val startPositionMs = if (saved != null && startChapter == saved.lastChapterIndex) {
+            saved.lastPositionMs.coerceAtLeast(0L)
+        } else {
+            0L
+        }
+
         val book = LocalBook(
             id = bookId,
             title = item.title,
@@ -437,9 +453,12 @@ class AudioPlayerController(
             folderPath = item.savePath,
             coverModel = item.coverModel,
             chapters = chapters,
+            lastChapterIndex = startChapter,
+            lastPositionMs = startPositionMs,
             isIncompleteTorrent = item.progress < 0.999f,
+            matchedTopicId = item.topicId,
         )
-        playLocalBook(book, startChapter = 0, startPositionMs = 0L)
+        playLocalBook(book, startChapter = startChapter, startPositionMs = startPositionMs)
     }
 
     private fun pushResolvedMetadataToState(
@@ -557,6 +576,8 @@ class AudioPlayerController(
     fun selectChapter(index: Int) {
         val mc = controller ?: return
         if (index in 0 until mc.mediaItemCount) {
+            // Сохраняем текущую позицию перед ручной сменой главы
+            persistCurrentPosition()
             _state.value = _state.value.copy(playerError = null)
             mc.seekTo(index, 0L)
             mc.play()

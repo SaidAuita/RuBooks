@@ -535,6 +535,20 @@ class CatalogRepository(private val context: Context) {
                 )
                 try {
                     rw.execSQL("ATTACH DATABASE ? AS delta_cat", arrayOf(deltaFile.absolutePath))
+                    val newlyAddedIds = mutableListOf<String>()
+                    rw.rawQuery(
+                        """
+                        SELECT d.topic_id
+                        FROM delta_cat.cached_topics d
+                        LEFT JOIN main.cached_topics m ON m.topic_id = d.topic_id
+                        WHERE m.topic_id IS NULL
+                        """.trimIndent(),
+                        null,
+                    ).use { c ->
+                        while (c.moveToNext()) {
+                            c.getString(0)?.takeIf { it.isNotBlank() }?.let { newlyAddedIds += it }
+                        }
+                    }
                     rw.beginTransaction()
                     try {
                         rw.execSQL(
@@ -656,6 +670,9 @@ class CatalogRepository(private val context: Context) {
                                 "INSERT OR REPLACE INTO main.catalog_meta(key, value) VALUES ('base_epoch', ?)",
                                 arrayOf(effectiveEpoch),
                             )
+                        }
+                        if (newlyAddedIds.isNotEmpty()) {
+                            recordMergedNewTopicIds(patch.id, newlyAddedIds)
                         }
                         rw.execSQL(
                             "INSERT OR REPLACE INTO main.catalog_meta(key, value) VALUES ('applied_patches', ?)",
@@ -1370,6 +1387,233 @@ class CatalogRepository(private val context: Context) {
             sortAscending = false,
             limit = limit.coerceIn(1, 30),
         ).books
+    }
+
+    private val mergedNewTopicsLock = Any()
+    private val pendingMergedTopics = mutableListOf<Pair<String, List<String>>>()
+
+    private fun recordMergedNewTopicIds(patchId: String, ids: List<String>) {
+        synchronized(mergedNewTopicsLock) {
+            pendingMergedTopics += patchId to ids
+        }
+    }
+
+    fun consumeMergedNewTopicIds(): List<Pair<String, List<String>>> {
+        synchronized(mergedNewTopicsLock) {
+            if (pendingMergedTopics.isEmpty()) return emptyList()
+            val copy = pendingMergedTopics.toList()
+            pendingMergedTopics.clear()
+            return copy
+        }
+    }
+
+    suspend fun findAlertHitsForTopicIds(
+        topicIds: List<String>,
+        rules: List<com.rubooks.app.data.model.CatalogAlertRule>,
+        updateTag: String,
+    ): List<com.rubooks.app.data.model.CatalogAlertHit> = withContext(Dispatchers.IO) {
+        val activeRules = rules.filter { it.enabled && it.value.isNotBlank() }
+        if (topicIds.isEmpty() || activeRules.isEmpty()) return@withContext emptyList()
+        dbMutex.withLock {
+            val database = ensureOpenLocked() ?: return@withContext emptyList()
+            val hasDetails = checkTableExists(database, "topic_details")
+            val hits = mutableListOf<com.rubooks.app.data.model.CatalogAlertHit>()
+            val nowMs = System.currentTimeMillis()
+            topicIds.distinct().chunked(400).forEach { chunk ->
+                val placeholders = chunk.joinToString(",") { "?" }
+                val sql = if (hasDetails) {
+                    """
+                    SELECT c.topic_id, c.author, c.category, COALESCE(d.performer, ''), COALESCE(d.genres, '')
+                    FROM cached_topics c
+                    LEFT JOIN topic_details d ON d.topic_id = c.topic_id
+                    WHERE c.topic_id IN ($placeholders)
+                    """.trimIndent()
+                } else {
+                    """
+                    SELECT c.topic_id, c.author, c.category, '', ''
+                    FROM cached_topics c
+                    WHERE c.topic_id IN ($placeholders)
+                    """.trimIndent()
+                }
+                database.rawQuery(sql, chunk.toTypedArray()).use { cursor ->
+                    while (cursor.moveToNext()) {
+                        val tid = cursor.getString(0).orEmpty()
+                        val author = cursor.getString(1).orEmpty()
+                        val category = cursor.getString(2).orEmpty()
+                        val performer = cursor.getString(3).orEmpty()
+                        val genres = cursor.getString(4).orEmpty()
+                        val matchedLabel = com.rubooks.app.data.model.CatalogAlertMatcher.findMatchingRuleLabel(
+                            rules = activeRules,
+                            author = author,
+                            performer = performer,
+                            category = category,
+                            genres = genres,
+                        )
+                        if (matchedLabel != null) {
+                            hits += com.rubooks.app.data.model.CatalogAlertHit(
+                                topicId = tid,
+                                matchedRuleLabel = matchedLabel,
+                                updateTag = updateTag,
+                                detectedAtMs = nowMs,
+                                isSeen = false,
+                            )
+                        }
+                    }
+                }
+            }
+            hits
+        }
+    }
+
+    suspend fun findRecentAlertHits(
+        days: Int,
+        rules: List<com.rubooks.app.data.model.CatalogAlertRule>,
+    ): List<com.rubooks.app.data.model.CatalogAlertHit> = withContext(Dispatchers.IO) {
+        val activeRules = rules.filter { it.enabled && it.value.isNotBlank() }
+        if (activeRules.isEmpty()) return@withContext emptyList()
+        dbMutex.withLock {
+            val database = ensureOpenLocked() ?: return@withContext emptyList()
+            val hasDetails = checkTableExists(database, "topic_details")
+            val hasOrigin = checkColumnExists(database, "cached_topics", "origin_minutes")
+            val hits = mutableListOf<com.rubooks.app.data.model.CatalogAlertHit>()
+            val nowMs = System.currentTimeMillis()
+            val minOrigin = if (hasOrigin) {
+                val maxOrigin = database.rawQuery(
+                    "SELECT MAX(origin_minutes) FROM cached_topics WHERE origin_minutes > 0",
+                    null,
+                ).use { c -> if (c.moveToFirst()) c.getLong(0) else 0L }
+                if (maxOrigin > 0L) (maxOrigin - days.coerceAtLeast(1) * 1440L).coerceAtLeast(1L) else 0L
+            } else {
+                0L
+            }
+            val sql = when {
+                hasOrigin && minOrigin > 0L && hasDetails -> """
+                    SELECT c.topic_id, c.author, c.category, COALESCE(d.performer, ''), COALESCE(d.genres, '')
+                    FROM cached_topics c
+                    LEFT JOIN topic_details d ON d.topic_id = c.topic_id
+                    WHERE c.origin_minutes >= $minOrigin
+                    ORDER BY c.origin_minutes DESC, CAST(c.topic_id AS INTEGER) DESC
+                    LIMIT 6000
+                """.trimIndent()
+                hasDetails -> """
+                    SELECT c.topic_id, c.author, c.category, COALESCE(d.performer, ''), COALESCE(d.genres, '')
+                    FROM cached_topics c
+                    LEFT JOIN topic_details d ON d.topic_id = c.topic_id
+                    ORDER BY CAST(c.topic_id AS INTEGER) DESC
+                    LIMIT 3000
+                """.trimIndent()
+                else -> """
+                    SELECT c.topic_id, c.author, c.category, '', ''
+                    FROM cached_topics c
+                    ORDER BY CAST(c.topic_id AS INTEGER) DESC
+                    LIMIT 3000
+                """.trimIndent()
+            }
+            database.rawQuery(sql, null).use { cursor ->
+                while (cursor.moveToNext()) {
+                    val tid = cursor.getString(0).orEmpty()
+                    val author = cursor.getString(1).orEmpty()
+                    val category = cursor.getString(2).orEmpty()
+                    val performer = cursor.getString(3).orEmpty()
+                    val genres = cursor.getString(4).orEmpty()
+                    val matchedLabel = com.rubooks.app.data.model.CatalogAlertMatcher.findMatchingRuleLabel(
+                        rules = activeRules,
+                        author = author,
+                        performer = performer,
+                        category = category,
+                        genres = genres,
+                    )
+                    if (matchedLabel != null) {
+                        hits += com.rubooks.app.data.model.CatalogAlertHit(
+                            topicId = tid,
+                            matchedRuleLabel = matchedLabel,
+                            updateTag = "Проверка ($days дн.)",
+                            detectedAtMs = nowMs,
+                            isSeen = false,
+                        )
+                    }
+                }
+            }
+            hits
+        }
+    }
+
+    suspend fun getBooksByIds(topicIds: List<String>): List<CatalogBook> = withContext(Dispatchers.IO) {
+        if (topicIds.isEmpty()) return@withContext emptyList()
+        val uniqueOrdered = topicIds.distinct()
+        val byId = HashMap<String, CatalogBook>(uniqueOrdered.size)
+        for (id in uniqueOrdered) {
+            getBookById(id)?.let { byId[id] = it }
+        }
+        uniqueOrdered.mapNotNull { byId[it] }
+    }
+
+    suspend fun getLatestCatalogBooks(limit: Int = 100): List<CatalogBook> = withContext(Dispatchers.IO) {
+        searchBooks(
+            query = "",
+            category = null,
+            onlyWithMagnet = false,
+            sortOrder = SortOrder.RECENT,
+            sortAscending = false,
+            limit = limit.coerceIn(1, 200),
+            offset = 0,
+        ).books
+    }
+
+    suspend fun suggestAlertValues(
+        type: com.rubooks.app.data.model.CatalogAlertRuleType,
+        query: String,
+        limit: Int = 25,
+    ): List<String> = withContext(Dispatchers.IO) {
+        val clean = query.trim()
+        dbMutex.withLock {
+            val database = ensureOpenLocked() ?: return@withContext emptyList()
+            val results = LinkedHashSet<String>()
+            when (type) {
+                com.rubooks.app.data.model.CatalogAlertRuleType.GENRE -> {
+                    database.rawQuery(
+                        "SELECT DISTINCT category FROM cached_topics WHERE category != '' ORDER BY category ASC",
+                        null,
+                    ).use { c ->
+                        while (c.moveToNext()) {
+                            val label = com.rubooks.app.data.model.CatalogCategoryHelper.formatDisplayName(c.getString(0).orEmpty())
+                            if (label.isNotBlank() && (clean.isEmpty() || com.rubooks.app.data.model.CatalogAlertMatcher.normalize(label).contains(com.rubooks.app.data.model.CatalogAlertMatcher.normalize(clean)))) {
+                                results += label
+                            }
+                        }
+                    }
+                }
+                com.rubooks.app.data.model.CatalogAlertRuleType.AUTHOR -> {
+                    val sql = if (clean.isEmpty()) {
+                        "SELECT author, COUNT(*) AS cnt FROM cached_topics WHERE author != '' GROUP BY author ORDER BY cnt DESC LIMIT $limit"
+                    } else {
+                        val pat = buildCaseInsensitiveGlobPattern(clean)
+                        "SELECT author, COUNT(*) AS cnt FROM cached_topics WHERE author GLOB ? GROUP BY author ORDER BY cnt DESC LIMIT $limit"
+                    }
+                    val args = if (clean.isEmpty()) null else arrayOf(buildCaseInsensitiveGlobPattern(clean))
+                    database.rawQuery(sql, args).use { c ->
+                        while (c.moveToNext()) {
+                            c.getString(0)?.trim()?.takeIf { it.isNotEmpty() }?.let { results += it }
+                        }
+                    }
+                }
+                com.rubooks.app.data.model.CatalogAlertRuleType.PERFORMER -> {
+                    if (!checkTableExists(database, "topic_details")) return@withContext emptyList()
+                    val sql = if (clean.isEmpty()) {
+                        "SELECT performer, COUNT(*) AS cnt FROM topic_details WHERE performer != '' GROUP BY performer ORDER BY cnt DESC LIMIT $limit"
+                    } else {
+                        "SELECT performer, COUNT(*) AS cnt FROM topic_details WHERE performer GLOB ? GROUP BY performer ORDER BY cnt DESC LIMIT $limit"
+                    }
+                    val args = if (clean.isEmpty()) null else arrayOf(buildCaseInsensitiveGlobPattern(clean))
+                    database.rawQuery(sql, args).use { c ->
+                        while (c.moveToNext()) {
+                            c.getString(0)?.trim()?.takeIf { it.isNotEmpty() }?.let { results += it }
+                        }
+                    }
+                }
+            }
+            results.take(limit)
+        }
     }
 
     companion object {

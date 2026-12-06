@@ -125,6 +125,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _catalogBooks = MutableStateFlow<List<CatalogBook>>(emptyList())
     val catalogBooks: StateFlow<List<CatalogBook>> = _catalogBooks.asStateFlow()
 
+    private val _alertHits = MutableStateFlow<List<com.rubooks.app.data.model.CatalogAlertHit>>(emptyList())
+    val alertHits: StateFlow<List<com.rubooks.app.data.model.CatalogAlertHit>> = _alertHits.asStateFlow()
+
+    private val _alertBooks = MutableStateFlow<List<CatalogBook>>(emptyList())
+    val alertBooks: StateFlow<List<CatalogBook>> = _alertBooks.asStateFlow()
+
+    private val _catalogUpdateLogs = MutableStateFlow<List<com.rubooks.app.data.library.CatalogUpdateLogEntry>>(emptyList())
+    val catalogUpdateLogs: StateFlow<List<com.rubooks.app.data.library.CatalogUpdateLogEntry>> = _catalogUpdateLogs.asStateFlow()
+
     private val _filteredCatalogCount = MutableStateFlow(0)
     val filteredCatalogCount: StateFlow<Int> = _filteredCatalogCount.asStateFlow()
 
@@ -242,6 +251,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         refreshAll()
         viewModelScope.launch {
             _liveSeederChecks.value = container.userDatabase.getAllSeederChecks()
+            refreshCatalogAlerts()
+            refreshCatalogUpdateLogs()
         }
         viewModelScope.launch {
             refreshPlaybackHistory()
@@ -451,7 +462,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     offset = 0,
                     knownTotalCount = fastKnownTotal,
                 )
-                _catalogBooks.value = res.books
+                _catalogBooks.value = res.books.distinctBy { it.topicId }
                 _filteredCatalogCount.value = res.totalCount
             } finally {
                 _isSearching.value = false
@@ -481,7 +492,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 )
                 if (res.books.isNotEmpty()) {
                     val existingIds = current.asSequence().map { it.topicId }.toHashSet()
-                    val nextPage = res.books.filterNot { existingIds.contains(it.topicId) }
+                    val nextPage = res.books
+                        .filterNot { existingIds.contains(it.topicId) }
+                        .distinctBy { it.topicId }
                     _catalogBooks.value = current + nextPage
                 }
             } finally {
@@ -594,6 +607,146 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setSeederFreshnessHours(hours: Int) {
         viewModelScope.launch { container.settingsRepository.setSeederFreshnessHours(hours) }
+    }
+
+    fun setHistoryFilterMonths(months: Int) {
+        viewModelScope.launch { container.settingsRepository.setHistoryFilterMonths(months) }
+    }
+
+    suspend fun suggestAlertValues(
+        type: com.rubooks.app.data.model.CatalogAlertRuleType,
+        query: String,
+    ): List<String> = container.catalogRepository.suggestAlertValues(type, query)
+
+    fun addAlertRule(
+        type: com.rubooks.app.data.model.CatalogAlertRuleType,
+        value: String,
+    ) {
+        viewModelScope.launch {
+            val added = container.settingsRepository.addAlertRule(type, value)
+            if (added) {
+                _messages.tryEmit("Добавлено оповещение: ${type.labelRu} — ${value.trim()}")
+            } else {
+                _messages.tryEmit("Такое правило уже есть")
+            }
+        }
+    }
+
+    fun toggleAlertRule(ruleId: String, enabled: Boolean) {
+        viewModelScope.launch {
+            container.settingsRepository.toggleAlertRule(ruleId, enabled)
+        }
+    }
+
+    fun removeAlertRule(ruleId: String) {
+        viewModelScope.launch {
+            container.settingsRepository.removeAlertRule(ruleId)
+        }
+    }
+
+    fun applyBookAlertRules(
+        toAdd: List<Pair<com.rubooks.app.data.model.CatalogAlertRuleType, String>>,
+        toRemoveIds: Set<String>,
+    ) {
+        viewModelScope.launch {
+            var addedCount = 0
+            toAdd.forEach { (type, value) ->
+                if (container.settingsRepository.addAlertRule(type, value)) {
+                    addedCount++
+                }
+            }
+            toRemoveIds.forEach { id ->
+                container.settingsRepository.removeAlertRule(id)
+            }
+            when {
+                addedCount > 0 && toRemoveIds.isNotEmpty() ->
+                    _messages.tryEmit("Оповещения обновлены (+$addedCount / -${toRemoveIds.size})")
+                addedCount > 0 ->
+                    _messages.tryEmit("Добавлено оповещений: $addedCount")
+                toRemoveIds.isNotEmpty() ->
+                    _messages.tryEmit("Удалено оповещений: ${toRemoveIds.size}")
+            }
+        }
+    }
+
+    fun refreshCatalogAlerts() {
+        viewModelScope.launch {
+            val hits = container.userDatabase.getCatalogAlertHits(limit = 300)
+            _alertHits.value = hits
+            val ids = hits.map { it.topicId }
+            _alertBooks.value = if (ids.isEmpty()) emptyList() else container.catalogRepository.getBooksByIds(ids)
+        }
+    }
+
+    fun refreshCatalogUpdateLogs() {
+        viewModelScope.launch {
+            _catalogUpdateLogs.value = container.userDatabase.getCatalogUpdateLogs(limit = 50)
+        }
+    }
+
+    suspend fun loadBooksByIds(ids: List<String>): List<CatalogBook> =
+        container.catalogRepository.getBooksByIds(ids)
+
+    suspend fun loadLatestBaseBooks(limit: Int = 100): List<CatalogBook> =
+        container.catalogRepository.getLatestCatalogBooks(limit)
+
+    private suspend fun evaluateMergedCatalogAlerts(totalBooksAfterMerge: Int = _catalogStats.value.totalBooks) {
+        val merged = container.catalogRepository.consumeMergedNewTopicIds()
+        if (merged.isEmpty()) return
+        for ((patchId, ids) in merged) {
+            container.userDatabase.insertCatalogUpdateLog(
+                updateTag = patchId,
+                addedCount = ids.size,
+                totalBooks = totalBooksAfterMerge,
+                sampleTopicIds = ids,
+            )
+        }
+        refreshCatalogUpdateLogs()
+        val rules = container.settingsRepository.getSnapshot().alertRules
+        if (rules.none { it.enabled }) return
+        var totalInserted = 0
+        for ((patchId, ids) in merged) {
+            val hits = container.catalogRepository.findAlertHitsForTopicIds(
+                topicIds = ids,
+                rules = rules,
+                updateTag = patchId,
+            )
+            if (hits.isNotEmpty()) {
+                totalInserted += container.userDatabase.saveCatalogAlertHits(hits)
+            }
+        }
+        if (totalInserted > 0) {
+            refreshCatalogAlerts()
+        }
+    }
+
+    fun checkRecentAlertsNow(days: Int = 30) {
+        viewModelScope.launch {
+            val rules = container.settingsRepository.getSnapshot().alertRules
+            if (rules.none { it.enabled }) {
+                _messages.tryEmit("Нет активных правил оповещений")
+                return@launch
+            }
+            val hits = container.catalogRepository.findRecentAlertHits(days, rules)
+            if (hits.isEmpty()) {
+                _messages.tryEmit("За последние $days дн. совпадений не найдено")
+            } else {
+                val inserted = container.userDatabase.saveCatalogAlertHits(hits)
+                refreshCatalogAlerts()
+                if (inserted > 0) {
+                    _messages.tryEmit("Найдено новинок за $days дн.: $inserted (всего совпадений: ${hits.size})")
+                } else {
+                    _messages.tryEmit("Найдено совпадений: ${hits.size} (уже были в списке)")
+                }
+            }
+        }
+    }
+
+    fun markAllAlertHitsSeen() {
+        viewModelScope.launch {
+            container.userDatabase.markAllCatalogAlertHitsSeen()
+            refreshCatalogAlerts()
+        }
     }
 
     fun startDownload(book: CatalogBook, firstChapterOnly: Boolean = false) {
@@ -1101,6 +1254,24 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    suspend fun loadPositionCheckpoints(bookId: String): List<com.rubooks.app.data.library.BookPositionCheckpoint> =
+        container.userDatabase.getPositionCheckpoints(bookId)
+
+    fun playFromHistoryAtPosition(
+        record: BookProgressRecord,
+        chapterIndex: Int,
+        positionMs: Long,
+        onReady: () -> Unit = {},
+    ) {
+        playFromHistory(
+            record = record.copy(
+                lastChapterIndex = chapterIndex.coerceAtLeast(0),
+                lastPositionMs = positionMs.coerceAtLeast(0L),
+            ),
+            onReady = onReady,
+        )
+    }
+
     fun playFromHistory(record: BookProgressRecord, onReady: () -> Unit = {}) {
         viewModelScope.launch {
             if (record.bookId.startsWith("smb:")) {
@@ -1210,6 +1381,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 _messages.tryEmit("Удалено записей старше $days дн.: $deleted")
             } else {
                 _messages.tryEmit("Нет записей старше $days дн.")
+            }
+        }
+    }
+
+    fun clearHistoryOlderThanMonths(months: Int) {
+        viewModelScope.launch {
+            val m = months.coerceIn(1, 12)
+            val cal = java.util.Calendar.getInstance().apply {
+                add(java.util.Calendar.MONTH, -m)
+            }
+            val deleted = container.userDatabase.clearProgressOlderThan(cal.timeInMillis)
+            if (deleted > 0) {
+                _messages.tryEmit("Удалено записей старше $m мес.: $deleted")
+            } else {
+                _messages.tryEmit("Нет записей старше $m мес.")
             }
         }
     }
@@ -1861,6 +2047,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 _catalogStats.value = stats
                 container.imageLoader.memoryCache?.clear()
                 refreshCatalogLinkedUi()
+                evaluateMergedCatalogAlerts(stats.totalBooks)
                 val appliedLabel = rel.pendingPatches.joinToString(", ") { it.entry.id }
                 val hasIncompleteCovers = stats.coversDbCount in 1..999
                 _catalogDownloadState.value = CatalogDownloadState(

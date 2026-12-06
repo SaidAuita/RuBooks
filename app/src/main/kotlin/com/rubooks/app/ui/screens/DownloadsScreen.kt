@@ -42,6 +42,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -52,10 +53,17 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.rubooks.app.torrent.BatteryOptimizationHelper
+import com.rubooks.app.data.library.BookProgressRecord
 import com.rubooks.app.data.library.ManagedTorrentTaskRecord
+import com.rubooks.app.data.library.PlaybackProgressMigrationHelper
 import com.rubooks.app.data.model.HomeBookStatus
 import com.rubooks.app.data.model.HomeTrackedBook
 import com.rubooks.app.data.model.LibraryBrowserMode
@@ -72,6 +80,7 @@ import com.rubooks.app.ui.components.BookCoverImage
 import com.rubooks.app.ui.components.ExpandableBookTitle
 import com.rubooks.app.ui.components.FolderBreadcrumbsBar
 import com.rubooks.app.ui.components.ManagedTaskCard
+import com.rubooks.app.ui.components.ProgressOutlinedButton
 import com.rubooks.app.ui.components.RemoteBookActionRow
 import com.rubooks.app.ui.components.RemoteBookCard
 import com.rubooks.app.ui.components.RemoteFolderRowCard
@@ -99,6 +108,7 @@ fun DownloadsScreen(
     remoteSearchQuery: String = "",
     browserMode: LibraryBrowserMode = LibraryBrowserMode.LIST,
     expandTitlesByDefault: Boolean = false,
+    playbackProgressMap: Map<String, BookProgressRecord> = emptyMap(),
     managedTasks: List<ManagedTorrentTaskRecord> = emptyList(),
     managedServers: List<ManagedServerProfile> = emptyList(),
     activeManagedServerId: String? = null,
@@ -137,6 +147,29 @@ fun DownloadsScreen(
     var pendingDeleteTorrent by remember { mutableStateOf<TorrentDownloadItem?>(null) }
     var editingChaptersTorrentHash by remember { mutableStateOf<String?>(null) }
     var currentTreePath by rememberSaveable(smbCompletedUnc) { mutableStateOf("") }
+    var batteryBannerDismissed by rememberSaveable { mutableStateOf(false) }
+
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var isIgnoringBatteryOpt by remember {
+        mutableStateOf(BatteryOptimizationHelper.isIgnoringBatteryOptimizations(context))
+    }
+    DisposableEffect(lifecycleOwner, context) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                isIgnoringBatteryOpt = BatteryOptimizationHelper.isIgnoringBatteryOptimizations(context)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+    val hasActivePhoneDownloads = remember(downloads) {
+        downloads.any {
+            it.state == TorrentStateLabel.DOWNLOADING ||
+                it.state == TorrentStateLabel.METADATA ||
+                it.state == TorrentStateLabel.CHECKING
+        }
+    }
 
     val unlinkedAll = remember(remoteServerBooks) {
         remoteServerBooks.filter { it.matchedTopicId == null }
@@ -253,6 +286,18 @@ fun DownloadsScreen(
                     val jobForTask = smbCopyJobs.firstOrNull { !it.isFinished && it.topicId == mTask.topicId }
                         ?: smbCopyJobs.firstOrNull { it.topicId == mTask.topicId }
                     val isActiveServer = activeManagedServerId == null || mTask.serverId == activeManagedServerId
+                    val taskProgress = remember(mTask.topicId, mTask.smbRelativePath, playbackProgressMap) {
+                        val rec = playbackProgressMap[mTask.topicId]
+                            ?: PlaybackProgressMigrationHelper.selectBestProgressCandidate(
+                                all = playbackProgressMap,
+                                oldBookIds = listOfNotNull(
+                                    mTask.topicId.takeIf { it.isNotBlank() },
+                                    mTask.smbRelativePath.takeIf { it.isNotBlank() }?.let { "smb:$it" },
+                                ),
+                                oldFolderPath = mTask.smbRelativePath,
+                            )
+                        PlaybackProgressMigrationHelper.computeProgressFraction(rec)
+                    }
                     ManagedTaskCard(
                         task = mTask,
                         serverName = srv?.name ?: "Сервер",
@@ -262,6 +307,7 @@ fun DownloadsScreen(
                         smbCopyJob = jobForTask,
                         isPreparingCopy = mTask.topicId in fetchingFromServerTopicIds,
                         expandTitlesByDefault = expandTitlesByDefault,
+                        listenProgressFraction = taskProgress,
                         onRetry = { onRetryManagedTask(mTask.taskUid) },
                         onPause = { onPauseManagedTask(mTask.taskUid) },
                         onResume = { onResumeManagedTask(mTask.taskUid) },
@@ -276,6 +322,46 @@ fun DownloadsScreen(
         }
 
         if (downloads.isNotEmpty()) {
+            if (hasActivePhoneDownloads && !isIgnoringBatteryOpt && !batteryBannerDismissed) {
+                item(key = "battery_opt_banner") {
+                    Card(
+                        shape = RoundedCornerShape(14.dp),
+                        colors = CardDefaults.cardColors(
+                            containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f),
+                        ),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(
+                                text = "Чтобы загрузки не останавливались при выключенном экране",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            Text(
+                                text = "Отключите оптимизацию батареи для RuBooks, иначе система может прерывать скачивание торрентов в спящем режиме.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                            ) {
+                                TextButton(onClick = { batteryBannerDismissed = true }) {
+                                    Text("Позже")
+                                }
+                                Button(
+                                    onClick = { BatteryOptimizationHelper.requestIgnoreBatteryOptimizations(context) },
+                                ) {
+                                    Text("Разрешить")
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             item {
                 Row(
                     modifier = Modifier
@@ -302,9 +388,19 @@ fun DownloadsScreen(
             }
             if (showPhoneTorrents) {
                 items(downloads, key = { it.infoHash }) { item ->
+                    val listenProgress = remember(item.infoHash, item.topicId, item.savePath, playbackProgressMap) {
+                        val rec = PlaybackProgressMigrationHelper.findProgressForTorrent(
+                            topicId = item.topicId,
+                            infoHash = item.infoHash,
+                            savePath = item.savePath,
+                            allProgress = playbackProgressMap,
+                        )
+                        PlaybackProgressMigrationHelper.computeProgressFraction(rec)
+                    }
                     DownloadCard(
                         item = item,
                         expandTitlesByDefault = expandTitlesByDefault,
+                        listenProgressFraction = listenProgress,
                         onPause = { onPause(item.infoHash) },
                         onResume = { onResume(item.infoHash) },
                         onResumeFull = { onResumeFull(item.infoHash) },
@@ -445,6 +541,10 @@ fun DownloadsScreen(
                                 liveTasks = activeManagedServerId?.let { liveServerTasks[it] }.orEmpty(),
                                 activeProfile = activeProfile,
                             )
+                            val remoteProgress = remember(remote.relativePath, remote.sourceId, remote.matchedTopicId, playbackProgressMap) {
+                                val rec = PlaybackProgressMigrationHelper.findProgressForRemoteBook(remote, playbackProgressMap)
+                                PlaybackProgressMigrationHelper.computeProgressFraction(rec)
+                            }
                             RemoteBookCard(
                                 remote = remote,
                                 job = copyByPath[RemoteServerBooksHelper.copyJobKey(remote)],
@@ -459,6 +559,7 @@ fun DownloadsScreen(
                                 } else {
                                     null
                                 },
+                                listenProgressFraction = remoteProgress,
                             )
                         }
                     }
@@ -484,6 +585,10 @@ fun DownloadsScreen(
                             liveTasks = activeManagedServerId?.let { liveServerTasks[it] }.orEmpty(),
                             activeProfile = activeProfile,
                         )
+                        val remoteProgress = remember(remote.relativePath, remote.sourceId, remote.matchedTopicId, playbackProgressMap) {
+                            val rec = PlaybackProgressMigrationHelper.findProgressForRemoteBook(remote, playbackProgressMap)
+                            PlaybackProgressMigrationHelper.computeProgressFraction(rec)
+                        }
                         RemoteBookCard(
                             remote = remote,
                             job = copyByPath[RemoteServerBooksHelper.copyJobKey(remote)],
@@ -498,6 +603,7 @@ fun DownloadsScreen(
                             } else {
                                 null
                             },
+                            listenProgressFraction = remoteProgress,
                         )
                     }
                 } else if (remoteSearchQuery.isNotBlank()) {
@@ -752,6 +858,7 @@ private fun SmbCopyCard(
 private fun DownloadCard(
     item: TorrentDownloadItem,
     expandTitlesByDefault: Boolean = false,
+    listenProgressFraction: Float = 0f,
     onPause: () -> Unit,
     onResume: () -> Unit,
     onResumeFull: () -> Unit = onResume,
@@ -828,19 +935,30 @@ private fun DownloadCard(
                 modifier = Modifier.fillMaxWidth(),
             )
 
+            val isDark = isSystemInDarkTheme()
+            val listenGreen = if (isDark) Color(0xFF81C784) else Color(0xFF2E7D32)
+            val partialWarmYellow = if (isDark) Color(0xFFFFB74D) else Color(0xFFC67C00)
+            val isPartialBook = pct < 100 || item.isPartialSelection
+
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 if (item.firstAudioReady) {
-                    Button(
+                    ProgressOutlinedButton(
                         onClick = onPlayReady,
-                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF1F6E65)),
+                        progressFraction = listenProgressFraction,
+                        contentColor = if (isPartialBook) partialWarmYellow else listenGreen,
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                     ) {
-                        Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(4.dp))
-                        Text(if (pct < 100 || item.isPartialSelection) "Слушать ($readyCount/${audioCount.coerceAtLeast(readyCount)} гл.)" else "Слушать")
+                        Text(
+                            text = if (isPartialBook) "Слушать ($readyCount/${audioCount.coerceAtLeast(readyCount)} гл.)" else "Слушать",
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                     }
                 } else {
                     Text(
@@ -887,8 +1005,8 @@ private fun DownloadCard(
                 ) {
                     OutlinedButton(
                         onClick = onResumeFull,
-                        colors = ButtonDefaults.outlinedButtonColors(contentColor = Color(0xFF2E7D32)),
-                        border = BorderStroke(1.dp, Color(0xFF2E7D32)),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = listenGreen),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                         modifier = Modifier.weight(1f),
                     ) {
                         Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(18.dp))

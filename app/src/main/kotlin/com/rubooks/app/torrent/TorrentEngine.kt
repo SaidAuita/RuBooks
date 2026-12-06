@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.net.ConnectivityManager
+import android.net.Network
 import android.net.NetworkCapabilities
 import android.os.BatteryManager
 import android.util.Log
@@ -256,6 +257,25 @@ class TorrentEngine(
     @Volatile
     private var initialized = false
 
+    @Volatile
+    private var networkCallbackRegistered = false
+
+    private val networkReconnectSignal = Channel<Unit>(Channel.CONFLATED)
+
+    private val networkCallback = object : ConnectivityManager.NetworkCallback() {
+        override fun onAvailable(network: Network) {
+            networkReconnectSignal.trySend(Unit)
+        }
+
+        override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
+            networkReconnectSignal.trySend(Unit)
+        }
+
+        override fun onLost(network: Network) {
+            onPolicyChanged()
+        }
+    }
+
     // Alert listener NEVER touches TorrentHandle/SWIG objects synchronously on the alert thread.
     private val alertListener = object : AlertListener {
         override fun types(): IntArray = intArrayOf(
@@ -283,7 +303,14 @@ class TorrentEngine(
             currentSeedingMode = snap.torrentSeedingMode
             currentWifiOnly = snap.wifiOnly
             startSessionInternal()
+            registerNetworkCallbackIfNeeded()
             restoreSavedTorrents()
+            launch {
+                for (ignored in networkReconnectSignal) {
+                    delay(1_500L)
+                    handleNetworkReconnectOnTorrentThread()
+                }
+            }
             launch(Dispatchers.IO) {
                 settingsRepository.settingsFlow.collectLatest { updated ->
                     val changed = updated.torrentSeedingMode != currentSeedingMode || updated.wifiOnly != currentWifiOnly
@@ -333,6 +360,7 @@ class TorrentEngine(
     private suspend fun restoreSavedTorrents() {
         val saved = userDatabase.getSavedTorrents()
         val allowSeeding = isSeedingAllowedNow()
+        var hasActiveRestored = false
         for (rec in saved) {
             val key = rec.infoHash.lowercase()
             metadataMap[key] = rec
@@ -352,11 +380,59 @@ class TorrentEngine(
                 if (existing == null) {
                     session?.download(rec.magnetUrl, dir, TorrentFlags.SEQUENTIAL_DOWNLOAD)
                 }
+                hasActiveRestored = true
             }.onFailure { err ->
                 Log.w("RuBooksTorrent", "Restore torrent failed for $key", err)
             }
         }
         refreshSnapshotsOnTorrentThread()
+        if (hasActiveRestored) {
+            startForegroundService()
+        }
+    }
+
+    private fun registerNetworkCallbackIfNeeded() {
+        if (networkCallbackRegistered) return
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
+        runCatching {
+            cm.registerDefaultNetworkCallback(networkCallback)
+            networkCallbackRegistered = true
+        }.onFailure { err ->
+            Log.w("RuBooksTorrent", "Failed to register NetworkCallback", err)
+        }
+    }
+
+    private fun unregisterNetworkCallback() {
+        if (!networkCallbackRegistered) return
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
+        runCatching {
+            cm.unregisterNetworkCallback(networkCallback)
+        }
+        networkCallbackRegistered = false
+    }
+
+    private fun handleNetworkReconnectOnTorrentThread() {
+        if (metadataMap.isEmpty()) return
+        val mgr = session ?: return
+        runCatching { mgr.reopenNetworkSockets() }
+        applyPolicyChecksOnTorrentThread()
+        var hasActive = false
+        for ((hash, _) in metadataMap) {
+            if (pausedHashes.contains(hash) || policyPausedHashes.contains(hash)) continue
+            val handle = findHandle(hash) ?: continue
+            val status = runCatching { handle.status() }.getOrNull() ?: continue
+            if (!isHandleExplicitlyPaused(status)) {
+                hasActive = true
+                runCatching {
+                    handle.forceReannounce(0, -1, TorrentHandle.IGNORE_MIN_INTERVAL)
+                    handle.forceDHTAnnounce()
+                }
+            }
+        }
+        refreshSnapshotsOnTorrentThread()
+        if (hasActive) {
+            startForegroundService()
+        }
     }
 
     fun onPolicyChanged() {
@@ -419,6 +495,7 @@ class TorrentEngine(
     private fun applyPolicyChecksOnTorrentThread() {
         val allowSeeding = isSeedingAllowedNow()
         val allowDownloadByWifi = !currentWifiOnly || isWifiConnected()
+        var resumedAny = false
 
         for ((hash, rec) in metadataMap) {
             val handle = findHandle(hash)
@@ -440,6 +517,7 @@ class TorrentEngine(
                         startSessionInternal()
                         runCatching {
                             session?.download(rec.magnetUrl, dir, TorrentFlags.SEQUENTIAL_DOWNLOAD)
+                            resumedAny = true
                         }
                     }
                 }
@@ -497,6 +575,7 @@ class TorrentEngine(
                 if (allowSeeding) {
                     if (policyPausedHashes.remove(hash)) {
                         resumeHandle(handle)
+                        resumedAny = true
                     }
                 } else {
                     if (policyPausedHashes.add(hash) || !isHandleExplicitlyPaused(status)) {
@@ -510,8 +589,12 @@ class TorrentEngine(
                     }
                 } else if (policyPausedHashes.remove(hash)) {
                     resumeHandle(handle)
+                    resumedAny = true
                 }
             }
+        }
+        if (resumedAny) {
+            startForegroundService()
         }
     }
 
@@ -923,6 +1006,7 @@ class TorrentEngine(
     }
 
     fun shutdown() {
+        unregisterNetworkCallback()
         scope.launch {
             runCatching {
                 session?.removeListener(alertListener)

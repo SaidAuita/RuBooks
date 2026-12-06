@@ -41,6 +41,8 @@ import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.FolderOpen
+import androidx.compose.material.icons.rounded.NotificationsActive
+import androidx.compose.material.icons.rounded.NotificationsNone
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.RadioButtonUnchecked
 import androidx.compose.material.icons.rounded.Refresh
@@ -94,6 +96,9 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.rubooks.app.data.library.ManagedTorrentTaskRecord
 import com.rubooks.app.data.library.SavedSeederCheck
+import com.rubooks.app.data.model.CatalogAlertMatcher
+import com.rubooks.app.data.model.CatalogAlertRule
+import com.rubooks.app.data.model.CatalogAlertRuleType
 import com.rubooks.app.data.model.CatalogBook
 import com.rubooks.app.data.model.CatalogCategoryHelper
 import com.rubooks.app.data.model.CatalogDownloadState
@@ -154,6 +159,13 @@ fun CatalogScreen(
     preferredCoversQuality: CoversQualityPreset = CoversQualityPreset.STANDARD,
     onPreferredCoversQualityChange: (CoversQualityPreset) -> Unit = {},
     expandTitlesByDefault: Boolean = false,
+    isAlertsFilterActive: Boolean = false,
+    alertBooks: List<CatalogBook> = emptyList(),
+    alertRuleLabelByTopicId: Map<String, String> = emptyMap(),
+    unseenAlertHitsCount: Int = 0,
+    onExitAlertsFilter: () -> Unit = {},
+    onMarkAlertsSeen: () -> Unit = {},
+    onOpenAlertsSettings: () -> Unit = {},
     onDownloadDatabaseWithCovers: () -> Unit,
     onDownloadDatabaseWithoutCovers: () -> Unit,
 ) {
@@ -179,6 +191,140 @@ fun CatalogScreen(
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
+        if (isAlertsFilterActive) {
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = Color(0xFF43A047).copy(alpha = 0.16f),
+                border = BorderStroke(1.dp, Color(0xFF66BB6A).copy(alpha = 0.45f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+            ) {
+                Column(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.NotificationsActive,
+                                contentDescription = null,
+                                tint = Color(0xFF66BB6A),
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Text(
+                                text = "Новинки по подпискам (${alertBooks.size})",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        TextButton(
+                            onClick = onExitAlertsFilter,
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                        ) {
+                            Text("Весь каталог")
+                        }
+                    }
+                    if (unseenAlertHitsCount > 0) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = "Непросмотренных: $unseenAlertHitsCount",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color(0xFF66BB6A),
+                            )
+                            TextButton(
+                                onClick = onMarkAlertsSeen,
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                            ) {
+                                Text("Отметить просмотренным")
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (alertBooks.isEmpty()) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(24.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Text(
+                            text = "По вашим подпискам пока нет новинок.",
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = TextAlign.Center,
+                        )
+                        OutlinedButton(onClick = onOpenAlertsSettings) {
+                            Text("Открыть настройки оповещений")
+                        }
+                    }
+                }
+            } else {
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    items(alertBooks, key = { "alert_${it.topicId}" }) { book ->
+                        val ruleLabel = alertRuleLabelByTopicId[book.topicId]
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            if (!ruleLabel.isNullOrBlank()) {
+                                Text(
+                                    text = ruleLabel,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = Color(0xFF66BB6A),
+                                    fontWeight = FontWeight.Medium,
+                                    modifier = Modifier.padding(start = 4.dp),
+                                )
+                            }
+                            val effective = remember(book.topicId, book.seeders, book.leechers, liveSeederChecks[book.topicId], catalogBuiltAtMs, seederFreshnessHours) {
+                                SeederFreshnessHelper.resolve(
+                                    bookSeeders = book.seeders,
+                                    bookLeechers = book.leechers,
+                                    catalogBuiltAtMs = catalogBuiltAtMs,
+                                    liveCheck = liveSeederChecks[book.topicId],
+                                    freshnessHours = seederFreshnessHours,
+                                )
+                            }
+                            CatalogBookCard(
+                                book = book,
+                                showRegisteredAge = true,
+                                expandTitlesByDefault = expandTitlesByDefault,
+                                effectiveSeeders = effective.seeders,
+                                effectiveLeechers = if (effective.isPeersOnly) null else effective.leechers,
+                                isSeedersFresh = effective.isFresh,
+                                isCheckingSeeders = checkingTopicIds.contains(book.topicId),
+                                homeStatus = homeTrackedMap[book.topicId]?.status,
+                                onCheckSeeders = { onCheckBookSeeders(book) },
+                                onClick = { onBookClick(book) },
+                            )
+                        }
+                    }
+                }
+            }
+            return
+        }
+
         OutlinedTextField(
             value = query,
             onValueChange = onQueryChange,
@@ -739,6 +885,8 @@ fun BookDetailSheet(
     onCaptureBookCoverIfMissing: (String) -> Unit = {},
     onSearchByPerformer: (String) -> Unit = {},
     onSearchByAuthor: (String) -> Unit = {},
+    alertRules: List<CatalogAlertRule> = emptyList(),
+    onApplyBookAlertRules: (toAdd: List<Pair<CatalogAlertRuleType, String>>, toRemoveIds: Set<String>) -> Unit = { _, _ -> },
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var selectedManagedServerId by remember(book.topicId, activeManagedServerId, managedServers) {
@@ -748,6 +896,7 @@ fun BookDetailSheet(
     var firstChapterOnly by remember(book.topicId) { mutableStateOf(false) }
     var showFirstChapterInfo by remember { mutableStateOf(false) }
     var showEditTorrentChapters by remember { mutableStateOf(false) }
+    var showBookAlertsDialog by remember { mutableStateOf(false) }
     val hasReadyManaged = managedTasksForBook.any {
         it.isDispatched && (it.status == ManagedTaskStatus.COMPLETED || it.status == ManagedTaskStatus.SEEDING)
     }
@@ -1601,10 +1750,52 @@ fun BookDetailSheet(
                 if (book.audioCodec.isNotBlank()) add("Кодек: ${book.audioCodec}")
             }
             val topicUrl = book.topicPageUrl
-            if (techFacts.isNotEmpty() || topicUrl != null) {
+            val cleanCategory = remember(book.category) { CatalogCategoryHelper.formatDisplayName(book.category) }
+            val hasTrackableMeta = book.author.isNotBlank() || book.performer.isNotBlank() || cleanCategory.isNotBlank()
+            val isBookTrackedByAlert = remember(alertRules, book.author, book.performer, book.category, book.genres) {
+                CatalogAlertMatcher.findMatchingRuleLabel(
+                    rules = alertRules,
+                    author = book.author,
+                    performer = book.performer,
+                    category = book.category,
+                    genres = book.genres,
+                ) != null
+            }
+            if (techFacts.isNotEmpty() || topicUrl != null || hasTrackableMeta) {
                 HorizontalDivider()
-                techFacts.forEach { line ->
-                    Text(text = line, style = MaterialTheme.typography.bodySmall)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.Top,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        techFacts.forEach { line ->
+                            Text(text = line, style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
+                    if (hasTrackableMeta) {
+                        IconButton(
+                            onClick = { showBookAlertsDialog = true },
+                            modifier = Modifier.size(36.dp),
+                        ) {
+                            Icon(
+                                imageVector = if (isBookTrackedByAlert) {
+                                    Icons.Rounded.NotificationsActive
+                                } else {
+                                    Icons.Rounded.NotificationsNone
+                                },
+                                contentDescription = "Оповещения о новинках",
+                                tint = if (isBookTrackedByAlert) {
+                                    Color(0xFF66BB6A)
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                            )
+                        }
+                    }
                 }
                 if (topicUrl != null) {
                     val uriHandler = LocalUriHandler.current
@@ -1653,6 +1844,97 @@ fun BookDetailSheet(
                 )
             }
         }
+    }
+
+    if (showBookAlertsDialog) {
+        val cleanCategory = remember(book.category) { CatalogCategoryHelper.formatDisplayName(book.category) }
+        val options = remember(book.author, book.performer, cleanCategory) {
+            buildList {
+                if (book.author.isNotBlank()) add(CatalogAlertRuleType.AUTHOR to book.author.trim())
+                if (book.performer.isNotBlank()) add(CatalogAlertRuleType.PERFORMER to book.performer.trim())
+                if (cleanCategory.isNotBlank()) add(CatalogAlertRuleType.GENRE to cleanCategory.trim())
+            }
+        }
+        val initialChecked = remember(options, alertRules) {
+            options.associateWith { (type, value) ->
+                alertRules.any { it.enabled && CatalogAlertMatcher.ruleMatchesExactValue(it, type, value) }
+            }
+        }
+        var checkedMap by remember(initialChecked) { mutableStateOf(initialChecked) }
+
+        AlertDialog(
+            onDismissRequest = { showBookAlertsDialog = false },
+            properties = DialogProperties(usePlatformDefaultWidth = false),
+            modifier = Modifier.fillMaxWidth(0.90f),
+            title = { Text("Оповещения о новинках") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "Выберите, кого отслеживать при обновлениях каталога. Когда появятся новые книги — в шапке Каталога загорится зелёная иконка.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    options.forEach { opt ->
+                        val (type, value) = opt
+                        val isChecked = checkedMap[opt] == true
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { checkedMap = checkedMap + (opt to !isChecked) }
+                                .padding(vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Checkbox(
+                                checked = isChecked,
+                                onCheckedChange = { checkedMap = checkedMap + (opt to it) },
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = value,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.Medium,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    text = type.labelRu,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val toAdd = mutableListOf<Pair<CatalogAlertRuleType, String>>()
+                        val toRemove = mutableSetOf<String>()
+                        options.forEach { opt ->
+                            val (type, value) = opt
+                            val want = checkedMap[opt] == true
+                            val existing = alertRules.filter { CatalogAlertMatcher.ruleMatchesExactValue(it, type, value) }
+                            if (want && existing.none { it.enabled }) {
+                                toAdd += opt
+                            } else if (!want && existing.isNotEmpty()) {
+                                existing.forEach { toRemove += it.id }
+                            }
+                        }
+                        onApplyBookAlertRules(toAdd, toRemove)
+                        showBookAlertsDialog = false
+                    },
+                ) {
+                    Text("Сохранить")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showBookAlertsDialog = false }) {
+                    Text("Отмена")
+                }
+            },
+        )
     }
 
     if (showDuplicateLegacyConfirm) {

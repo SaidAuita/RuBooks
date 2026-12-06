@@ -493,6 +493,7 @@ fun RemoteBookActionRow(
     onCancelCopy: (() -> Unit)? = null,
     isLinkedToTorrent: Boolean = false,
     onLinkTorrent: (() -> Unit)? = null,
+    listenProgressFraction: Float = 0f,
     modifier: Modifier = Modifier,
 ) {
     val isDark = isSystemInDarkTheme()
@@ -502,9 +503,10 @@ fun RemoteBookActionRow(
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        OutlinedButton(
+        ProgressOutlinedButton(
             onClick = onPlayRemoteBook,
-            colors = ButtonDefaults.outlinedButtonColors(contentColor = wifiGreen),
+            progressFraction = listenProgressFraction,
+            contentColor = wifiGreen,
             modifier = Modifier.weight(1f),
             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
         ) {
@@ -583,6 +585,7 @@ fun RemoteBookCard(
     onCancelCopy: (() -> Unit)? = null,
     isLinkedToTorrent: Boolean = false,
     onLinkTorrent: (() -> Unit)? = null,
+    listenProgressFraction: Float = 0f,
 ) {
     val activeCopyJob = job?.takeIf { !it.isFinished && it.errorMessage == null }
     val isCopying = activeCopyJob != null
@@ -663,6 +666,7 @@ fun RemoteBookCard(
                 onCancelCopy = onCancelCopy,
                 isLinkedToTorrent = isLinkedToTorrent,
                 onLinkTorrent = onLinkTorrent,
+                listenProgressFraction = listenProgressFraction,
             )
         }
     }

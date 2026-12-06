@@ -56,6 +56,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -64,7 +65,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -81,6 +86,7 @@ import com.rubooks.app.data.model.SeederFreshnessHelper
 import com.rubooks.app.data.model.TorrentSeedingMode
 import com.rubooks.app.data.settings.AppSettings
 import com.rubooks.app.data.settings.StorageAccessHelper
+import com.rubooks.app.torrent.BatteryOptimizationHelper
 import com.rubooks.app.ui.components.CoversQualitySelector
 import com.rubooks.app.ui.components.formatBytes
 import java.io.File
@@ -255,7 +261,30 @@ fun LibrarySettingsSubScreen(
                             }
                         } else {
                             downloadState.statusMessage?.let { msg ->
-                                Text(msg, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                                val isUpToDate = msg.contains("актуальная база", ignoreCase = true) ||
+                                    msg.contains("актуальные обновления уже установлены", ignoreCase = true) ||
+                                    msg.contains("Установлено обновление", ignoreCase = true)
+                                if (isUpToDate) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.CheckCircle,
+                                            contentDescription = null,
+                                            tint = updateGreenText,
+                                            modifier = Modifier.size(16.dp),
+                                        )
+                                        Text(
+                                            text = msg,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.Medium,
+                                            color = updateGreenText,
+                                        )
+                                    }
+                                } else {
+                                    Text(msg, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                                }
                             }
                         }
                         downloadState.errorMessage?.let { err ->
@@ -887,11 +916,87 @@ fun TorrentSettingsSubScreen(
     onToggleWifiOnly: (Boolean) -> Unit,
     onSeedingModeChange: (TorrentSeedingMode) -> Unit,
 ) {
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var isIgnoringBatteryOpt by remember {
+        mutableStateOf(BatteryOptimizationHelper.isIgnoringBatteryOptimizations(context))
+    }
+    DisposableEffect(lifecycleOwner, context) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                isIgnoringBatteryOpt = BatteryOptimizationHelper.isIgnoringBatteryOptimizations(context)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
+        item {
+            Card(
+                shape = RoundedCornerShape(18.dp),
+                colors = CardDefaults.cardColors(
+                    containerColor = if (isIgnoringBatteryOpt) {
+                        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+                    } else {
+                        MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.35f)
+                    },
+                ),
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Icon(
+                            imageVector = if (isIgnoringBatteryOpt) Icons.Rounded.CheckCircle else Icons.Rounded.WarningAmber,
+                            contentDescription = null,
+                            tint = if (isIgnoringBatteryOpt) Color(0xFF43A047) else MaterialTheme.colorScheme.error,
+                            modifier = Modifier.size(20.dp),
+                        )
+                        Text(
+                            text = "Загрузка при выключенном экране",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                    Text(
+                        text = if (isIgnoringBatteryOpt) {
+                            "Ограничения батареи отключены — торренты продолжат скачиваться в фоне при засыпании телефона."
+                        } else {
+                            "Android может приостанавливать скачивание торрентов, когда экран выключен. Отключите оптимизацию батареи для RuBooks, чтобы загрузки не прерывались."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    if (!isIgnoringBatteryOpt) {
+                        Button(
+                            onClick = { BatteryOptimizationHelper.requestIgnoreBatteryOptimizations(context) },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text("Разрешить работу в фоне")
+                        }
+                    } else {
+                        OutlinedButton(
+                            onClick = { BatteryOptimizationHelper.requestIgnoreBatteryOptimizations(context) },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text("Открыть настройки батареи")
+                        }
+                    }
+                }
+            }
+        }
+
         item {
             Card(
                 shape = RoundedCornerShape(18.dp),

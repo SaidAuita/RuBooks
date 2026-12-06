@@ -16,7 +16,9 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -27,6 +29,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ArrowDownward
+import androidx.compose.material.icons.rounded.AutoStories
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.History
@@ -78,7 +81,9 @@ import com.rubooks.app.ui.components.BrowserModeTopBarActions
 import com.rubooks.app.ui.components.ExpandTitlesTopBarButton
 import com.rubooks.app.ui.components.LinkRemoteTorrentDialog
 import com.rubooks.app.ui.components.LocalShowCovers
+import com.rubooks.app.ui.screens.AlertHitsHistoryDialog
 import com.rubooks.app.ui.screens.BookDetailSheet
+import com.rubooks.app.ui.screens.CatalogUpdateHistoryDialog
 import com.rubooks.app.ui.screens.CatalogScreen
 import com.rubooks.app.ui.screens.DownloadsScreen
 import com.rubooks.app.ui.screens.FullPlayerSheet
@@ -110,7 +115,7 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 private fun RuBooksRoot(viewModel: MainViewModel) {
     val context = LocalContext.current
@@ -124,6 +129,9 @@ private fun RuBooksRoot(viewModel: MainViewModel) {
     val sortAscending by viewModel.sortAscending.collectAsStateWithLifecycle()
     val searchScope by viewModel.searchScope.collectAsStateWithLifecycle()
     val books by viewModel.catalogBooks.collectAsStateWithLifecycle()
+    val alertHits by viewModel.alertHits.collectAsStateWithLifecycle()
+    val alertBooks by viewModel.alertBooks.collectAsStateWithLifecycle()
+    val catalogUpdateLogs by viewModel.catalogUpdateLogs.collectAsStateWithLifecycle()
     val filteredCatalogCount by viewModel.filteredCatalogCount.collectAsStateWithLifecycle()
     val isSearching by viewModel.isSearching.collectAsStateWithLifecycle()
     val isLoadingMoreCatalog by viewModel.isLoadingMoreCatalog.collectAsStateWithLifecycle()
@@ -163,6 +171,32 @@ private fun RuBooksRoot(viewModel: MainViewModel) {
     val batchTorrentLinkState by viewModel.batchTorrentLinkState.collectAsStateWithLifecycle()
     val catalogBuiltAtMs = remember(stats.builtAt) { SeederFreshnessHelper.parseIsoTimestampMs(stats.builtAt) }
     val homeTrackedMap = remember(homeTrackedBooks) { homeTrackedBooks.associateBy { it.topicId } }
+    val playbackProgressMap = remember(playbackHistory) { playbackHistory.associateBy { it.bookId } }
+    val historyCoverResolver = remember(localBooks, remoteServerBooks, libraryStates) {
+        val localById = localBooks.associateBy { it.id }
+        val localByFolder = localBooks.associateBy { it.folderPath }
+        val remoteByRel = remoteServerBooks.associateBy { it.relativePath }
+        val libraryBooksById = HashMap<String, com.rubooks.app.data.model.RemoteServerBook>().apply {
+            libraryStates.forEach { (libId, st) ->
+                st.books.forEach { b -> put("smb:$libId:${b.relativePath}", b) }
+            }
+        }
+        val resolver: (com.rubooks.app.data.library.BookProgressRecord) -> Any? = { rec ->
+            if (rec.bookId.startsWith("smb:")) {
+                val rest = rec.bookId.removePrefix("smb:")
+                val remote = libraryBooksById[rec.bookId]
+                    ?: remoteByRel[rest]
+                    ?: remoteByRel[rec.folderPath]
+                remote?.coverModel
+                    ?: remote?.coverRelativePath?.takeIf { it.isNotBlank() }?.let {
+                        com.rubooks.app.data.model.SmbCoverKey(it, remote.sourceId)
+                    }
+            } else {
+                (localById[rec.bookId] ?: localByFolder[rec.folderPath])?.coverModel
+            }
+        }
+        resolver
+    }
     val watchHostLabel = settings.watchTargetHostLabel()
     val serverTabLabel = settings.serverTabLabel()
     val smbCompletedUnc = settings.toCompletedSmbConfig()?.formattedUncPath().orEmpty()
@@ -176,8 +210,24 @@ private fun RuBooksRoot(viewModel: MainViewModel) {
     var downloadsBrowserMode by rememberSaveable { mutableStateOf(LibraryBrowserMode.LIST) }
     var showFullPlayer by remember { mutableStateOf(false) }
     var showHistorySheet by rememberSaveable { mutableStateOf(false) }
+    var isAlertsFilterActive by rememberSaveable { mutableStateOf(false) }
+    var showAlertHitsHistory by rememberSaveable { mutableStateOf(false) }
+    var showCatalogUpdateHistory by rememberSaveable { mutableStateOf(false) }
     var pendingMoveBooks by remember { mutableStateOf<List<com.rubooks.app.data.model.LocalBook>>(emptyList()) }
     var requestedSettingsSection by remember { mutableStateOf<SettingsSection?>(null) }
+
+    val hasConfiguredAlerts = remember(settings.alertRules) {
+        settings.alertRules.any { it.enabled }
+    }
+    val unseenAlertHitsCount = remember(alertHits) {
+        alertHits.count { !it.isSeen }
+    }
+    val alertRuleLabelByTopicId = remember(alertHits) {
+        alertHits.associate { it.topicId to it.matchedRuleLabel }
+    }
+    val alertBooksById = remember(alertBooks) {
+        alertBooks.associateBy { it.topicId }
+    }
 
     val lifecycleOwner = LocalLifecycleOwner.current
     var hasAllFilesAccess by remember { mutableStateOf(Environment.isExternalStorageManager()) }
@@ -378,21 +428,73 @@ private fun RuBooksRoot(viewModel: MainViewModel) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text(
                                 text = tabTitles[selectedTab],
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
-                            Spacer(Modifier.width(10.dp))
+                            Spacer(Modifier.width(6.dp))
                             IconButton(
                                 onClick = {
                                     viewModel.refreshPlaybackHistory()
                                     showHistorySheet = true
                                 },
-                                modifier = Modifier.size(36.dp),
+                                modifier = Modifier.size(32.dp),
                             ) {
                                 Icon(
                                     imageVector = Icons.Rounded.History,
                                     contentDescription = "История прослушиваний",
+                                    modifier = Modifier.size(21.dp),
                                 )
+                            }
+                            if (selectedTab == 0 && hasConfiguredAlerts) {
+                                Spacer(Modifier.width(10.dp))
+                                Box(
+                                    modifier = Modifier
+                                        .size(32.dp)
+                                        .combinedClickable(
+                                            onClick = {
+                                                if (isAlertsFilterActive) {
+                                                    isAlertsFilterActive = false
+                                                    if (unseenAlertHitsCount > 0) {
+                                                        viewModel.markAllAlertHitsSeen()
+                                                    }
+                                                } else {
+                                                    viewModel.refreshCatalogAlerts()
+                                                    isAlertsFilterActive = true
+                                                }
+                                            },
+                                            onLongClick = {
+                                                viewModel.refreshCatalogAlerts()
+                                                showAlertHitsHistory = true
+                                            },
+                                        ),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    BadgedBox(
+                                        badge = {
+                                            if (unseenAlertHitsCount > 0) {
+                                                Badge(containerColor = Color(0xFF43A047)) {
+                                                    Text(
+                                                        text = if (unseenAlertHitsCount > 99) "99+" else "$unseenAlertHitsCount",
+                                                        color = Color.White,
+                                                    )
+                                                }
+                                            }
+                                        },
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.AutoStories,
+                                            contentDescription = "Оповещения о новинках",
+                                            modifier = Modifier.size(21.dp),
+                                            tint = if (unseenAlertHitsCount > 0 || isAlertsFilterActive) {
+                                                Color(0xFF66BB6A)
+                                            } else {
+                                                MaterialTheme.colorScheme.onSurfaceVariant
+                                            },
+                                        )
+                                    }
+                                }
                             }
                         }
                     },
@@ -412,13 +514,13 @@ private fun RuBooksRoot(viewModel: MainViewModel) {
                             }
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier.padding(end = 16.dp),
+                                modifier = Modifier.padding(end = 10.dp),
                             ) {
                                 ExpandTitlesTopBarButton(
                                     expanded = settings.expandBookTitles,
                                     onToggle = { viewModel.setExpandBookTitles(!settings.expandBookTitles) },
                                 )
-                                Spacer(Modifier.width(4.dp))
+                                Spacer(Modifier.width(2.dp))
                                 val showUpdateArrow = (catalogDownloadState.hasIncrementalUpdates && settings.catalogAutoCheckEnabled) ||
                                     catalogDownloadState.isDownloading
                                 if (showUpdateArrow) {
@@ -449,9 +551,16 @@ private fun RuBooksRoot(viewModel: MainViewModel) {
                                 Column(horizontalAlignment = Alignment.End) {
                                     Text(
                                         text = countText,
-                                        style = MaterialTheme.typography.titleSmall,
+                                        style = MaterialTheme.typography.labelMedium,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         maxLines = 1,
+                                        softWrap = false,
+                                        modifier = Modifier
+                                            .clickable {
+                                                viewModel.refreshCatalogUpdateLogs()
+                                                showCatalogUpdateHistory = true
+                                            }
+                                            .padding(horizontal = 4.dp, vertical = 2.dp),
                                     )
                                     if (batchCheckState.isRunning || batchCheckState.total > 0) {
                                         Row(
@@ -670,6 +779,21 @@ private fun RuBooksRoot(viewModel: MainViewModel) {
                     preferredCoversQuality = settings.preferredCoversQuality,
                     onPreferredCoversQualityChange = viewModel::setPreferredCoversQuality,
                     expandTitlesByDefault = settings.expandBookTitles,
+                    isAlertsFilterActive = isAlertsFilterActive,
+                    alertBooks = alertBooks,
+                    alertRuleLabelByTopicId = alertRuleLabelByTopicId,
+                    unseenAlertHitsCount = unseenAlertHitsCount,
+                    onExitAlertsFilter = {
+                        isAlertsFilterActive = false
+                        if (unseenAlertHitsCount > 0) {
+                            viewModel.markAllAlertHitsSeen()
+                        }
+                    },
+                    onMarkAlertsSeen = viewModel::markAllAlertHitsSeen,
+                    onOpenAlertsSettings = {
+                        requestedSettingsSection = SettingsSection.ALERTS
+                        selectedTab = 3
+                    },
                     onDownloadDatabaseWithCovers = { viewModel.downloadCatalogFromGitHub(includeCovers = true) },
                     onDownloadDatabaseWithoutCovers = { viewModel.downloadCatalogFromGitHub(includeCovers = false) },
                 )
@@ -691,6 +815,7 @@ private fun RuBooksRoot(viewModel: MainViewModel) {
                     remoteSearchQuery = downloadsRemoteQuery,
                     browserMode = downloadsBrowserMode,
                     expandTitlesByDefault = settings.expandBookTitles,
+                    playbackProgressMap = playbackProgressMap,
                     managedTasks = managedTasks,
                     managedServers = settings.managedServers,
                     activeManagedServerId = settings.activeManagedServer?.id,
@@ -774,6 +899,7 @@ private fun RuBooksRoot(viewModel: MainViewModel) {
                         remoteSearchQuery = libraryRemoteQuery,
                         browserMode = libraryBrowserMode,
                         expandTitlesByDefault = settings.expandBookTitles,
+                        playbackProgressMap = playbackProgressMap,
                         knownMoveDestinations = remember(settings.downloadFolderPath, settings.extraLibraryFolders) {
                             buildList {
                                 if (settings.downloadFolderPath.isNotBlank()) add(settings.downloadFolderPath)
@@ -832,6 +958,27 @@ private fun RuBooksRoot(viewModel: MainViewModel) {
                     stats = stats,
                     settings = settings,
                     downloadState = catalogDownloadState,
+                    playbackHistory = playbackHistory,
+                    resolveHistoryCoverModel = { rec ->
+                        viewModel.resolveCoverModelForHistory(rec) ?: historyCoverResolver(rec)
+                    },
+                    loadPositionCheckpoints = viewModel::loadPositionCheckpoints,
+                    onPlayHistoryAtPosition = { rec, ch, pos ->
+                        viewModel.playFromHistoryAtPosition(rec, ch, pos) {
+                            showFullPlayer = true
+                        }
+                    },
+                    onSelectHistoryFilterMonths = viewModel::setHistoryFilterMonths,
+                    onClearHistoryOlderThanDays = viewModel::clearHistoryOlderThanDays,
+                    onClearHistoryOlderThanMonths = viewModel::clearHistoryOlderThanMonths,
+                    onClearAllHistory = viewModel::clearAllHistory,
+                    unseenAlertHitsCount = unseenAlertHitsCount,
+                    totalAlertHitsCount = alertHits.size,
+                    onSuggestAlertValues = viewModel::suggestAlertValues,
+                    onAddAlertRule = viewModel::addAlertRule,
+                    onToggleAlertRule = viewModel::toggleAlertRule,
+                    onRemoveAlertRule = viewModel::removeAlertRule,
+                    onCheckRecentAlertsNow = viewModel::checkRecentAlertsNow,
                     appUpdateState = appUpdateState,
                     onCheckAppUpdate = { viewModel.checkAppUpdate(isAutomatic = false) },
                     onDownloadAndInstallAppUpdate = viewModel::downloadAndInstallAppUpdate,
@@ -1030,44 +1177,57 @@ private fun RuBooksRoot(viewModel: MainViewModel) {
                 viewModel.searchByAuthor(author)
                 selectedTab = 0
             },
+            alertRules = settings.alertRules,
+            onApplyBookAlertRules = viewModel::applyBookAlertRules,
+        )
+    }
+
+    if (showAlertHitsHistory) {
+        AlertHitsHistoryDialog(
+            hits = alertHits,
+            booksById = alertBooksById,
+            onOpenBook = { book -> viewModel.openBookDetails(book) },
+            onOpenAlertsSettings = {
+                requestedSettingsSection = SettingsSection.ALERTS
+                selectedTab = 3
+            },
+            onDismiss = { showAlertHitsHistory = false },
+        )
+    }
+
+    if (showCatalogUpdateHistory) {
+        CatalogUpdateHistoryDialog(
+            stats = stats,
+            logs = catalogUpdateLogs,
+            loadBooksByIds = viewModel::loadBooksByIds,
+            loadLatestBaseBooks = viewModel::loadLatestBaseBooks,
+            onCheckCatalogUpdate = {
+                requestedSettingsSection = SettingsSection.LIBRARY
+                selectedTab = 3
+                viewModel.checkCatalogReleaseUpdate()
+            },
+            onOpenBook = { book -> viewModel.openBookDetails(book) },
+            onDismiss = { showCatalogUpdateHistory = false },
         )
     }
 
     if (showHistorySheet) {
-        val historyCoverResolver = remember(localBooks, remoteServerBooks, libraryStates) {
-            val localById = localBooks.associateBy { it.id }
-            val localByFolder = localBooks.associateBy { it.folderPath }
-            val remoteByRel = remoteServerBooks.associateBy { it.relativePath }
-            val libraryBooksById = HashMap<String, com.rubooks.app.data.model.RemoteServerBook>().apply {
-                libraryStates.forEach { (libId, st) ->
-                    st.books.forEach { b -> put("smb:$libId:${b.relativePath}", b) }
-                }
-            }
-            val resolver: (com.rubooks.app.data.library.BookProgressRecord) -> Any? = { rec ->
-                if (rec.bookId.startsWith("smb:")) {
-                    val rest = rec.bookId.removePrefix("smb:")
-                    val remote = libraryBooksById[rec.bookId]
-                        ?: remoteByRel[rest]
-                        ?: remoteByRel[rec.folderPath]
-                    remote?.coverModel
-                        ?: remote?.coverRelativePath?.takeIf { it.isNotBlank() }?.let {
-                            com.rubooks.app.data.model.SmbCoverKey(it, remote.sourceId)
-                        }
-                } else {
-                    (localById[rec.bookId] ?: localByFolder[rec.folderPath])?.coverModel
-                }
-            }
-            resolver
-        }
         PlaybackHistorySheet(
             history = playbackHistory,
             expandTitlesByDefault = settings.expandBookTitles,
             resolveCoverModel = { rec ->
                 viewModel.resolveCoverModelForHistory(rec) ?: historyCoverResolver(rec)
             },
+            loadCheckpoints = viewModel::loadPositionCheckpoints,
             onDismiss = { showHistorySheet = false },
             onPlayRecord = { record ->
                 viewModel.playFromHistory(record) {
+                    showHistorySheet = false
+                    showFullPlayer = true
+                }
+            },
+            onPlayRecordAtPosition = { record, ch, pos ->
+                viewModel.playFromHistoryAtPosition(record, ch, pos) {
                     showHistorySheet = false
                     showFullPlayer = true
                 }

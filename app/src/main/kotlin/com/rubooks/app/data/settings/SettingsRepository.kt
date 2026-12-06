@@ -151,6 +151,8 @@ data class AppSettings(
     val lastAppUpdateCheckMs: Long = 0L,
     val catalogMirrorMode: CatalogMirrorMode = CatalogMirrorMode.AUTO,
     val seederFreshnessHours: Int = 24,
+    val historyFilterMonths: Int = 0,
+    val alertRules: List<com.rubooks.app.data.model.CatalogAlertRule> = emptyList(),
     val playbackSpeed: Float = 1.0f,
     val rewindSec: Int = 10,
     val forwardSec: Int = 30,
@@ -500,6 +502,8 @@ data class SettingsBackup(
     val catalogAutoApplyUpdates: Boolean = false,
     val catalogMirrorMode: String = CatalogMirrorMode.AUTO.id,
     val seederFreshnessHours: Int = 24,
+    val historyFilterMonths: Int = 0,
+    val alertRules: List<com.rubooks.app.data.model.CatalogAlertRule> = emptyList(),
     val playbackSpeed: Float = 1.0f,
     val rewindSec: Int = 10,
     val forwardSec: Int = 30,
@@ -589,6 +593,8 @@ class SettingsRepository internal constructor(
         val LAST_APP_UPDATE_CHECK_MS = longPreferencesKey("last_app_update_check_ms")
         val CATALOG_MIRROR_MODE = stringPreferencesKey("catalog_mirror_mode")
         val SEEDER_FRESHNESS_HOURS = intPreferencesKey("seeder_freshness_hours")
+        val HISTORY_FILTER_MONTHS = intPreferencesKey("history_filter_months")
+        val CATALOG_ALERT_RULES_JSON = stringPreferencesKey("catalog_alert_rules_json")
         val PLAYBACK_SPEED = floatPreferencesKey("playback_speed")
         val REWIND_SEC = intPreferencesKey("rewind_sec")
         val FORWARD_SEC = intPreferencesKey("forward_sec")
@@ -800,6 +806,14 @@ class SettingsRepository internal constructor(
             lastAppUpdateCheckMs = prefs[Keys.LAST_APP_UPDATE_CHECK_MS] ?: 0L,
             catalogMirrorMode = CatalogMirrorMode.fromId(prefs[Keys.CATALOG_MIRROR_MODE]),
             seederFreshnessHours = prefs[Keys.SEEDER_FRESHNESS_HOURS] ?: 24,
+            historyFilterMonths = prefs[Keys.HISTORY_FILTER_MONTHS] ?: 0,
+            alertRules = prefs[Keys.CATALOG_ALERT_RULES_JSON]
+                ?.takeIf { it.isNotBlank() }
+                ?.let { raw ->
+                    runCatching {
+                        json.decodeFromString<List<com.rubooks.app.data.model.CatalogAlertRule>>(raw)
+                    }.getOrDefault(emptyList())
+                } ?: emptyList(),
             playbackSpeed = prefs[Keys.PLAYBACK_SPEED] ?: 1.0f,
             rewindSec = prefs[Keys.REWIND_SEC] ?: 10,
             forwardSec = prefs[Keys.FORWARD_SEC] ?: 30,
@@ -1321,6 +1335,53 @@ class SettingsRepository internal constructor(
         store.edit { it[Keys.SEEDER_FRESHNESS_HOURS] = hours.coerceIn(1, 720) }
     }
 
+    suspend fun setHistoryFilterMonths(months: Int) {
+        ensureInitialized()
+        val normalized = when (months) {
+            1, 3, 6 -> months
+            else -> 0
+        }
+        store.edit { it[Keys.HISTORY_FILTER_MONTHS] = normalized }
+    }
+
+    suspend fun setAlertRules(rules: List<com.rubooks.app.data.model.CatalogAlertRule>) {
+        ensureInitialized()
+        val encoded = json.encodeToString(rules)
+        store.edit { it[Keys.CATALOG_ALERT_RULES_JSON] = encoded }
+    }
+
+    suspend fun addAlertRule(
+        type: com.rubooks.app.data.model.CatalogAlertRuleType,
+        value: String,
+    ): Boolean {
+        val clean = value.trim()
+        if (clean.isEmpty()) return false
+        val current = getSnapshot().alertRules
+        val exists = current.any {
+            com.rubooks.app.data.model.CatalogAlertMatcher.ruleMatchesExactValue(it, type, clean)
+        }
+        if (exists) return false
+        val next = current + com.rubooks.app.data.model.CatalogAlertRule(
+            id = "alert_${System.currentTimeMillis()}_${(1000..9999).random()}",
+            type = type,
+            value = clean,
+            enabled = true,
+        )
+        setAlertRules(next)
+        return true
+    }
+
+    suspend fun toggleAlertRule(ruleId: String, enabled: Boolean) {
+        val current = getSnapshot().alertRules
+        val next = current.map { if (it.id == ruleId) it.copy(enabled = enabled) else it }
+        setAlertRules(next)
+    }
+
+    suspend fun removeAlertRule(ruleId: String) {
+        val current = getSnapshot().alertRules
+        setAlertRules(current.filterNot { it.id == ruleId })
+    }
+
     suspend fun setPlaybackSpeed(speed: Float) {
         ensureInitialized()
         store.edit { it[Keys.PLAYBACK_SPEED] = speed.coerceIn(0.5f, 3.0f) }
@@ -1683,6 +1744,8 @@ class SettingsRepository internal constructor(
             catalogAutoApplyUpdates = snap.catalogAutoApplyUpdates,
             catalogMirrorMode = snap.catalogMirrorMode.id,
             seederFreshnessHours = snap.seederFreshnessHours,
+            historyFilterMonths = snap.historyFilterMonths,
+            alertRules = snap.alertRules,
             playbackSpeed = snap.playbackSpeed,
             rewindSec = snap.rewindSec,
             forwardSec = snap.forwardSec,
@@ -1895,6 +1958,10 @@ class SettingsRepository internal constructor(
                 prefs[Keys.CATALOG_AUTO_APPLY_UPDATES] = backup.catalogAutoApplyUpdates
                 prefs[Keys.CATALOG_MIRROR_MODE] = CatalogMirrorMode.fromId(backup.catalogMirrorMode).id
                 prefs[Keys.SEEDER_FRESHNESS_HOURS] = backup.seederFreshnessHours.coerceIn(1, 720)
+                prefs[Keys.HISTORY_FILTER_MONTHS] = backup.historyFilterMonths
+                if (backup.alertRules.isNotEmpty()) {
+                    prefs[Keys.CATALOG_ALERT_RULES_JSON] = json.encodeToString(backup.alertRules)
+                }
                 prefs[Keys.PLAYBACK_SPEED] = backup.playbackSpeed.coerceIn(0.5f, 3.0f)
                 prefs[Keys.REWIND_SEC] = backup.rewindSec.coerceIn(1, 300)
                 prefs[Keys.FORWARD_SEC] = backup.forwardSec.coerceIn(1, 300)

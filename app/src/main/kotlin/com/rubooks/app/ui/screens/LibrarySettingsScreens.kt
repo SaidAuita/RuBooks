@@ -112,6 +112,7 @@ fun LibraryScreen(
     remoteSearchQuery: String = "",
     browserMode: LibraryBrowserMode = LibraryBrowserMode.LIST,
     expandTitlesByDefault: Boolean = false,
+    playbackProgressMap: Map<String, com.rubooks.app.data.library.BookProgressRecord> = emptyMap(),
     knownMoveDestinations: List<String> = emptyList(),
     canUploadToServer: Boolean = false,
     uploadTargetLabel: String = "",
@@ -529,7 +530,7 @@ fun LibraryScreen(
                     }
                     val displayedLocalBooks = localFolderLevel?.books ?: books
                     if (displayedLocalBooks.isNotEmpty()) {
-                        items(displayedLocalBooks, key = { it.id }) { book ->
+                        items(displayedLocalBooks, key = { "${it.id}|${it.folderPath}" }) { book ->
                             val torrentMatch = findMatchingTorrentForBook(book, downloads)
                             val isIncomplete = book.isIncompleteTorrent || (
                                 torrentMatch != null &&
@@ -729,6 +730,10 @@ fun LibraryScreen(
                                 liveTasks = activeManagedServerId?.let { liveServerTasks[it] }.orEmpty(),
                                 activeProfile = activeManagedServer,
                             )
+                            val remoteProgress = remember(remote.relativePath, remote.sourceId, remote.matchedTopicId, playbackProgressMap) {
+                                val rec = com.rubooks.app.data.library.PlaybackProgressMigrationHelper.findProgressForRemoteBook(remote, playbackProgressMap)
+                                com.rubooks.app.data.library.PlaybackProgressMigrationHelper.computeProgressFraction(rec)
+                            }
                             RemoteBookCard(
                                 remote = remote,
                                 job = job,
@@ -743,6 +748,7 @@ fun LibraryScreen(
                                 } else {
                                     null
                                 },
+                                listenProgressFraction = remoteProgress,
                             )
                         }
                     }
@@ -771,6 +777,10 @@ fun LibraryScreen(
                             liveTasks = activeManagedServerId?.let { liveServerTasks[it] }.orEmpty(),
                             activeProfile = activeManagedServer,
                         )
+                        val remoteProgress = remember(remote.relativePath, remote.sourceId, remote.matchedTopicId, playbackProgressMap) {
+                            val rec = com.rubooks.app.data.library.PlaybackProgressMigrationHelper.findProgressForRemoteBook(remote, playbackProgressMap)
+                            com.rubooks.app.data.library.PlaybackProgressMigrationHelper.computeProgressFraction(rec)
+                        }
                         RemoteBookCard(
                             remote = remote,
                             job = job,
@@ -785,6 +795,7 @@ fun LibraryScreen(
                             } else {
                                 null
                             },
+                            listenProgressFraction = remoteProgress,
                         )
                     }
                 } else if (sourceConfigured && !sourceScanning && sourceError == null) {
@@ -1226,7 +1237,9 @@ private fun LocalBookCard(
                                 overflow = TextOverflow.Ellipsis,
                             )
                         }
-                        val posText = if (book.lastPositionMs > 0L) {
+                        val isStarted = book.lastPositionMs > 0L || book.lastChapterIndex > 0
+                        val startedGreen = if (isSystemInDarkTheme()) Color(0xFF81C784) else Color(0xFF2E7D32)
+                        val posText = if (isStarted) {
                             "Глава ${book.lastChapterIndex + 1}/${book.totalChapters} • ${formatDurationMs(book.lastPositionMs)}"
                         } else {
                             "Глав: ${book.totalChapters}"
@@ -1234,7 +1247,8 @@ private fun LocalBookCard(
                         Text(
                             text = posText,
                             style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            color = if (isStarted) startedGreen else MaterialTheme.colorScheme.onSurfaceVariant,
+                            fontWeight = if (isStarted) FontWeight.Medium else FontWeight.Normal,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
