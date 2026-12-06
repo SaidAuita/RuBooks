@@ -6,6 +6,7 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -34,8 +35,10 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -50,7 +53,8 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import coil3.ImageLoader
-import coil3.compose.SubcomposeAsyncImage
+import coil3.compose.AsyncImagePainter
+import coil3.compose.rememberAsyncImagePainter
 import com.rubooks.app.RuBooksApp
 import com.rubooks.app.data.catalog.DescriptionSpanStyle
 import com.rubooks.app.data.catalog.RichDescriptionParser
@@ -73,16 +77,26 @@ fun BookCoverImage(
     if (!showCovers || model == null) {
         CoverPlaceholder(modifier = modifier.clip(shape))
     } else {
-        val imageLoader: ImageLoader = (LocalContext.current.applicationContext as RuBooksApp).container.imageLoader
-        SubcomposeAsyncImage(
+        val context = LocalContext.current
+        val imageLoader: ImageLoader = remember(context) {
+            (context.applicationContext as RuBooksApp).container.imageLoader
+        }
+        val painter = rememberAsyncImagePainter(
             model = model,
-            contentDescription = contentDescription,
             imageLoader = imageLoader,
             contentScale = ContentScale.Crop,
-            modifier = modifier.clip(shape),
-            loading = { CoverPlaceholder(Modifier.fillMaxSize()) },
-            error = { CoverPlaceholder(Modifier.fillMaxSize()) },
         )
+        val painterState by painter.state.collectAsState()
+        if (painterState is AsyncImagePainter.State.Success) {
+            Image(
+                painter = painter,
+                contentDescription = contentDescription,
+                contentScale = ContentScale.Crop,
+                modifier = modifier.clip(shape),
+            )
+        } else {
+            CoverPlaceholder(modifier = modifier.clip(shape))
+        }
     }
 }
 
@@ -205,38 +219,40 @@ fun FormattedDescriptionText(
     rawText: String,
     modifier: Modifier = Modifier,
 ) {
-    val tokens = RichDescriptionParser.tokenize(rawText)
+    val tokens = remember(rawText) { RichDescriptionParser.tokenize(rawText) }
     val accentColor = MaterialTheme.colorScheme.primary
     val boldColor = MaterialTheme.colorScheme.onSurface
     val bodyColor = MaterialTheme.colorScheme.onSurfaceVariant
     val baseStyle = MaterialTheme.typography.bodySmall
 
-    val annotated = buildAnnotatedString {
-        for (token in tokens) {
-            when (token.style) {
-                DescriptionSpanStyle.NORMAL -> {
-                    withStyle(SpanStyle(color = bodyColor)) {
-                        append(token.text)
+    val annotated = remember(tokens, accentColor, boldColor, bodyColor) {
+        buildAnnotatedString {
+            for (token in tokens) {
+                when (token.style) {
+                    DescriptionSpanStyle.NORMAL -> {
+                        withStyle(SpanStyle(color = bodyColor)) {
+                            append(token.text)
+                        }
                     }
-                }
-                DescriptionSpanStyle.BOLD -> {
-                    withStyle(SpanStyle(color = boldColor, fontWeight = FontWeight.Bold)) {
-                        append(token.text)
+                    DescriptionSpanStyle.BOLD -> {
+                        withStyle(SpanStyle(color = boldColor, fontWeight = FontWeight.Bold)) {
+                            append(token.text)
+                        }
                     }
-                }
-                DescriptionSpanStyle.BOLD_ACCENT -> {
-                    withStyle(SpanStyle(color = accentColor, fontWeight = FontWeight.Bold)) {
-                        append(token.text)
+                    DescriptionSpanStyle.BOLD_ACCENT -> {
+                        withStyle(SpanStyle(color = accentColor, fontWeight = FontWeight.Bold)) {
+                            append(token.text)
+                        }
                     }
-                }
-                DescriptionSpanStyle.ITALIC -> {
-                    withStyle(SpanStyle(color = bodyColor.copy(alpha = 0.88f), fontStyle = FontStyle.Italic)) {
-                        append(token.text)
+                    DescriptionSpanStyle.ITALIC -> {
+                        withStyle(SpanStyle(color = bodyColor.copy(alpha = 0.88f), fontStyle = FontStyle.Italic)) {
+                            append(token.text)
+                        }
                     }
-                }
-                DescriptionSpanStyle.BULLET_MARKER -> {
-                    withStyle(SpanStyle(color = accentColor, fontWeight = FontWeight.Bold)) {
-                        append(token.text)
+                    DescriptionSpanStyle.BULLET_MARKER -> {
+                        withStyle(SpanStyle(color = accentColor, fontWeight = FontWeight.Bold)) {
+                            append(token.text)
+                        }
                     }
                 }
             }

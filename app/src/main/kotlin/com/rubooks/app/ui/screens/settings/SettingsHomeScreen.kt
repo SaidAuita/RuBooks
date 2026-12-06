@@ -591,7 +591,7 @@ private fun SettingsHomeScreen(
     onSearchQueryChange: (String) -> Unit,
     onOpenSection: (SettingsSection) -> Unit,
 ) {
-    val nf = remember { NumberFormat.getIntegerInstance(Locale("ru", "RU")) }
+    val nf = remember { NumberFormat.getIntegerInstance(Locale.forLanguageTag("ru-RU")) }
     val q = searchQuery.trim().lowercase()
     fun matches(vararg keywords: String): Boolean {
         if (q.isEmpty()) return true

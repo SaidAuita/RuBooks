@@ -123,7 +123,7 @@ fun LibrarySettingsSubScreen(
     onDeleteCoversDb: () -> Unit,
     onReloadCatalog: () -> Unit,
 ) {
-    val nf = remember { NumberFormat.getIntegerInstance(Locale("ru", "RU")) }
+    val nf = remember { NumberFormat.getIntegerInstance(Locale.forLanguageTag("ru-RU")) }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -1330,7 +1330,7 @@ fun AboutSettingsSubScreen(
     onSaveDeveloperApkSmbConfig: (useSmb: Boolean, uncPath: String, username: String, password: String, anonymous: Boolean) -> Unit = { _, _, _, _, _ -> },
     onTestDeveloperApkSmbFolder: (uncPath: String, username: String, password: String, anonymous: Boolean, onResult: (Boolean, String) -> Unit) -> Unit = { _, _, _, _, cb -> cb(false, "Недоступно") },
 ) {
-    val nf = remember { NumberFormat.getIntegerInstance(Locale("ru", "RU")) }
+    val nf = remember { NumberFormat.getIntegerInstance(Locale.forLanguageTag("ru-RU")) }
     val uriHandler = LocalUriHandler.current
     val githubUrl = "https://github.com/SaidAuita/RuBooks"
     var devTapCount by remember { mutableIntStateOf(0) }
