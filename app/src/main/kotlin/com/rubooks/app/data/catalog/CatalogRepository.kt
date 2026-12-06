@@ -72,6 +72,8 @@ class CatalogRepository(private val context: Context) {
     @Volatile
     private var coversDbIds: Set<String> = emptySet()
     @Volatile
+    private var coversSchemaV2: Boolean = false
+    @Volatile
     private var preferredCoversQuality: CoversQualityPreset = CoversQualityPreset.STANDARD
     @Volatile
     private var coversMaxPx: Int = 0
@@ -86,6 +88,7 @@ class CatalogRepository(private val context: Context) {
         coversDb = null
         activeCoversDbFile = null
         coversDbIds = emptySet()
+        coversSchemaV2 = false
         coversMaxPx = 0
         coversQuality = 0
         coversBuiltAt = ""
@@ -163,12 +166,15 @@ class CatalogRepository(private val context: Context) {
                 null,
                 SQLiteDatabase.OPEN_READONLY or SQLiteDatabase.NO_LOCALIZED_COLLATORS,
             )
-            if (!checkTableExists(opened, "covers")) {
+            val isV2 = checkTableExists(opened, "cover_map") && checkTableExists(opened, "cover_blobs")
+            val isV1 = !isV2 && checkTableExists(opened, "covers")
+            if (!isV2 && !isV1) {
                 opened.close()
                 return null
             }
-            val idSet = HashSet<String>(32_000)
-            opened.rawQuery("SELECT topic_id FROM covers", null).use { c ->
+            val idSet = HashSet<String>(64_000)
+            val idsSql = if (isV2) "SELECT topic_id FROM cover_map" else "SELECT topic_id FROM covers"
+            opened.rawQuery(idsSql, null).use { c ->
                 while (c.moveToNext()) {
                     idSet.add(c.getString(0))
                 }
@@ -200,6 +206,7 @@ class CatalogRepository(private val context: Context) {
             coversQuality = metaQuality
             coversBuiltAt = metaBuiltAt
             coversDbIds = idSet
+            coversSchemaV2 = isV2
             activeCoversDbFile = file
             coversDb = opened
             coversCacheSeq.incrementAndGet()
@@ -212,11 +219,13 @@ class CatalogRepository(private val context: Context) {
 
     fun getCoverBytes(topicId: String): ByteArray? = synchronized(coversMutex) {
         val database = ensureCoversOpenLocked() ?: return null
+        val sql = if (coversSchemaV2) {
+            "SELECT b.webp FROM cover_map m JOIN cover_blobs b ON b.blob_id = m.blob_id WHERE m.topic_id = ? LIMIT 1"
+        } else {
+            "SELECT webp FROM covers WHERE topic_id = ? LIMIT 1"
+        }
         return runCatching {
-            database.rawQuery(
-                "SELECT webp FROM covers WHERE topic_id = ? LIMIT 1",
-                arrayOf(topicId),
-            ).use { c ->
+            database.rawQuery(sql, arrayOf(topicId)).use { c ->
                 if (c.moveToFirst()) c.getBlob(0) else null
             }
         }.getOrNull()
@@ -498,11 +507,12 @@ class CatalogRepository(private val context: Context) {
                 SQLiteDatabase.OPEN_READONLY or SQLiteDatabase.NO_LOCALIZED_COLLATORS,
             )
             val valid = try {
-                checkTableExists(testDb, "covers")
+                (checkTableExists(testDb, "cover_map") && checkTableExists(testDb, "cover_blobs")) ||
+                    checkTableExists(testDb, "covers")
             } finally {
                 testDb.close()
             }
-            require(valid) { "В файле нет таблицы covers" }
+            require(valid) { "В файле нет таблиц обложек (cover_map / covers)" }
 
             val destFile = File(catalogDir(), "covers.db")
             val altInternal = File(catalogDir(), CoversQualityPreset.HIGH_RES.assetFileName)
@@ -763,8 +773,11 @@ class CatalogRepository(private val context: Context) {
                 deltaFile.absolutePath,
                 null,
                 SQLiteDatabase.OPEN_READONLY or SQLiteDatabase.NO_LOCALIZED_COLLATORS,
-            ).use { checkTableExists(it, "covers") }
-            require(valid) { "В патче обложек нет таблицы covers" }
+            ).use {
+                (checkTableExists(it, "cover_map") && checkTableExists(it, "cover_blobs")) ||
+                    checkTableExists(it, "covers")
+            }
+            require(valid) { "В патче обложек нет таблиц cover_map / covers" }
 
             synchronized(coversMutex) {
                 val existing = ensureCoversOpenLocked()
@@ -801,13 +814,47 @@ class CatalogRepository(private val context: Context) {
                     rw.execSQL("ATTACH DATABASE ? AS delta_cov", arrayOf(deltaFile.absolutePath))
                     rw.beginTransaction()
                     try {
-                        rw.execSQL(
-                            "INSERT OR REPLACE INTO main.covers(topic_id, webp) SELECT topic_id, webp FROM delta_cov.covers",
-                        )
+                        val mainIsV2 = checkTableExists(rw, "cover_map") && checkTableExists(rw, "cover_blobs")
+                        val deltaIsV2 = hasTableInAttached(rw, "delta_cov", "cover_map") &&
+                            hasTableInAttached(rw, "delta_cov", "cover_blobs")
+                        val deltaSelectSql = if (deltaIsV2) {
+                            "SELECT m.topic_id, b.webp FROM delta_cov.cover_map m JOIN delta_cov.cover_blobs b ON b.blob_id = m.blob_id"
+                        } else {
+                            "SELECT topic_id, webp FROM delta_cov.covers"
+                        }
+
+                        if (mainIsV2) {
+                            val insBlob = rw.compileStatement("INSERT INTO main.cover_blobs(webp) VALUES (?)")
+                            val insMap = rw.compileStatement("INSERT OR REPLACE INTO main.cover_map(topic_id, blob_id) VALUES (?, ?)")
+                            try {
+                                rw.rawQuery(deltaSelectSql, null).use { c ->
+                                    while (c.moveToNext()) {
+                                        val tid = c.getString(0) ?: continue
+                                        val blob = c.getBlob(1) ?: continue
+                                        insBlob.clearBindings()
+                                        insBlob.bindBlob(1, blob)
+                                        val newBlobId = insBlob.executeInsert()
+                                        if (newBlobId >= 0L) {
+                                            insMap.clearBindings()
+                                            insMap.bindString(1, tid)
+                                            insMap.bindLong(2, newBlobId)
+                                            insMap.executeInsert()
+                                        }
+                                    }
+                                }
+                            } finally {
+                                runCatching { insBlob.close() }
+                                runCatching { insMap.close() }
+                            }
+                        } else {
+                            rw.execSQL("INSERT OR REPLACE INTO main.covers(topic_id, webp) $deltaSelectSql")
+                        }
+
                         rw.execSQL(
                             "CREATE TABLE IF NOT EXISTS main.covers_meta (key TEXT PRIMARY KEY NOT NULL, value TEXT NOT NULL)",
                         )
-                        val count = rw.rawQuery("SELECT COUNT(*) FROM main.covers", null)
+                        val countSql = if (mainIsV2) "SELECT COUNT(*) FROM main.cover_map" else "SELECT COUNT(*) FROM main.covers"
+                        val count = rw.rawQuery(countSql, null)
                             .use { c -> if (c.moveToFirst()) c.getInt(0) else 0 }
                         rw.execSQL(
                             "INSERT OR REPLACE INTO main.covers_meta(key, value) VALUES ('count', ?)",
@@ -872,20 +919,49 @@ class CatalogRepository(private val context: Context) {
 
                 val rw = SQLiteDatabase.openOrCreateDatabase(internalDest, null)
                 var newTotalCount = 0
+                var finalIsV2 = false
                 try {
                     rw.beginTransaction()
                     try {
-                        rw.execSQL("CREATE TABLE IF NOT EXISTS covers (topic_id TEXT PRIMARY KEY NOT NULL, webp BLOB NOT NULL)")
+                        val hasV1 = checkTableExists(rw, "covers")
+                        val hasV2 = checkTableExists(rw, "cover_map") && checkTableExists(rw, "cover_blobs")
+                        finalIsV2 = hasV2 || !hasV1
                         rw.execSQL("CREATE TABLE IF NOT EXISTS covers_meta (key TEXT PRIMARY KEY NOT NULL, value TEXT NOT NULL)")
-                        rw.execSQL(
-                            "INSERT OR IGNORE INTO covers(topic_id, webp) VALUES (?, ?)",
-                            arrayOf<Any>(cleanId, webpBytes),
-                        )
-                        newTotalCount = if (prevIds.isNotEmpty()) {
-                            prevIds.size + 1
+                        if (finalIsV2) {
+                            rw.execSQL("CREATE TABLE IF NOT EXISTS cover_blobs (blob_id INTEGER PRIMARY KEY, webp BLOB NOT NULL)")
+                            rw.execSQL("CREATE TABLE IF NOT EXISTS cover_map (topic_id TEXT PRIMARY KEY NOT NULL, blob_id INTEGER NOT NULL) WITHOUT ROWID")
+                            val insBlob = rw.compileStatement("INSERT INTO cover_blobs(webp) VALUES (?)")
+                            val insMap = rw.compileStatement("INSERT OR IGNORE INTO cover_map(topic_id, blob_id) VALUES (?, ?)")
+                            try {
+                                insBlob.bindBlob(1, webpBytes)
+                                val bid = insBlob.executeInsert()
+                                if (bid >= 0L) {
+                                    insMap.bindString(1, cleanId)
+                                    insMap.bindLong(2, bid)
+                                    insMap.executeInsert()
+                                }
+                            } finally {
+                                runCatching { insBlob.close() }
+                                runCatching { insMap.close() }
+                            }
+                            newTotalCount = if (prevIds.isNotEmpty()) {
+                                prevIds.size + 1
+                            } else {
+                                rw.rawQuery("SELECT COUNT(*) FROM cover_map", null)
+                                    .use { c -> if (c.moveToFirst()) c.getInt(0) else 0 }
+                            }
+                            rw.execSQL("INSERT OR REPLACE INTO covers_meta(key, value) VALUES ('schema_version', '2')")
                         } else {
-                            rw.rawQuery("SELECT COUNT(*) FROM covers", null)
-                                .use { c -> if (c.moveToFirst()) c.getInt(0) else 0 }
+                            rw.execSQL(
+                                "INSERT OR IGNORE INTO covers(topic_id, webp) VALUES (?, ?)",
+                                arrayOf<Any>(cleanId, webpBytes),
+                            )
+                            newTotalCount = if (prevIds.isNotEmpty()) {
+                                prevIds.size + 1
+                            } else {
+                                rw.rawQuery("SELECT COUNT(*) FROM covers", null)
+                                    .use { c -> if (c.moveToFirst()) c.getInt(0) else 0 }
+                            }
                         }
                         rw.execSQL(
                             "INSERT OR REPLACE INTO covers_meta(key, value) VALUES ('count', ?)",
@@ -915,6 +991,7 @@ class CatalogRepository(private val context: Context) {
                     coversQuality = if (prevQuality > 0) prevQuality else 35
                     coversBuiltAt = prevBuiltAt
                     coversDbIds = updatedIds
+                    coversSchemaV2 = finalIsV2
                     activeCoversDbFile = internalDest
                     coversDb = reopened
                 } else {

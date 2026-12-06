@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt_mod
+import hashlib
 import json
 import re
 import shutil
@@ -144,15 +145,59 @@ def _extract_four_digit_year(raw_title: str, description: str, registered: str, 
     return ""
 
 
+def _flatten_to_rgb(img: Image.Image) -> Image.Image:
+    if img.mode == "RGB":
+        return img
+    if img.mode in ("RGBA", "LA") or (img.mode == "P" and "transparency" in img.info):
+        rgba = img.convert("RGBA")
+        bg = Image.new("RGB", rgba.size, (255, 255, 255))
+        bg.paste(rgba, mask=rgba.split()[3])
+        return bg
+    return img.convert("RGB")
+
+
+def _is_webp_with_alpha(blob: bytes) -> bool:
+    return len(blob) >= 21 and blob[12:16] == b"VP8X" and (blob[20] & 0x10) != 0
+
+
+def _load_reusable_rgb_webp_blobs(existing_db: Path, max_px: int, quality: int) -> dict[str, bytes]:
+    if not existing_db.is_file():
+        return {}
+    out: dict[str, bytes] = {}
+    try:
+        con = sqlite3.connect(f"file:{existing_db}?mode=ro", uri=True)
+        try:
+            tables = {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+            if "covers_meta" in tables:
+                meta = dict(con.execute("SELECT key, value FROM covers_meta").fetchall())
+                if int(meta.get("max_px") or 0) != max_px or int(meta.get("quality") or 0) != quality:
+                    return {}
+            if "cover_map" in tables and "cover_blobs" in tables:
+                sql = "SELECT m.topic_id, b.webp FROM cover_map m JOIN cover_blobs b ON b.blob_id = m.blob_id"
+            elif "covers" in tables:
+                sql = "SELECT topic_id, webp FROM covers"
+            else:
+                return {}
+            for tid, blob in con.execute(sql).fetchall():
+                if tid and blob:
+                    b = bytes(blob)
+                    if not _is_webp_with_alpha(b):
+                        out[str(tid)] = b
+        finally:
+            con.close()
+    except Exception:
+        return {}
+    return out
+
+
 def compress_to_webp_bytes(src_path: Path, max_px: int = 240, quality: int = 10) -> tuple[str, bytes] | None:
     topic_id = src_path.stem
     try:
         with Image.open(src_path) as img:
-            if img.mode not in ("RGB", "RGBA"):
-                img = img.convert("RGB")
-            img.thumbnail((max_px, max_px), Image.Resampling.LANCZOS)
+            rgb = _flatten_to_rgb(img)
+            rgb.thumbnail((max_px, max_px), Image.Resampling.LANCZOS)
             buf = BytesIO()
-            img.save(buf, "WEBP", quality=quality, method=6)
+            rgb.save(buf, "WEBP", quality=quality, method=6)
             data = buf.getvalue()
             if not data:
                 return None
@@ -167,60 +212,83 @@ def build_covers_db(
     out_path: Path = OUT_COVERS_DB,
     page_size: int | None = None,
 ) -> tuple[int, int, float]:
+    reusable = _load_reusable_rgb_webp_blobs(out_path, max_px=max_px, quality=quality)
     tmp_db = out_path.with_suffix(".tmp.db")
-    for p in (tmp_db, out_path):
-        if p.exists():
-            p.unlink()
+    if tmp_db.exists():
+        tmp_db.unlink()
 
-    effective_page_size = page_size or (16384 if max_px >= 360 else 8192)
+    effective_page_size = page_size or 1024
     src_files = [
         p for p in SRC_COVERS.iterdir()
         if p.is_file() and not p.name.startswith(".") and p.suffix.lower() in (".jpg", ".jpeg", ".png", ".webp", ".gif")
     ]
     src_files.sort(key=lambda p: p.name)
 
-    conn = sqlite3.connect(str(tmp_db))
-    ok = 0
+    to_encode: list[Path] = []
+    final_items: list[tuple[str, bytes]] = []
+    for p in src_files:
+        cached = reusable.get(p.stem)
+        if cached is not None:
+            final_items.append((p.stem, cached))
+        else:
+            to_encode.append(p)
+
     err = 0
-    worker = partial(compress_to_webp_bytes, max_px=max_px, quality=quality)
+    if to_encode:
+        worker = partial(compress_to_webp_bytes, max_px=max_px, quality=quality)
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            for item in pool.map(worker, to_encode, chunksize=32):
+                if item is None:
+                    err += 1
+                else:
+                    final_items.append(item)
+
+    final_items.sort(key=lambda x: x[0])
+    ok = len(final_items)
+
+    unique_blobs: list[tuple[int, bytes]] = []
+    hash_to_bid: dict[bytes, int] = {}
+    map_rows: list[tuple[str, int]] = []
+    for tid, blob in final_items:
+        h = hashlib.sha256(blob).digest()
+        bid = hash_to_bid.get(h)
+        if bid is None:
+            bid = len(unique_blobs)
+            hash_to_bid[h] = bid
+            unique_blobs.append((bid, blob))
+        map_rows.append((tid, bid))
+
+    conn = sqlite3.connect(str(tmp_db))
     try:
         conn.executescript(
             f"""
             PRAGMA page_size = {effective_page_size};
             PRAGMA journal_mode = OFF;
             PRAGMA synchronous = OFF;
-            CREATE TABLE covers (
-                topic_id TEXT PRIMARY KEY NOT NULL,
+            CREATE TABLE cover_blobs (
+                blob_id INTEGER PRIMARY KEY,
                 webp BLOB NOT NULL
             );
+            CREATE TABLE cover_map (
+                topic_id TEXT PRIMARY KEY NOT NULL,
+                blob_id INTEGER NOT NULL
+            ) WITHOUT ROWID;
             CREATE TABLE covers_meta (
                 key TEXT PRIMARY KEY NOT NULL,
                 value TEXT NOT NULL
             );
             """
         )
-
-        batch: list[tuple[str, bytes]] = []
-        with ThreadPoolExecutor(max_workers=8) as pool:
-            for item in pool.map(worker, src_files, chunksize=32):
-                if item is None:
-                    err += 1
-                    continue
-                batch.append(item)
-                ok += 1
-                if len(batch) >= 1000:
-                    conn.executemany("INSERT OR REPLACE INTO covers(topic_id, webp) VALUES (?, ?)", batch)
-                    conn.commit()
-                    batch.clear()
-        if batch:
-            conn.executemany("INSERT OR REPLACE INTO covers(topic_id, webp) VALUES (?, ?)", batch)
-            conn.commit()
+        conn.executemany("INSERT INTO cover_blobs(blob_id, webp) VALUES (?, ?)", unique_blobs)
+        conn.executemany("INSERT INTO cover_map(topic_id, blob_id) VALUES (?, ?)", map_rows)
 
         built_at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         conn.executemany(
             "INSERT OR REPLACE INTO covers_meta(key, value) VALUES (?, ?)",
             [
+                ("schema_version", "2"),
                 ("count", str(ok)),
+                ("unique_blobs", str(len(unique_blobs))),
                 ("quality", str(quality)),
                 ("max_px", str(max_px)),
                 ("format", "webp"),
@@ -234,6 +302,8 @@ def build_covers_db(
     finally:
         conn.close()
 
+    if out_path.exists():
+        out_path.unlink()
     shutil.move(str(tmp_db), str(out_path))
     mb = out_path.stat().st_size / (1024 * 1024)
     return ok, err, mb
@@ -245,7 +315,9 @@ def _read_existing_covers_count(covers_db: Path) -> int:
     try:
         c = sqlite3.connect(f"file:{covers_db}?mode=ro", uri=True)
         try:
-            return int(c.execute("SELECT COUNT(*) FROM covers").fetchone()[0])
+            tables = {r[0] for r in c.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+            tbl = "cover_map" if "cover_map" in tables else "covers"
+            return int(c.execute(f"SELECT COUNT(*) FROM {tbl}").fetchone()[0])
         finally:
             c.close()
     except Exception:

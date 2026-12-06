@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import re
 import shutil
@@ -150,15 +151,25 @@ def detect_default_catalog_dir() -> Path:
     return Path(r"w:\_CODE_BIG\Audiobook_base\catalog")
 
 
+def _flatten_to_rgb(img: Image.Image) -> Image.Image:
+    if img.mode == "RGB":
+        return img
+    if img.mode in ("RGBA", "LA") or (img.mode == "P" and "transparency" in img.info):
+        rgba = img.convert("RGBA")
+        bg = Image.new("RGB", rgba.size, (255, 255, 255))
+        bg.paste(rgba, mask=rgba.split()[3])
+        return bg
+    return img.convert("RGB")
+
+
 def compress_to_webp_bytes(src_path: Path, max_px: int, quality: int) -> tuple[str, bytes] | None:
     topic_id = src_path.stem
     try:
         with Image.open(src_path) as img:
-            if img.mode not in ("RGB", "RGBA"):
-                img = img.convert("RGB")
-            img.thumbnail((max_px, max_px), Image.Resampling.LANCZOS)
+            rgb = _flatten_to_rgb(img)
+            rgb.thumbnail((max_px, max_px), Image.Resampling.LANCZOS)
             buf = BytesIO()
-            img.save(buf, "WEBP", quality=quality, method=6)
+            rgb.save(buf, "WEBP", quality=quality, method=6)
             data = buf.getvalue()
             return (topic_id, data) if data else None
     except Exception:
@@ -178,46 +189,58 @@ def build_covers_delta_db(
         if p.exists():
             p.unlink()
 
-    page_size = 16384 if max_px >= 360 else 8192
+    encoded_items: list[tuple[str, bytes]] = []
+    if cover_files:
+        worker = partial(compress_to_webp_bytes, max_px=max_px, quality=quality)
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            for item in pool.map(worker, sorted(cover_files, key=lambda p: p.name), chunksize=32):
+                if item is not None:
+                    encoded_items.append(item)
+
+    unique_blobs: list[tuple[int, bytes]] = []
+    hash_to_bid: dict[bytes, int] = {}
+    map_rows: list[tuple[str, int]] = []
+    for tid, blob in encoded_items:
+        h = hashlib.sha256(blob).digest()
+        bid = hash_to_bid.get(h)
+        if bid is None:
+            bid = len(unique_blobs)
+            hash_to_bid[h] = bid
+            unique_blobs.append((bid, blob))
+        map_rows.append((tid, bid))
+
+    ok = len(map_rows)
     conn = sqlite3.connect(str(tmp_db))
-    ok = 0
     try:
         conn.executescript(
-            f"""
-            PRAGMA page_size = {page_size};
+            """
+            PRAGMA page_size = 1024;
             PRAGMA journal_mode = OFF;
             PRAGMA synchronous = OFF;
-            CREATE TABLE covers (
-                topic_id TEXT PRIMARY KEY NOT NULL,
+            CREATE TABLE cover_blobs (
+                blob_id INTEGER PRIMARY KEY,
                 webp BLOB NOT NULL
             );
+            CREATE TABLE cover_map (
+                topic_id TEXT PRIMARY KEY NOT NULL,
+                blob_id INTEGER NOT NULL
+            ) WITHOUT ROWID;
             CREATE TABLE covers_meta (
                 key TEXT PRIMARY KEY NOT NULL,
                 value TEXT NOT NULL
             );
             """
         )
-        if cover_files:
-            worker = partial(compress_to_webp_bytes, max_px=max_px, quality=quality)
-            batch: list[tuple[str, bytes]] = []
-            with ThreadPoolExecutor(max_workers=8) as pool:
-                for item in pool.map(worker, sorted(cover_files, key=lambda p: p.name), chunksize=32):
-                    if item is None:
-                        continue
-                    batch.append(item)
-                    ok += 1
-                    if len(batch) >= 500:
-                        conn.executemany("INSERT OR REPLACE INTO covers(topic_id, webp) VALUES (?, ?)", batch)
-                        conn.commit()
-                        batch.clear()
-            if batch:
-                conn.executemany("INSERT OR REPLACE INTO covers(topic_id, webp) VALUES (?, ?)", batch)
-                conn.commit()
+        if unique_blobs:
+            conn.executemany("INSERT INTO cover_blobs(blob_id, webp) VALUES (?, ?)", unique_blobs)
+            conn.executemany("INSERT INTO cover_map(topic_id, blob_id) VALUES (?, ?)", map_rows)
 
         conn.executemany(
             "INSERT OR REPLACE INTO covers_meta(key, value) VALUES (?, ?)",
             [
+                ("schema_version", "2"),
                 ("count", str(ok)),
+                ("unique_blobs", str(len(unique_blobs))),
                 ("quality", str(quality)),
                 ("max_px", str(max_px)),
                 ("format", "webp"),
@@ -459,13 +482,17 @@ def merge_sqlite_dbs(
         else:
             dst.executescript(
                 """
-                PRAGMA page_size = 16384;
+                PRAGMA page_size = 1024;
                 PRAGMA journal_mode = OFF;
                 PRAGMA synchronous = OFF;
-                CREATE TABLE covers (
-                    topic_id TEXT PRIMARY KEY NOT NULL,
+                CREATE TABLE cover_blobs (
+                    blob_id INTEGER PRIMARY KEY,
                     webp BLOB NOT NULL
                 );
+                CREATE TABLE cover_map (
+                    topic_id TEXT PRIMARY KEY NOT NULL,
+                    blob_id INTEGER NOT NULL
+                ) WITHOUT ROWID;
                 CREATE TABLE covers_meta (
                     key TEXT PRIMARY KEY NOT NULL,
                     value TEXT NOT NULL
@@ -473,15 +500,46 @@ def merge_sqlite_dbs(
                 """
             )
             meta_copy: dict[str, str] = {}
+            merged_by_tid: dict[str, bytes] = {}
             for p in source_paths:
-                dst.execute("ATTACH DATABASE ? AS part", (str(p),))
-                dst.execute("INSERT OR REPLACE INTO main.covers SELECT topic_id, webp FROM part.covers")
-                for k, v in dst.execute("SELECT key, value FROM part.covers_meta").fetchall():
-                    meta_copy[k] = v
-                dst.commit()
-                dst.execute("DETACH DATABASE part")
-            count = dst.execute("SELECT COUNT(*) FROM covers").fetchone()[0]
+                pconn = sqlite3.connect(f"file:{p}?mode=ro", uri=True)
+                try:
+                    ptables = {r[0] for r in pconn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+                    if "cover_map" in ptables and "cover_blobs" in ptables:
+                        rows_cov = pconn.execute("SELECT m.topic_id, b.webp FROM cover_map m JOIN cover_blobs b ON b.blob_id = m.blob_id").fetchall()
+                    elif "covers" in ptables:
+                        rows_cov = pconn.execute("SELECT topic_id, webp FROM covers").fetchall()
+                    else:
+                        rows_cov = []
+                    for tid_c, wb in rows_cov:
+                        if tid_c and wb:
+                            merged_by_tid[str(tid_c)] = bytes(wb)
+                    if "covers_meta" in ptables:
+                        for k, v in pconn.execute("SELECT key, value FROM covers_meta").fetchall():
+                            meta_copy[str(k)] = str(v)
+                finally:
+                    pconn.close()
+
+            unique_blobs: list[tuple[int, bytes]] = []
+            hash_to_bid: dict[bytes, int] = {}
+            map_rows: list[tuple[str, int]] = []
+            for tid_c in sorted(merged_by_tid):
+                blob = merged_by_tid[tid_c]
+                h = hashlib.sha256(blob).digest()
+                bid = hash_to_bid.get(h)
+                if bid is None:
+                    bid = len(unique_blobs)
+                    hash_to_bid[h] = bid
+                    unique_blobs.append((bid, blob))
+                map_rows.append((tid_c, bid))
+
+            if unique_blobs:
+                dst.executemany("INSERT INTO cover_blobs(blob_id, webp) VALUES (?, ?)", unique_blobs)
+                dst.executemany("INSERT INTO cover_map(topic_id, blob_id) VALUES (?, ?)", map_rows)
+            count = len(map_rows)
+            meta_copy["schema_version"] = "2"
             meta_copy["count"] = str(count)
+            meta_copy["unique_blobs"] = str(len(unique_blobs))
             meta_copy["built_at"] = built_at
             dst.executemany(
                 "INSERT OR REPLACE INTO covers_meta(key, value) VALUES (?, ?)",
@@ -610,7 +668,9 @@ def build_monthly_patch(
                 try:
                     prev_cov = sqlite3.connect(f"file:{existing_cov_db}?mode=ro", uri=True)
                     try:
-                        existing_cov_tids = [r[0] for r in prev_cov.execute("SELECT topic_id FROM covers").fetchall()]
+                        ptables = {r[0] for r in prev_cov.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+                        cov_tbl = "cover_map" if "cover_map" in ptables else "covers"
+                        existing_cov_tids = [r[0] for r in prev_cov.execute(f"SELECT topic_id FROM {cov_tbl}").fetchall()]
                     finally:
                         prev_cov.close()
                     seen_cover_paths = {p.resolve() for p in changed_cover_files}
