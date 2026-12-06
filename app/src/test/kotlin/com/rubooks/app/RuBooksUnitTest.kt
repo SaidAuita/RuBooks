@@ -3723,4 +3723,68 @@ class RuBooksUnitTest {
             ),
         )
     }
+
+    @Test
+    fun `smbWatchClient buildPoolKey differentiates password changes without leaking plaintext`() {
+        val base = SmbWatchConfig(
+            host = "192.168.1.30",
+            share = "Audiobooks",
+            username = "reader",
+            password = "super_secret_password_1",
+        )
+        val rotated = base.copy(password = "super_secret_password_2")
+        val anon = base.copy(anonymous = true)
+
+        val keyBase = SmbWatchClient.buildPoolKey(base)
+        val keyRotated = SmbWatchClient.buildPoolKey(rotated)
+        val keyAnon = SmbWatchClient.buildPoolKey(anon)
+
+        assertTrue(keyBase != keyRotated)
+        assertTrue(keyBase != keyAnon)
+        assertFalse(keyBase.contains("super_secret_password_1"))
+        assertFalse(keyRotated.contains("super_secret_password_2"))
+    }
+
+    @Test
+    fun `bcSecurityProvider initializes all SMB2 SMB3 and NTLM cryptographic primitives`() {
+        val provider = com.hierynomus.security.bc.BCSecurityProvider()
+        assertNotNull(provider.getDigest("MD4"))
+        assertNotNull(provider.getDigest("MD5"))
+        assertNotNull(provider.getDigest("SHA256"))
+        assertNotNull(provider.getDigest("SHA-512"))
+        assertNotNull(provider.getMac("HMACMD5"))
+        assertNotNull(provider.getMac("HMACSHA256"))
+        assertNotNull(provider.getMac("AESCMAC"))
+        assertNotNull(provider.getCipher("DES/ECB/NoPadding"))
+        assertNotNull(provider.getCipher("RC4"))
+        assertNotNull(provider.getAEADBlockCipher("AES/GCM/NoPadding"))
+        assertNotNull(provider.getAEADBlockCipher("AES/CCM/NoPadding"))
+    }
+
+    @Test
+    fun `bookProgressHelper shouldPersistPeriodically triggers once every 5s wall-clock regardless of speed`() {
+        assertFalse(BookProgressHelper.shouldPersistPeriodically(isPlaying = false, nowElapsedMs = 10_000L, lastPersistedElapsedMs = 0L))
+        assertFalse(BookProgressHelper.shouldPersistPeriodically(isPlaying = true, nowElapsedMs = 4_900L, lastPersistedElapsedMs = 0L))
+        assertTrue(BookProgressHelper.shouldPersistPeriodically(isPlaying = true, nowElapsedMs = 5_000L, lastPersistedElapsedMs = 0L))
+        // 500ms later within the same second window -> must NOT fire a duplicate DB write
+        assertFalse(BookProgressHelper.shouldPersistPeriodically(isPlaying = true, nowElapsedMs = 5_500L, lastPersistedElapsedMs = 5_000L))
+        // Next 5s elapsed window fires reliably even if audio speed is 1.75x or 2.0x
+        assertTrue(BookProgressHelper.shouldPersistPeriodically(isPlaying = true, nowElapsedMs = 10_050L, lastPersistedElapsedMs = 5_000L))
+    }
+
+    @Test
+    fun `resolveManagedServerSmbConfig falls back to primary username when smbUsername is blank`() = runTest {
+        val repo = newTestSettingsRepository()
+        val rawProfile = com.rubooks.app.data.torrents.ManagedServerProfile(
+            id = "tsm_1",
+            name = "NAS",
+            host = "192.168.1.30",
+            username = "main_admin",
+            smbShareUnc = "\\\\192.168.1.30\\Audiobooks",
+            smbUsername = "",
+        )
+        val cfg = repo.resolveManagedServerSmbConfig(rawProfile)
+        assertNotNull(cfg)
+        assertEquals("main_admin", cfg?.username)
+    }
 }
