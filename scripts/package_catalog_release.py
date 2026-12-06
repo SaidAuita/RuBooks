@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt_mod
+import json
 import re
 import shutil
 import sqlite3
@@ -26,6 +27,7 @@ SRC_COVERS = SRC_DIR_DEFAULT / "covers"
 OUT_CATALOG_DB = OUT_DIR / "rubooks_catalog.db"
 OUT_COVERS_DB = OUT_DIR / "covers.db"
 OUT_COVERS_400Q25_DB = OUT_DIR / "covers_400q25.db"
+MIRROR_RELEASES_DIR = Path(r"Z:\0\RuBooks\releases")
 
 DURATION_TIME_RE = re.compile(r"\b\d{1,4}:\d{2}(?::\d{2})?\b")
 MAGNET_DN_RE = re.compile(r"&dn=[^&]*", re.IGNORECASE)
@@ -522,6 +524,47 @@ def build_catalog_db(covers_count: int, base_epoch: str = "") -> dict[str, int |
     }
 
 
+def _write_base_manifest_and_mirror(out_dir: Path, changed_files: list[Path]) -> None:
+    files_meta: dict[str, dict] = {}
+    for fname, mtable in (
+        ("rubooks_catalog.db", "catalog_meta"),
+        ("covers.db", "covers_meta"),
+        ("covers_400q25.db", "covers_meta"),
+    ):
+        fpath = out_dir / fname
+        if fpath.is_file():
+            meta: dict[str, str] = {}
+            try:
+                c = sqlite3.connect(f"file:{fpath}?mode=ro", uri=True)
+                try:
+                    if c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (mtable,)).fetchone():
+                        meta = dict(c.execute(f"SELECT key, value FROM {mtable}").fetchall())
+                finally:
+                    c.close()
+            except Exception:
+                pass
+            files_meta[fname] = {"size_bytes": fpath.stat().st_size, "meta": meta}
+
+    cat_meta = files_meta.get("rubooks_catalog.db", {}).get("meta", {})
+    manifest = {
+        "schema": 1,
+        "tag_name": "BASE",
+        "base_epoch": cat_meta.get("base_epoch", ""),
+        "built_at": cat_meta.get("built_at", ""),
+        "updated_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "files": files_meta,
+    }
+    manifest_path = out_dir / "base_manifest.json"
+    manifest_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    if MIRROR_RELEASES_DIR.drive and Path(f"{MIRROR_RELEASES_DIR.drive}\\").exists():
+        MIRROR_RELEASES_DIR.mkdir(parents=True, exist_ok=True)
+        for f in [*changed_files, manifest_path]:
+            if f.is_file() and f.resolve().parent != MIRROR_RELEASES_DIR.resolve():
+                shutil.copy2(f, MIRROR_RELEASES_DIR / f.name)
+                print(f"Mirrored to SMB share: {MIRROR_RELEASES_DIR / f.name}")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Package RuBooks catalog (Schema v2) and covers databases")
     parser.add_argument(
@@ -573,25 +616,31 @@ def main() -> None:
     if args.only_covers_400q25:
         print("Packaging covers_400q25.db (WebP 400px q=25)...")
         ok, err, covers_mb = build_covers_db(max_px=400, quality=25, out_path=OUT_COVERS_400Q25_DB)
+        _write_base_manifest_and_mirror(OUT_DIR, [OUT_COVERS_400Q25_DB])
         dt = time.monotonic() - t0
         print(f"covers_400q25.db ready: count={ok}, errors={err}, size={covers_mb:.2f} MB (time {dt:.1f}s)")
         return
 
+    rebuilt_files: list[Path] = []
     if args.only_catalog:
         ok = _read_existing_covers_count(OUT_COVERS_DB)
         print(f"Skipping covers rebuild (--only-catalog, existing covers.db count={ok}).")
     else:
         print("Packaging covers.db (WebP 240px q=10)...")
         ok, err, covers_mb = build_covers_db(max_px=240, quality=10, out_path=OUT_COVERS_DB)
+        rebuilt_files.append(OUT_COVERS_DB)
         print(f"covers.db ready: count={ok}, errors={err}, size={covers_mb:.2f} MB")
 
         if args.with_400q25:
             print("Packaging covers_400q25.db (WebP 400px q=25)...")
             ok2, err2, covers2_mb = build_covers_db(max_px=400, quality=25, out_path=OUT_COVERS_400Q25_DB)
+            rebuilt_files.append(OUT_COVERS_400Q25_DB)
             print(f"covers_400q25.db ready: count={ok2}, errors={err2}, size={covers2_mb:.2f} MB")
 
     print("Packaging rubooks_catalog.db (Schema v2: vertical split + zlib descriptions)...")
     stats = build_catalog_db(ok, base_epoch=args.epoch)
+    rebuilt_files.append(OUT_CATALOG_DB)
+    _write_base_manifest_and_mirror(OUT_DIR, rebuilt_files)
     try:
         from build_monthly_update import init_watermark_from_catalog
         wm_cnt = init_watermark_from_catalog(SRC_DB.parent, SRC_DB.parent / "export_watermark.db")

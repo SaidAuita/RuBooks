@@ -3826,4 +3826,47 @@ class RuBooksUnitTest {
         assertFalse("часть" in tokens)
         assertFalse("литвинов" in tokens)
     }
+
+    @Test
+    fun `remoteCatalogReleaseInfo smart 1-click comparison detects schema v2 base and covers updates`() {
+        assertEquals(
+            com.rubooks.app.data.model.CatalogMirrorMode.LOCAL_SMB,
+            com.rubooks.app.data.model.CatalogMirrorMode.fromId("smb"),
+        )
+        val localV1 = com.rubooks.app.data.model.CatalogStats(
+            dbPath = "/data/user/0/com.rubooks.app/files/catalog/rubooks_catalog.db",
+            totalBooks = 104073,
+            coversDbCount = 75937,
+            coversMaxPx = 240,
+            builtAt = "2026-12-02T04:29:23Z",
+            coversBuiltAt = "2026-12-02T04:22:37Z",
+            baseEpoch = "2026-12",
+            schemaVersion = 1,
+        )
+        val remoteSmbV2 = com.rubooks.app.data.model.RemoteCatalogReleaseInfo(
+            tagName = "SMB (server)",
+            catalogUrl = "smb-release://0\\RuBooks\\releases\\rubooks_catalog.db",
+            catalogSizeBytes = 303_357_952L,
+            coversUrl = "smb-release://0\\RuBooks\\releases\\covers.db",
+            coversSizeBytes = 383_270_912L,
+            baseEpoch = "2026-12",
+            remoteSchemaVersion = 2,
+            remoteCatalogBuiltAt = "2026-12-06T12:07:27Z",
+            remoteCoversBuiltAt = "2026-12-02T04:22:37Z",
+            mirrorSourceLabel = "SMB Wi‑Fi",
+        )
+        // Base is newer (schema 2 > 1 and newer builtAt), while standard covers match -> only catalog downloads!
+        assertTrue(remoteSmbV2.isNewerBaseThan(localV1))
+        assertFalse(remoteSmbV2.isNewerCoversThan(localV1, com.rubooks.app.data.model.CoversQualityPreset.STANDARD))
+
+        // Once catalog is updated to v2, neither base nor covers need re-downloading
+        val localV2 = localV1.copy(schemaVersion = 2, builtAt = "2026-12-06T12:07:27Z")
+        assertFalse(remoteSmbV2.isNewerBaseThan(localV2))
+        assertFalse(remoteSmbV2.isNewerCoversThan(localV2, com.rubooks.app.data.model.CoversQualityPreset.STANDARD))
+
+        // When covers.db gets re-packaged/optimized with a newer timestamp -> 1-click updates covers!
+        val remoteNewCovers = remoteSmbV2.copy(remoteCoversBuiltAt = "2026-12-07T08:00:00Z")
+        assertFalse(remoteNewCovers.isNewerBaseThan(localV2))
+        assertTrue(remoteNewCovers.isNewerCoversThan(localV2, com.rubooks.app.data.model.CoversQualityPreset.STANDARD))
+    }
 }

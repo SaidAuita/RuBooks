@@ -7,6 +7,9 @@ import com.rubooks.app.data.model.CatalogStats
 import com.rubooks.app.data.model.CoversQualityPreset
 import com.rubooks.app.data.model.PendingCatalogPatch
 import com.rubooks.app.data.model.RemoteCatalogReleaseInfo
+import com.rubooks.app.data.settings.SettingsRepository
+import com.rubooks.app.data.settings.SmbWatchConfig
+import com.rubooks.app.data.torrent.SmbWatchClient
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
@@ -27,9 +30,12 @@ private const val UPDATES_MANIFEST_ASSET = "updates_manifest.json"
 private const val HF_DATASET_BASE_URL = "https://huggingface.co/datasets/SaidAuitaKlg/RuBooks-Catalog/resolve/main"
 private const val HF_BASE_MANIFEST_URL = "$HF_DATASET_BASE_URL/base/base_manifest.json"
 private const val HF_UPDATES_MANIFEST_URL = "$HF_DATASET_BASE_URL/updates/updates_manifest.json"
+private const val SMB_RELEASE_SCHEME = "smb-release://"
 
 class CatalogUpdater(
     private val catalogRepository: CatalogRepository,
+    private val smbWatchClient: SmbWatchClient? = null,
+    private val settingsRepository: SettingsRepository? = null,
 ) {
     private val client = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
@@ -45,19 +51,148 @@ class CatalogUpdater(
     ): Result<RemoteCatalogReleaseInfo> = withContext(Dispatchers.IO) {
         runCatching {
             when (mirrorMode) {
+                CatalogMirrorMode.LOCAL_SMB -> {
+                    val smbCfg = settingsRepository?.resolveCatalogReleasesSmbConfig(explicitSmbMode = true)
+                        ?: error("Не указан SMB-путь к папке релизов (Настройки → О приложении → Режим разработчика)")
+                    fetchFromSmb(smbCfg, localStats)
+                }
                 CatalogMirrorMode.HUGGING_FACE_ONLY -> fetchFromHuggingFace(localStats)
                 CatalogMirrorMode.GITHUB_ONLY -> fetchFromGitHub(localStats, includeHfFallback = false)
-                CatalogMirrorMode.AUTO -> runCatching {
-                    fetchFromGitHub(localStats, includeHfFallback = true)
-                }.getOrElse { ghError ->
+                CatalogMirrorMode.AUTO -> {
+                    val autoSmbCfg = settingsRepository?.resolveCatalogReleasesSmbConfig(explicitSmbMode = false)
+                    if (autoSmbCfg != null) {
+                        val smbRes = runCatching { fetchFromSmb(autoSmbCfg, localStats) }
+                        if (smbRes.isSuccess) return@runCatching smbRes.getOrThrow()
+                    }
                     runCatching {
-                        fetchFromHuggingFace(localStats)
-                    }.getOrElse { hfError ->
-                        error("Не удалось подключиться к GitHub (${ghError.message}) и Hugging Face (${hfError.message})")
+                        fetchFromGitHub(localStats, includeHfFallback = true)
+                    }.getOrElse { ghError ->
+                        runCatching {
+                            fetchFromHuggingFace(localStats)
+                        }.getOrElse { hfError ->
+                            error("Не удалось подключиться к GitHub (${ghError.message}) и Hugging Face (${hfError.message})")
+                        }
                     }
                 }
             }
         }
+    }
+
+    private suspend fun fetchFromSmb(
+        smbConfig: SmbWatchConfig,
+        localStats: CatalogStats?,
+    ): RemoteCatalogReleaseInfo {
+        val smb = smbWatchClient ?: error("SMB-клиент не инициализирован")
+        val baseEntries = smb.listFilesInDirectory(smbConfig).getOrThrow()
+        val byName = baseEntries.associateBy { it.fileName.lowercase() }
+
+        val catEntry = byName["rubooks_catalog.db"]
+        val covEntry = byName[CoversQualityPreset.STANDARD.assetFileName.lowercase()]
+        val hiEntry = byName[CoversQualityPreset.HIGH_RES.assetFileName.lowercase()]
+        val baseManifestEntry = byName["base_manifest.json"]
+
+        var baseEpoch = ""
+        var remoteSchemaVer = 1
+        var catBuiltAt = ""
+        var covBuiltAt = ""
+        var hiBuiltAt = ""
+
+        if (baseManifestEntry != null) {
+            val manifestText = smb.readTextFileFromShare(smbConfig, baseManifestEntry.relativePath).getOrNull()
+            if (!manifestText.isNullOrBlank()) {
+                runCatching {
+                    val baseObj = json.parseToJsonElement(manifestText).jsonObject
+                    baseEpoch = baseObj["base_epoch"]?.jsonPrimitive?.content.orEmpty().trim()
+                    val filesObj = baseObj["files"]?.jsonObject
+                    val catMeta = filesObj?.get("rubooks_catalog.db")?.jsonObject?.get("meta")?.jsonObject
+                    remoteSchemaVer = catMeta?.get("schema_version")?.jsonPrimitive?.content?.toIntOrNull() ?: 1
+                    catBuiltAt = catMeta?.get("built_at")?.jsonPrimitive?.content.orEmpty().trim()
+                    if (baseEpoch.isBlank()) {
+                        baseEpoch = catMeta?.get("base_epoch")?.jsonPrimitive?.content.orEmpty().trim()
+                    }
+                    covBuiltAt = filesObj?.get(CoversQualityPreset.STANDARD.assetFileName)
+                        ?.jsonObject?.get("meta")?.jsonObject?.get("built_at")?.jsonPrimitive?.content.orEmpty().trim()
+                    hiBuiltAt = filesObj?.get(CoversQualityPreset.HIGH_RES.assetFileName)
+                        ?.jsonObject?.get("meta")?.jsonObject?.get("built_at")?.jsonPrimitive?.content.orEmpty().trim()
+                }
+            }
+        }
+
+        if (catBuiltAt.isBlank() && catEntry != null && catEntry.modifiedAtMs > 0L) {
+            catBuiltAt = formatIsoUtc(catEntry.modifiedAtMs)
+        }
+        if (covBuiltAt.isBlank() && covEntry != null && covEntry.modifiedAtMs > 0L) {
+            covBuiltAt = formatIsoUtc(covEntry.modifiedAtMs)
+        }
+        if (hiBuiltAt.isBlank() && hiEntry != null && hiEntry.modifiedAtMs > 0L) {
+            hiBuiltAt = formatIsoUtc(hiEntry.modifiedAtMs)
+        }
+
+        var plannedPatches: List<PendingCatalogPatch> = emptyList()
+        var catchupPatches: List<PendingCatalogPatch> = emptyList()
+        val updateEntries = smb.listFilesInDirectory(smbConfig, extraSubDir = "updates").getOrDefault(emptyList())
+        val updByName = updateEntries.associateBy { it.fileName.lowercase() }
+        val updManifestEntry = updByName[UPDATES_MANIFEST_ASSET.lowercase()] ?: byName[UPDATES_MANIFEST_ASSET.lowercase()]
+        if (updManifestEntry != null) {
+            val updText = smb.readTextFileFromShare(smbConfig, updManifestEntry.relativePath).getOrNull()
+            if (!updText.isNullOrBlank()) {
+                val manifest = runCatching {
+                    json.decodeFromString(CatalogPatchManifest.serializer(), updText)
+                }.getOrNull()
+                if (manifest != null) {
+                    if (baseEpoch.isBlank()) baseEpoch = manifest.baseEpoch.trim()
+                    val smbAssetMap = linkedMapOf<String, Pair<String, Long>>()
+                    for (e in updateEntries + baseEntries) {
+                        smbAssetMap[e.fileName] = "$SMB_RELEASE_SCHEME${e.relativePath}" to e.sizeBytes
+                    }
+                    val appliedSet = localStats?.appliedPatches?.toSet().orEmpty()
+                    val localEpoch = localStats?.baseEpoch?.trim().orEmpty()
+                    val localBuiltAt = localStats?.builtAt?.trim().orEmpty()
+                    plannedPatches = CatalogPatchPlanner.planPendingPatches(
+                        manifest = manifest,
+                        localBaseEpoch = localEpoch,
+                        appliedPatchIds = appliedSet,
+                        assetMap = smbAssetMap,
+                        localBuiltAt = localBuiltAt,
+                    )
+                    catchupPatches = CatalogPatchPlanner.planCoverCatchupPatches(
+                        manifest = manifest,
+                        localBaseEpoch = localEpoch,
+                        appliedPatchIds = appliedSet,
+                        assetMap = smbAssetMap,
+                    )
+                }
+            }
+        }
+
+        if (catEntry == null && plannedPatches.isEmpty() && covEntry == null && hiEntry == null) {
+            error("В SMB-папке на ${smbConfig.host} не найдены файлы rubooks_catalog.db / covers.db")
+        }
+
+        return RemoteCatalogReleaseInfo(
+            tagName = "SMB (${smbConfig.host})",
+            catalogUrl = catEntry?.let { "$SMB_RELEASE_SCHEME${it.relativePath}" }.orEmpty(),
+            catalogSizeBytes = catEntry?.sizeBytes ?: 0L,
+            coversUrl = covEntry?.let { "$SMB_RELEASE_SCHEME${it.relativePath}" },
+            coversSizeBytes = covEntry?.sizeBytes ?: 0L,
+            hiResCoversUrl = hiEntry?.let { "$SMB_RELEASE_SCHEME${it.relativePath}" },
+            hiResCoversSizeBytes = hiEntry?.sizeBytes ?: 0L,
+            baseEpoch = baseEpoch,
+            remoteSchemaVersion = remoteSchemaVer,
+            remoteCatalogBuiltAt = catBuiltAt,
+            remoteCoversBuiltAt = covBuiltAt,
+            remoteHiResCoversBuiltAt = hiBuiltAt,
+            updatesTagName = if (plannedPatches.isNotEmpty() || catchupPatches.isNotEmpty()) "UPDATES (SMB)" else "",
+            pendingPatches = plannedPatches,
+            coverCatchupPatches = catchupPatches,
+            mirrorSourceLabel = "SMB Wi‑Fi",
+        )
+    }
+
+    private fun formatIsoUtc(epochMs: Long): String {
+        val sdf = java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", java.util.Locale.US)
+        sdf.timeZone = java.util.TimeZone.getTimeZone("UTC")
+        return sdf.format(java.util.Date(epochMs))
     }
 
     private fun fetchFromGitHub(
@@ -234,9 +369,17 @@ class CatalogUpdater(
         val baseEpoch = baseObj["base_epoch"]?.jsonPrimitive?.content.orEmpty().trim()
         val filesObj = baseObj["files"]?.jsonObject
 
-        val catSize = filesObj?.get("rubooks_catalog.db")?.jsonObject?.get("size_bytes")?.jsonPrimitive?.longOrNull ?: 0L
-        val covSize = filesObj?.get(CoversQualityPreset.STANDARD.assetFileName)?.jsonObject?.get("size_bytes")?.jsonPrimitive?.longOrNull ?: 0L
-        val hiSize = filesObj?.get(CoversQualityPreset.HIGH_RES.assetFileName)?.jsonObject?.get("size_bytes")?.jsonPrimitive?.longOrNull ?: 0L
+        val catObj = filesObj?.get("rubooks_catalog.db")?.jsonObject
+        val covObj = filesObj?.get(CoversQualityPreset.STANDARD.assetFileName)?.jsonObject
+        val hiObj = filesObj?.get(CoversQualityPreset.HIGH_RES.assetFileName)?.jsonObject
+
+        val catSize = catObj?.get("size_bytes")?.jsonPrimitive?.longOrNull ?: 0L
+        val covSize = covObj?.get("size_bytes")?.jsonPrimitive?.longOrNull ?: 0L
+        val hiSize = hiObj?.get("size_bytes")?.jsonPrimitive?.longOrNull ?: 0L
+        val remoteSchemaVer = catObj?.get("meta")?.jsonObject?.get("schema_version")?.jsonPrimitive?.content?.toIntOrNull() ?: 1
+        val catBuiltAt = catObj?.get("meta")?.jsonObject?.get("built_at")?.jsonPrimitive?.content.orEmpty().trim()
+        val covBuiltAt = covObj?.get("meta")?.jsonObject?.get("built_at")?.jsonPrimitive?.content.orEmpty().trim()
+        val hiBuiltAt = hiObj?.get("meta")?.jsonObject?.get("built_at")?.jsonPrimitive?.content.orEmpty().trim()
 
         val catExists = filesObj?.containsKey("rubooks_catalog.db") == true
         val covExists = filesObj?.containsKey(CoversQualityPreset.STANDARD.assetFileName) == true
@@ -286,6 +429,10 @@ class CatalogUpdater(
             hiResCoversUrl = if (hiExists) "$HF_DATASET_BASE_URL/base/${CoversQualityPreset.HIGH_RES.assetFileName}" else null,
             hiResCoversSizeBytes = hiSize,
             baseEpoch = manifestEpoch,
+            remoteSchemaVersion = remoteSchemaVer,
+            remoteCatalogBuiltAt = catBuiltAt,
+            remoteCoversBuiltAt = covBuiltAt,
+            remoteHiResCoversBuiltAt = hiBuiltAt,
             updatesTagName = if (plannedPatches.isNotEmpty() || catchupPatches.isNotEmpty()) "UPDATES (HF)" else "",
             pendingPatches = plannedPatches,
             coverCatchupPatches = catchupPatches,
@@ -453,7 +600,7 @@ class CatalogUpdater(
         return stats
     }
 
-    private fun downloadFile(
+    private suspend fun downloadFile(
         url: String,
         fallbackUrl: String? = null,
         expectedSize: Long,
@@ -470,7 +617,7 @@ class CatalogUpdater(
         }
     }
 
-    private fun downloadFileSingle(
+    private suspend fun downloadFileSingle(
         url: String,
         expectedSize: Long,
         destFile: File,
@@ -478,6 +625,24 @@ class CatalogUpdater(
         onProgress: (stage: String, downloaded: Long, total: Long, speedBps: Long) -> Unit,
     ) {
         if (destFile.exists()) destFile.delete()
+        if (url.startsWith(SMB_RELEASE_SCHEME)) {
+            val relPath = url.removePrefix(SMB_RELEASE_SCHEME)
+            val smb = smbWatchClient ?: error("SMB-клиент недоступен")
+            val cfg = settingsRepository?.resolveCatalogReleasesSmbConfig(explicitSmbMode = true)
+                ?: error("SMB-путь к папке релизов не настроен")
+            onProgress(stage, 0L, expectedSize.coerceAtLeast(1L), 0L)
+            smb.downloadFileFromShare(
+                config = cfg,
+                remoteRelativePath = relPath,
+                destFile = destFile,
+                expectedSize = expectedSize,
+                minBytes = 256L,
+                onProgress = { dl, total, speed ->
+                    onProgress(stage, dl, total.coerceAtLeast(1L), speed)
+                },
+            ).getOrThrow()
+            return
+        }
         val req = Request.Builder()
             .url(url)
             .header("User-Agent", "RuBooks-Android")

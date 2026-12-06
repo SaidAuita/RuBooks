@@ -30,10 +30,10 @@ import com.rubooks.app.torrent.TorrentEngine
 class AppContainer(application: Application) {
     val settingsRepository = SettingsRepository(application)
     val catalogRepository = CatalogRepository(application)
-    val catalogUpdater = CatalogUpdater(catalogRepository)
+    val smbWatchClient = SmbWatchClient()
+    val catalogUpdater = CatalogUpdater(catalogRepository, smbWatchClient, settingsRepository)
     val appUpdater = com.rubooks.app.data.catalog.AppUpdater(application)
     val userDatabase = UserDatabase(application)
-    val smbWatchClient = SmbWatchClient()
     val imageLoader = ImageLoader.Builder(application)
         .components {
             add(CoversDbKeyer(catalogRepository))

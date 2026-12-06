@@ -2045,20 +2045,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val rel = res.getOrThrow()
                 container.settingsRepository.setLastCatalogUpdateCheckMs(System.currentTimeMillis())
                 val hasDb = currentStats.dbPath != null
-                val hasIncrementalUpdates = hasDb && rel.hasPendingPatches
-                // When the base database is already installed, catalog update checks target UPDATES, not BASE re-downloads.
-                val hasFullBaseUpdate = !hasDb && rel.catalogUrl.isNotBlank()
-                val hasSelectedCovers = rel.coversAssetFor(snap.preferredCoversQuality) != null
-                val hasIncompleteCovers = hasDb && currentStats.coversDbCount in 1..999
-                val hasCoversUpdate = (hasSelectedCovers || rel.hasAnyCovers) && (!hasDb || currentStats.coversDbCount == 0 || hasIncompleteCovers)
+                val hasFullBaseUpdate = rel.isNewerBaseThan(currentStats)
+                val hasIncrementalUpdates = hasDb && !hasFullBaseUpdate && rel.hasPendingPatches
+                val hasCoversUpdate = rel.isNewerCoversThan(currentStats, snap.preferredCoversQuality)
                 val msg = when {
+                    hasFullBaseUpdate && hasDb ->
+                        "Доступна обновлённая база книг (${rel.tagName})"
                     hasIncrementalUpdates -> {
                         val ids = rel.pendingPatches.joinToString(", ") { it.entry.id }
                         val booksPart = if (rel.pendingTopicsCount > 0) " (+${rel.pendingTopicsCount} кн.)" else ""
                         "Доступно обновление (UPDATES): $ids$booksPart"
                     }
                     hasFullBaseUpdate -> "Доступна полная база (${rel.tagName})"
-                    hasIncompleteCovers && hasCoversUpdate -> "Неполная база обложек (${currentStats.coversDbCount} шт.) — скачайте обложки (${rel.tagName})"
+                    hasCoversUpdate && currentStats.coversDbCount in 1..999 ->
+                        "Неполная база обложек (${currentStats.coversDbCount} шт.) — обновите обложки (${rel.tagName})"
+                    hasCoversUpdate && currentStats.coversDbCount > 0 ->
+                        "Доступна обновлённая база обложек (${rel.tagName})"
                     hasCoversUpdate -> "Доступны обложки (${rel.tagName})"
                     else -> {
                         val label = currentStats.baseEpoch.ifBlank { rel.tagName }
@@ -2081,6 +2083,158 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     isCheckingUpdate = false,
                     errorMessage = if (isAutomatic) null else (res.exceptionOrNull()?.message ?: "Не удалось проверить GitHub"),
                     statusMessage = if (isAutomatic) null else _catalogDownloadState.value.statusMessage,
+                )
+            }
+        }
+    }
+
+    /**
+     * Универсальное 1-кнопочное обновление всех баз (книги BASE + обложки + патчи UPDATES)
+     * из активного источника (локальная SMB-шара releases либо GitHub / Hugging Face).
+     */
+    fun syncAllDatabasesOneClick() {
+        if (_catalogDownloadState.value.isDownloading || _catalogDownloadState.value.isCheckingUpdate) return
+        viewModelScope.launch {
+            val snap = settings.value
+            val preferredQuality = snap.preferredCoversQuality
+            val initialStats = _catalogStats.value
+            _catalogDownloadState.value = CatalogDownloadState(
+                isDownloading = true,
+                stageLabel = "Проверка баз книг и обложек...",
+                availableRelease = _catalogDownloadState.value.availableRelease,
+            )
+
+            val rel = container.catalogUpdater.fetchLatestDatabaseRelease(initialStats, snap.catalogMirrorMode)
+                .getOrElse { err ->
+                    _catalogDownloadState.value = CatalogDownloadState(
+                        errorMessage = err.message ?: "Не удалось подключиться к источнику обновлений",
+                    )
+                    return@launch
+                }
+
+            container.settingsRepository.setLastCatalogUpdateCheckMs(System.currentTimeMillis())
+
+            val wantCovers = snap.showCovers || initialStats.coversDbCount > 0 || initialStats.dbPath == null
+            val needBaseCatalog = rel.isNewerBaseThan(initialStats)
+            val needFullCovers = wantCovers && rel.isNewerCoversThan(initialStats, preferredQuality)
+            val needPatches = !needBaseCatalog && initialStats.dbPath != null && rel.hasPendingPatches
+
+            if (!needBaseCatalog && !needFullCovers && !needPatches) {
+                _catalogDownloadState.value = CatalogDownloadState(
+                    availableRelease = rel,
+                    hasCatalogUpdate = false,
+                    hasCoversUpdate = false,
+                    hasIncrementalUpdates = false,
+                    statusMessage = "Все базы и обложки уже актуальны (${initialStats.totalBooks} книг • ${initialStats.coversDbCount} обложек)",
+                )
+                _messages.tryEmit("Все базы и обложки уже актуальны")
+                return@launch
+            }
+
+            val completedParts = mutableListOf<String>()
+            var latestStats = initialStats
+
+            try {
+                if (needBaseCatalog) {
+                    val installRes = container.catalogUpdater.downloadAndInstallCatalog(
+                        release = rel,
+                        includeCovers = needFullCovers,
+                        coversQuality = preferredQuality,
+                    ) { stage, dl, total, speed ->
+                        _catalogDownloadState.value = CatalogDownloadState(
+                            isDownloading = true,
+                            stageLabel = stage,
+                            downloadedBytes = dl,
+                            totalBytes = total,
+                            speedBytesPerSec = speed,
+                            availableRelease = rel,
+                        )
+                    }
+                    latestStats = installRes.getOrThrow()
+                    container.settingsRepository.setCatalogReleaseTag(rel.tagName)
+                    completedParts += if (needFullCovers) "база + обложки" else "база книг"
+
+                    // Re-evaluate pending patches on top of the freshly installed BASE
+                    val postBaseRel = container.catalogUpdater.fetchLatestDatabaseRelease(latestStats, snap.catalogMirrorMode)
+                        .getOrDefault(rel.copy(pendingPatches = emptyList()))
+                    if (postBaseRel.hasPendingPatches) {
+                        val includeCov = latestStats.coversDbCount > 0
+                        latestStats = container.catalogUpdater.downloadAndApplyIncrementalUpdates(
+                            release = postBaseRel,
+                            includeCovers = includeCov,
+                            coversQuality = preferredQuality,
+                        ) { stage, dl, total, speed ->
+                            _catalogDownloadState.value = CatalogDownloadState(
+                                isDownloading = true,
+                                stageLabel = stage,
+                                downloadedBytes = dl,
+                                totalBytes = total,
+                                speedBytesPerSec = speed,
+                                availableRelease = postBaseRel,
+                            )
+                        }.getOrThrow()
+                        completedParts += "патчи (${postBaseRel.pendingPatches.joinToString(", ") { it.entry.id }})"
+                    }
+                } else {
+                    if (needFullCovers) {
+                        latestStats = container.catalogUpdater.downloadAndInstallCoversOnly(
+                            release = rel,
+                            coversQuality = preferredQuality,
+                        ) { stage, dl, total, speed ->
+                            _catalogDownloadState.value = CatalogDownloadState(
+                                isDownloading = true,
+                                stageLabel = stage,
+                                downloadedBytes = dl,
+                                totalBytes = total,
+                                speedBytesPerSec = speed,
+                                availableRelease = rel,
+                            )
+                        }.getOrThrow()
+                        completedParts += "обложки"
+                    }
+                    if (needPatches) {
+                        val includeCov = latestStats.coversDbCount > 0
+                        latestStats = container.catalogUpdater.downloadAndApplyIncrementalUpdates(
+                            release = rel,
+                            includeCovers = includeCov,
+                            coversQuality = preferredQuality,
+                        ) { stage, dl, total, speed ->
+                            _catalogDownloadState.value = CatalogDownloadState(
+                                isDownloading = true,
+                                stageLabel = stage,
+                                downloadedBytes = dl,
+                                totalBytes = total,
+                                speedBytesPerSec = speed,
+                                availableRelease = rel,
+                            )
+                        }.getOrThrow()
+                        completedParts += "патчи (${rel.pendingPatches.joinToString(", ") { it.entry.id }})"
+                    }
+                }
+
+                if (needFullCovers || latestStats.coversDbCount > 0) {
+                    applyCoversDbChange(latestStats, if (needFullCovers) preferredQuality else null)
+                } else {
+                    _catalogStats.value = latestStats
+                    refreshCatalogLinkedUi()
+                }
+                if (needPatches) {
+                    evaluateMergedCatalogAlerts(latestStats.totalBooks)
+                }
+
+                val summaryWhat = completedParts.joinToString(" + ")
+                _catalogDownloadState.value = CatalogDownloadState(
+                    availableRelease = rel.copy(pendingPatches = emptyList()),
+                    hasCatalogUpdate = false,
+                    hasCoversUpdate = false,
+                    hasIncrementalUpdates = false,
+                    statusMessage = "Обновлено ($summaryWhat) • книг: ${latestStats.totalBooks}, обложек: ${latestStats.coversDbCount}",
+                )
+                _messages.tryEmit("Обновлено ($summaryWhat): ${latestStats.totalBooks} книг")
+            } catch (err: Exception) {
+                _catalogDownloadState.value = CatalogDownloadState(
+                    availableRelease = rel,
+                    errorMessage = err.message ?: "Ошибка обновления баз",
                 )
             }
         }

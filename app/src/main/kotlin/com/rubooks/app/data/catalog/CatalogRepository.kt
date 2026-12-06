@@ -65,6 +65,7 @@ class CatalogRepository(private val context: Context) {
         val withCoverUrl: Int,
         val builtAt: String,
         val baseEpoch: String,
+        val schemaVersion: Int,
         val appliedPatches: List<String>,
         val categories: List<String>,
     )
@@ -962,7 +963,7 @@ class CatalogRepository(private val context: Context) {
                     runCatching {
                         val out = mutableMapOf<String, String>()
                         database.rawQuery(
-                            "SELECT key, value FROM catalog_meta WHERE key IN ('built_at', 'base_epoch', 'applied_patches')",
+                            "SELECT key, value FROM catalog_meta WHERE key IN ('built_at', 'base_epoch', 'applied_patches', 'schema_version')",
                             null,
                         ).use { c ->
                             while (c.moveToNext()) {
@@ -976,6 +977,7 @@ class CatalogRepository(private val context: Context) {
                 }
                 val builtAt = metaMap["built_at"].orEmpty()
                 val baseEpoch = metaMap["base_epoch"].orEmpty().trim()
+                val schemaVer = metaMap["schema_version"]?.trim()?.toIntOrNull() ?: if (hasDescriptionsTable) 2 else 1
                 val appliedPatches = metaMap["applied_patches"].orEmpty()
                     .split(',', ';', ' ')
                     .map { it.trim() }
@@ -997,6 +999,7 @@ class CatalogRepository(private val context: Context) {
                     withCoverUrl = withCoverUrl,
                     builtAt = builtAt,
                     baseEpoch = baseEpoch,
+                    schemaVersion = schemaVer,
                     appliedPatches = appliedPatches,
                     categories = categories,
                 ).also { cachedCoreStats = it }
@@ -1017,6 +1020,7 @@ class CatalogRepository(private val context: Context) {
                 builtAt = core.builtAt,
                 coversBuiltAt = coversBuiltAt,
                 baseEpoch = core.baseEpoch,
+                schemaVersion = core.schemaVersion,
                 appliedPatches = core.appliedPatches,
                 categories = core.categories,
             )

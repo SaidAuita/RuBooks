@@ -115,6 +115,7 @@ fun LibrarySettingsSubScreen(
     onCatalogMirrorModeChange: (CatalogMirrorMode) -> Unit = {},
     onImportDatabase: () -> Unit,
     onImportCoversDb: () -> Unit,
+    onSyncAllDatabasesOneClick: () -> Unit = {},
     onCheckCatalogUpdate: () -> Unit,
     onApplyIncrementalUpdates: () -> Unit = {},
     onDownloadCatalogWithCovers: () -> Unit,
@@ -221,8 +222,14 @@ fun LibrarySettingsSubScreen(
                     modifier = Modifier.padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
+                    val smbActive = settings.catalogMirrorMode == CatalogMirrorMode.LOCAL_SMB ||
+                        (settings.catalogMirrorMode == CatalogMirrorMode.AUTO && settings.developerModeEnabled && settings.devApkUseSmb && settings.devApkSmbUnc.isNotBlank())
                     Text(
-                        text = "Обновление каталога (GitHub / Hugging Face)",
+                        text = if (smbActive) {
+                            "Обновление баз и обложек (SMB Wi‑Fi / Облако)"
+                        } else {
+                            "Обновление баз и обложек (GitHub / Hugging Face)"
+                        },
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.SemiBold,
                     )
@@ -262,6 +269,8 @@ fun LibrarySettingsSubScreen(
                         } else {
                             downloadState.statusMessage?.let { msg ->
                                 val isUpToDate = msg.contains("актуальная база", ignoreCase = true) ||
+                                    msg.contains("уже актуальны", ignoreCase = true) ||
+                                    msg.contains("Обновлено (", ignoreCase = true) ||
                                     msg.contains("актуальные обновления уже установлены", ignoreCase = true) ||
                                     msg.contains("Установлено обновление", ignoreCase = true)
                                 if (isUpToDate) {
@@ -359,11 +368,28 @@ fun LibrarySettingsSubScreen(
                         }
 
                         Button(
+                            onClick = onSyncAllDatabasesOneClick,
+                            enabled = !downloadState.isCheckingUpdate && !downloadState.isDownloading,
+                            colors = ButtonDefaults.buttonColors(containerColor = updateBtnColor, contentColor = Color.White),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                if (smbActive) {
+                                    "Обновить базы и обложки в 1 клик (SMB)"
+                                } else {
+                                    "Обновить базы и обложки в 1 клик"
+                                },
+                            )
+                        }
+
+                        OutlinedButton(
                             onClick = onCheckCatalogUpdate,
                             enabled = !downloadState.isCheckingUpdate,
                             modifier = Modifier.fillMaxWidth(),
                         ) {
-                            Text(if (downloadState.isCheckingUpdate) "Проверка UPDATES..." else "Проверить обновление (UPDATES)")
+                            Text(if (downloadState.isCheckingUpdate) "Проверка обновлений..." else "Проверить наличие обновлений")
                         }
 
                         HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
@@ -1613,12 +1639,12 @@ fun AboutSettingsSubScreen(
                         ) {
                             Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
                                 Text(
-                                    text = "Обновлять APK из локальной SMB-папки",
+                                    text = "Обновлять APK и базы из локальной SMB-папки",
                                     style = MaterialTheme.typography.bodyMedium,
                                     fontWeight = FontWeight.Medium,
                                 )
                                 Text(
-                                    text = "Кнопка обновления будет брать свежий RuBooks-v*.apk из указанной шары вместо GitHub",
+                                    text = "Кнопки обновления APK, базы книг, обложек и патчей будут брать файлы напрямую из указанной шары по Wi‑Fi",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )

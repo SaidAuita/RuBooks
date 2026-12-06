@@ -1029,6 +1029,7 @@ private fun RuBooksRoot(viewModel: MainViewModel) {
                     onClearWatchFolder = viewModel::clearLocalWatchFolder,
                     onImportDatabase = { dbPicker.launch(arrayOf("*/*")) },
                     onImportCoversDb = { coversDbPicker.launch(arrayOf("*/*")) },
+                    onSyncAllDatabasesOneClick = viewModel::syncAllDatabasesOneClick,
                     onCheckCatalogUpdate = viewModel::checkCatalogReleaseUpdate,
                     onApplyIncrementalUpdates = viewModel::applyIncrementalCatalogUpdates,
                     onDownloadCatalogWithCovers = { viewModel.downloadCatalogFromGitHub(includeCovers = true) },

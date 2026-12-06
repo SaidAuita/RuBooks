@@ -1046,6 +1046,82 @@ class SmbWatchClient {
         return false
     }
 
+    suspend fun listFilesInDirectory(
+        config: SmbWatchConfig,
+        extraSubDir: String = "",
+    ): Result<List<SmbApkCandidate>> = withContext(Dispatchers.IO) {
+        clearNegativeHostCache(config.host)
+        runCatching {
+            withDiskShare(config) { disk, subDir, _ ->
+                val targetDir = if (extraSubDir.isBlank()) subDir else joinSmbPath(subDir, extraSubDir)
+                if (targetDir.isNotEmpty() && !disk.folderExists(targetDir)) {
+                    return@withDiskShare emptyList()
+                }
+                disk.list(targetDir)
+                    .filter { entry ->
+                        val isDir = (entry.fileAttributes and FileAttributes.FILE_ATTRIBUTE_DIRECTORY.value) != 0L
+                        !isDir &&
+                            entry.fileName != "." &&
+                            entry.fileName != ".." &&
+                            entry.endOfFile > 0L
+                    }
+                    .map { entry ->
+                        SmbApkCandidate(
+                            fileName = entry.fileName,
+                            relativePath = joinSmbPath(targetDir, entry.fileName),
+                            sizeBytes = entry.endOfFile,
+                            modifiedAtMs = extractEntryModifiedMs(entry),
+                        )
+                    }
+            }
+        }.fold(
+            onSuccess = { Result.success(it) },
+            onFailure = { Result.failure(IllegalStateException(formatError(config, it), it)) },
+        )
+    }
+
+    suspend fun readTextFileFromShare(
+        config: SmbWatchConfig,
+        remoteRelativePath: String,
+        maxBytes: Int = 512 * 1024,
+    ): Result<String> = withContext(Dispatchers.IO) {
+        val normPath = normalizeSubPath(remoteRelativePath)
+        if (normPath.isBlank()) {
+            return@withContext Result.failure(IllegalArgumentException("Пустой SMB-путь файла"))
+        }
+        runCatching {
+            withDiskShare(config) { disk, _, _ ->
+                if (!disk.fileExists(normPath)) {
+                    error("Файл «$normPath» не найден на ${config.host}")
+                }
+                disk.openFile(
+                    normPath,
+                    EnumSet.of(AccessMask.GENERIC_READ),
+                    null,
+                    SMB2ShareAccess.ALL,
+                    SMB2CreateDisposition.FILE_OPEN,
+                    null,
+                ).use { remoteFile ->
+                    remoteFile.getInputStream().use { input ->
+                        val out = java.io.ByteArrayOutputStream(2048)
+                        val buf = ByteArray(8192)
+                        var total = 0
+                        while (total < maxBytes) {
+                            val r = input.read(buf, 0, minOf(buf.size, maxBytes - total))
+                            if (r <= 0) break
+                            out.write(buf, 0, r)
+                            total += r
+                        }
+                        out.toString(Charsets.UTF_8.name())
+                    }
+                }
+            }
+        }.fold(
+            onSuccess = { Result.success(it) },
+            onFailure = { Result.failure(IllegalStateException(formatError(config, it), it)) },
+        )
+    }
+
     suspend fun listApkFilesInShare(config: SmbWatchConfig): Result<List<SmbApkCandidate>> = withContext(Dispatchers.IO) {
         clearNegativeHostCache(config.host)
         runCatching {
@@ -1082,6 +1158,7 @@ class SmbWatchClient {
         remoteRelativePath: String,
         destFile: File,
         expectedSize: Long = 0L,
+        minBytes: Long = 1024L * 1024L,
         onProgress: (downloadedBytes: Long, totalBytes: Long, speedBps: Long) -> Unit = { _, _, _ -> },
     ): Result<File> = withContext(Dispatchers.IO) {
         val normPath = normalizeSubPath(remoteRelativePath)
@@ -1130,9 +1207,9 @@ class SmbWatchClient {
                         }
                     }
                 }
-                if (downloaded < 1024L * 1024L) {
+                if (downloaded < minBytes) {
                     tmpFile.delete()
-                    error("Скачанный APK слишком мал ($downloaded байт)")
+                    error("Скачанный файл слишком мал ($downloaded байт)")
                 }
                 if (destFile.exists()) destFile.delete()
                 if (!tmpFile.renameTo(destFile)) {

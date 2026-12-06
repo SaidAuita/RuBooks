@@ -2060,6 +2060,13 @@ class SettingsRepository internal constructor(
         return snap.toDevApkSmbConfig(getDeveloperApkSmbPassword())
     }
 
+    suspend fun resolveCatalogReleasesSmbConfig(explicitSmbMode: Boolean = false): SmbWatchConfig? {
+        val snap = getSnapshot()
+        if (snap.devApkSmbUnc.isBlank()) return null
+        if (!explicitSmbMode && (!snap.developerModeEnabled || !snap.devApkUseSmb)) return null
+        return snap.toDevApkSmbConfig(getDeveloperApkSmbPassword())
+    }
+
     companion object {
         private const val DEV_APK_SMB_SECRET_ID = "dev_apk_smb"
 

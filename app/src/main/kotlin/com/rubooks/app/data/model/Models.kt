@@ -128,7 +128,8 @@ enum class CatalogMirrorMode(
     val labelRu: String,
     val shortLabelRu: String,
 ) {
-    AUTO("auto", "Авто (GitHub → Hugging Face)", "Авто (GitHub + HF)"),
+    AUTO("auto", "Авто (SMB → GitHub → HF)", "Авто"),
+    LOCAL_SMB("smb", "Локальная SMB-папка", "SMB (Wi‑Fi)"),
     GITHUB_ONLY("github", "Только GitHub", "GitHub"),
     HUGGING_FACE_ONLY("huggingface", "Только Hugging Face", "Hugging Face");
 
@@ -167,6 +168,7 @@ data class CatalogStats(
     val builtAt: String = "",
     val coversBuiltAt: String = "",
     val baseEpoch: String = "",
+    val schemaVersion: Int = 1,
     val appliedPatches: List<String> = emptyList(),
     val categories: List<String> = emptyList(),
     val lastError: String? = null,
@@ -351,6 +353,10 @@ data class RemoteCatalogReleaseInfo(
     val hiResCoversUrl: String? = null,
     val hiResCoversSizeBytes: Long = 0L,
     val baseEpoch: String = "",
+    val remoteSchemaVersion: Int = 1,
+    val remoteCatalogBuiltAt: String = "",
+    val remoteCoversBuiltAt: String = "",
+    val remoteHiResCoversBuiltAt: String = "",
     val updatesTagName: String = "",
     val pendingPatches: List<PendingCatalogPatch> = emptyList(),
     val coverCatchupPatches: List<PendingCatalogPatch> = emptyList(),
@@ -371,6 +377,30 @@ data class RemoteCatalogReleaseInfo(
     fun coversAssetFor(preset: CoversQualityPreset): Pair<String, Long>? = when (preset) {
         CoversQualityPreset.STANDARD -> coversUrl?.takeIf { it.isNotBlank() }?.let { it to coversSizeBytes }
         CoversQualityPreset.HIGH_RES -> hiResCoversUrl?.takeIf { it.isNotBlank() }?.let { it to hiResCoversSizeBytes }
+    }
+
+    fun coversBuiltAtFor(preset: CoversQualityPreset): String = when (preset) {
+        CoversQualityPreset.STANDARD -> remoteCoversBuiltAt
+        CoversQualityPreset.HIGH_RES -> remoteHiResCoversBuiltAt
+    }
+
+    fun isNewerBaseThan(local: CatalogStats): Boolean {
+        if (catalogUrl.isBlank()) return false
+        if (local.dbPath == null) return true
+        if (remoteSchemaVersion > local.schemaVersion) return true
+        if (baseEpoch.isNotBlank() && local.baseEpoch.isNotBlank() && baseEpoch != local.baseEpoch) return true
+        if (remoteCatalogBuiltAt.isNotBlank() && local.builtAt.isNotBlank() && remoteCatalogBuiltAt > local.builtAt) return true
+        return false
+    }
+
+    fun isNewerCoversThan(local: CatalogStats, preset: CoversQualityPreset): Boolean {
+        if (coversAssetFor(preset) == null) return false
+        if (local.coversDbCount == 0 || local.coversDbCount in 1..999) return true
+        if (preset == CoversQualityPreset.HIGH_RES && local.coversMaxPx in 1..359) return true
+        if (preset == CoversQualityPreset.STANDARD && local.coversMaxPx >= 360) return true
+        val remoteBuilt = coversBuiltAtFor(preset)
+        if (remoteBuilt.isNotBlank() && (local.coversBuiltAt.isBlank() || remoteBuilt > local.coversBuiltAt)) return true
+        return false
     }
 
     fun fallbackCoversUrlFor(preset: CoversQualityPreset): String? = when (preset) {

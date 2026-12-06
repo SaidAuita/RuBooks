@@ -895,6 +895,21 @@ def build_monthly_patch(
         finally:
             wm_rw.close()
 
+        mirror_updates_dir = Path(r"Z:\0\RuBooks\releases\updates")
+        if mirror_updates_dir.drive and Path(f"{mirror_updates_dir.drive}\\").exists():
+            mirror_updates_dir.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(manifest_path, mirror_updates_dir / "updates_manifest.json")
+            for p in manifest.get("patches", []):
+                for key in ("catalog_asset", "covers_asset", "covers_hires_asset"):
+                    fname = p.get(key)
+                    if fname and (patches_dir / fname).is_file():
+                        shutil.copy2(patches_dir / fname, mirror_updates_dir / fname)
+            for old_name in obsolete_assets:
+                old_mirror = mirror_updates_dir / old_name
+                if old_mirror.is_file():
+                    old_mirror.unlink()
+            print(f"[SMB Mirror] Синхронизированы патчи UPDATES -> {mirror_updates_dir}")
+
     if publish:
         publish_updates_release(repo=repo, patches_dir=patches_dir, manifest=manifest, obsolete_assets=obsolete_assets)
 
