@@ -24,9 +24,11 @@
 -dontwarn org.slf4j.**
 
 # ---------------------------------------------------------------------------
-# 3. Kotlinx Serialization (R8 full mode safe rules)
+# 3. Kotlinx Serialization (R8 full mode safe rules + app @Serializable models/enums)
 # ---------------------------------------------------------------------------
 -keepattributes RuntimeVisibleAnnotations,AnnotationDefault
+-keep @kotlinx.serialization.Serializable class com.rubooks.app.** { *; }
+-keep class com.rubooks.app.**$$serializer { *; }
 -if @kotlinx.serialization.Serializable class **
 -keepclassmembers class <1> {
     static <1>$Companion Companion;
