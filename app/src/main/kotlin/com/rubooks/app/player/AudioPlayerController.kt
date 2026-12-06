@@ -4,6 +4,7 @@ import android.content.ComponentName
 import android.content.Context
 import android.media.AudioManager
 import android.net.Uri
+import android.os.SystemClock
 import androidx.core.content.ContextCompat
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
@@ -94,6 +95,13 @@ object BookProgressHelper {
         }
         return BookProgressStats(percent = pct, estimatedReadMs = estReadMs, estimatedTotalMs = estTotalMs)
     }
+
+    internal fun shouldPersistPeriodically(
+        isPlaying: Boolean,
+        nowElapsedMs: Long,
+        lastPersistedElapsedMs: Long,
+        intervalMs: Long = 5_000L,
+    ): Boolean = isPlaying && (nowElapsedMs - lastPersistedElapsedMs >= intervalMs)
 }
 
 data class PlayerUiState(
@@ -142,6 +150,8 @@ class AudioPlayerController(
     private var activeBook: LocalBook? = null
     private var sleepJob: Job? = null
     private var coverResolveJob: Job? = null
+    private var lastPeriodicPersistElapsedMs: Long = 0L
+    private var idlePollTickCounter: Int = 0
 
     private val _state = MutableStateFlow(PlayerUiState(volumePercent = readSystemVolumePercent()))
     val state: StateFlow<PlayerUiState> = _state.asStateFlow()
@@ -180,12 +190,24 @@ class AudioPlayerController(
     }
 
     private fun connectController(onReady: (() -> Unit)? = null) {
-        if (controller != null) {
+        val existing = controller
+        if (existing != null && existing.isConnected) {
             onReady?.invoke()
             return
         }
+        controller = null
         val token = SessionToken(context, ComponentName(context, PlaybackService::class.java))
-        val future = MediaController.Builder(context, token).buildAsync()
+        val future = MediaController.Builder(context, token)
+            .setListener(
+                object : MediaController.Listener {
+                    override fun onDisconnected(controller: MediaController) {
+                        if (this@AudioPlayerController.controller === controller) {
+                            this@AudioPlayerController.controller = null
+                        }
+                    }
+                },
+            )
+            .buildAsync()
         future.addListener(
             {
                 runCatching {
@@ -631,6 +653,10 @@ class AudioPlayerController(
 
     private fun syncFromPlayer() {
         val mc = controller ?: return
+        if (!mc.isConnected) {
+            controller = null
+            return
+        }
         val book = activeBook ?: return
         val idx = mc.currentMediaItemIndex.coerceIn(0, (book.chapters.size - 1).coerceAtLeast(0))
         val pos = mc.currentPosition.coerceAtLeast(0L)
@@ -638,23 +664,35 @@ class AudioPlayerController(
         val bufPos = mc.bufferedPosition.coerceAtLeast(0L)
         val bufFrac = if (dur > 0L) (bufPos.toFloat() / dur.toFloat()).coerceIn(0f, 1f) else (mc.bufferedPercentage / 100f).coerceIn(0f, 1f)
         val buffering = mc.playbackState == Player.STATE_BUFFERING
-        _state.value = _state.value.copy(
+        val playing = mc.isPlaying
+        val curState = _state.value
+        val vol = if (playing || (++idlePollTickCounter % 4 == 0)) {
+            readSystemVolumePercent()
+        } else {
+            curState.volumePercent
+        }
+        val nextState = curState.copy(
             currentChapterIndex = idx,
             positionMs = pos,
             durationMs = dur,
-            isPlaying = mc.isPlaying,
+            isPlaying = playing,
             isBuffering = buffering,
             bufferedPositionMs = bufPos,
             bufferedFraction = bufFrac,
-            volumePercent = readSystemVolumePercent(),
+            volumePercent = vol,
         )
-        if (mc.isPlaying && (pos / 1000L) % 5L == 0L) {
+        if (nextState != curState) {
+            _state.value = nextState
+        }
+        val nowElapsed = SystemClock.elapsedRealtime()
+        if (BookProgressHelper.shouldPersistPeriodically(playing, nowElapsed, lastPeriodicPersistElapsedMs)) {
             persistCurrentPosition()
         }
     }
 
     private fun persistCurrentPosition() {
         val book = activeBook ?: return
+        lastPeriodicPersistElapsedMs = SystemClock.elapsedRealtime()
         val st = _state.value
         scope.launch(Dispatchers.IO) {
             userDatabase.savePlaybackProgress(

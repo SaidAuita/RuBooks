@@ -125,9 +125,18 @@ data class SmbApkCandidate(
 class SmbOpenedFile(
     val file: SmbFile,
     val length: Long,
+    private val onClosed: (() -> Unit)? = null,
 ) : Closeable {
+    private val closed = java.util.concurrent.atomic.AtomicBoolean(false)
+
     override fun close() {
-        runCatching { file.close() }
+        if (closed.compareAndSet(false, true)) {
+            try {
+                runCatching { file.close() }
+            } finally {
+                onClosed?.invoke()
+            }
+        }
     }
 }
 
@@ -142,6 +151,8 @@ class SmbWatchClient {
     private var pooledConnection: Connection? = null
     private var pooledSession: Session? = null
     private var pooledDisk: DiskShare? = null
+    private var pooledOpenHandles: Int = 0
+    private var idleCloseFuture: java.util.concurrent.ScheduledFuture<*>? = null
 
     private val _streamTelemetry = MutableStateFlow(SmbStreamTelemetry())
     val streamTelemetry: StateFlow<SmbStreamTelemetry> = _streamTelemetry.asStateFlow()
@@ -150,15 +161,7 @@ class SmbWatchClient {
         _streamTelemetry.value = telemetry
     }
 
-    private fun buildClient(): SMBClient {
-        val cfg = SmbConfig.builder()
-            .withSecurityProvider(BCSecurityProvider())
-            .withTimeout(8, TimeUnit.SECONDS)
-            .withSoTimeout(12, TimeUnit.SECONDS)
-            .withMultiProtocolNegotiate(true)
-            .build()
-        return SMBClient(cfg)
-    }
+    private fun buildClient(): SMBClient = SMBClient(sharedSmbConfig)
 
     private fun buildAuth(config: SmbWatchConfig): AuthenticationContext {
         if (config.anonymous || (config.username.isBlank() && config.password.isEmpty())) {
@@ -426,6 +429,7 @@ class SmbWatchClient {
         cachedByRelPath: Map<String, RemoteServerBook>,
         forceFullScan: Boolean,
         skipTempFiles: Boolean,
+        parentJob: Job? = null,
         onProgress: (foldersScanned: Int, booksFound: Int) -> Unit = { _, _ -> },
     ): Result<List<RemoteServerBook>> = runCatching {
         withDiskShare(config) { disk, rootSubDir, _ ->
@@ -457,6 +461,7 @@ class SmbWatchClient {
                 depth: Int,
                 inheritedCover: String?,
             ) {
+                parentJob?.ensureActive()
                 if (depth > 5) return
                 val cached = if (!forceFullScan && depth > 0) cachedByRelPath[dirRel] else null
                 if (cached != null &&
@@ -608,7 +613,10 @@ class SmbWatchClient {
         }
     }.fold(
         onSuccess = { Result.success(it) },
-        onFailure = { Result.failure(IllegalStateException(formatError(config, it), it)) },
+        onFailure = { err ->
+            if (err is kotlinx.coroutines.CancellationException) throw err
+            Result.failure(IllegalStateException(formatError(config, err), err))
+        },
     )
 
     suspend fun scanCompletedBooks(
@@ -622,6 +630,7 @@ class SmbWatchClient {
             cachedByRelPath = cachedByRelPath,
             forceFullScan = forceFullScan,
             skipTempFiles = true,
+            parentJob = kotlin.coroutines.coroutineContext[Job],
         )
     }
 
@@ -642,6 +651,7 @@ class SmbWatchClient {
             cachedByRelPath = cachedByRelPath,
             forceFullScan = forceFullScan,
             skipTempFiles = false,
+            parentJob = kotlin.coroutines.coroutineContext[Job],
             onProgress = onProgress,
         )
     }
@@ -708,7 +718,36 @@ class SmbWatchClient {
         )
     }
 
+    private fun cancelIdleCloseLocked() {
+        idleCloseFuture?.cancel(false)
+        idleCloseFuture = null
+    }
+
+    private fun scheduleIdleCloseIfUnusedLocked() {
+        cancelIdleCloseLocked()
+        if (pooledOpenHandles > 0 || pooledClient == null) return
+        idleCloseFuture = poolIdleReaper.schedule(
+            {
+                synchronized(streamPoolLock) {
+                    if (pooledOpenHandles <= 0) {
+                        closePooledLocked()
+                    }
+                }
+            },
+            IDLE_POOL_TIMEOUT_MS,
+            TimeUnit.MILLISECONDS,
+        )
+    }
+
+    fun invalidatePooledSession() {
+        synchronized(streamPoolLock) {
+            pooledOpenHandles = 0
+            closePooledLocked()
+        }
+    }
+
     private fun closePooledLocked() {
+        cancelIdleCloseLocked()
         runCatching { pooledDisk?.close() }
         runCatching { pooledSession?.close() }
         runCatching { pooledConnection?.close() }
@@ -722,7 +761,7 @@ class SmbWatchClient {
 
     private fun ensurePooledDiskLocked(config: SmbWatchConfig): DiskShare {
         val shareName = config.share.trim().trim('\\', '/')
-        val key = "${config.host.trim()}|$shareName|${config.username.trim()}|${config.anonymous}|${config.domain.trim()}"
+        val key = buildPoolKey(config)
         val currentDisk = pooledDisk
         val currentConn = pooledConnection
         if (pooledKey == key && currentDisk != null && currentConn != null && currentDisk.isConnected && currentConn.isConnected) {
@@ -755,6 +794,7 @@ class SmbWatchClient {
         require(config.isValid) { "SMB не настроен" }
         val normPath = normalizeSubPath(relativePath)
         return synchronized(streamPoolLock) {
+            cancelIdleCloseLocked()
             var lastErr: Throwable? = null
             for (attempt in 0..1) {
                 try {
@@ -768,12 +808,21 @@ class SmbWatchClient {
                         null,
                     )
                     val len = runCatching { f.getLength() }.getOrDefault(-1L)
-                    return@synchronized SmbOpenedFile(f, len)
+                    pooledOpenHandles++
+                    return@synchronized SmbOpenedFile(f, len) {
+                        synchronized(streamPoolLock) {
+                            pooledOpenHandles = (pooledOpenHandles - 1).coerceAtLeast(0)
+                            if (pooledOpenHandles == 0) {
+                                scheduleIdleCloseIfUnusedLocked()
+                            }
+                        }
+                    }
                 } catch (t: Throwable) {
                     lastErr = t
                     closePooledLocked()
                 }
             }
+            scheduleIdleCloseIfUnusedLocked()
             throw (lastErr ?: IllegalStateException("Не удалось открыть SMB-файл"))
         }
     }
@@ -1243,10 +1292,39 @@ class SmbWatchClient {
     companion object {
         private const val NEGATIVE_HOST_CACHE_TTL_MS = 30_000L
         private const val POSITIVE_HOST_CACHE_TTL_MS = 30_000L
+        private const val IDLE_POOL_TIMEOUT_MS = 90_000L
+        private val sharedSecurityProvider by lazy { BCSecurityProvider() }
+        private val sharedSmbConfig by lazy {
+            SmbConfig.builder()
+                .withSecurityProvider(sharedSecurityProvider)
+                .withTimeout(8, TimeUnit.SECONDS)
+                .withSoTimeout(12, TimeUnit.SECONDS)
+                .withMultiProtocolNegotiate(true)
+                .build()
+        }
+        private val poolIdleReaper = java.util.concurrent.Executors.newSingleThreadScheduledExecutor { r ->
+            Thread(r, "rubooks-smb-idle-reaper").apply { isDaemon = true }
+        }
         private val negativeHostCache = java.util.concurrent.ConcurrentHashMap<String, Long>()
         private val positiveHostCache = java.util.concurrent.ConcurrentHashMap<String, Pair<String, Long>>()
         private val resolverExecutor = java.util.concurrent.Executors.newCachedThreadPool { r ->
             Thread(r, "rubooks-host-resolve").apply { isDaemon = true }
+        }
+
+        internal fun buildPoolKey(config: SmbWatchConfig): String {
+            val shareName = config.share.trim().trim('\\', '/').lowercase()
+            val pwdTag = if (config.anonymous || config.password.isEmpty()) {
+                "-"
+            } else {
+                val digest = java.security.MessageDigest.getInstance("SHA-256")
+                    .digest(config.password.toByteArray(Charsets.UTF_8))
+                buildString(16) {
+                    for (i in 0 until 8) {
+                        append(String.format("%02x", digest[i].toInt() and 0xFF))
+                    }
+                }
+            }
+            return "${config.host.trim().lowercase()}|$shareName|${config.username.trim().lowercase()}|${config.anonymous}|${config.domain.trim().lowercase()}|$pwdTag"
         }
 
         internal fun clearNegativeHostCache(host: String = "") {

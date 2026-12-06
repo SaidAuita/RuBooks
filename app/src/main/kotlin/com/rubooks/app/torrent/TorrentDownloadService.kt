@@ -58,6 +58,8 @@ class TorrentDownloadService : Service() {
 
     private var wakeLock: PowerManager.WakeLock? = null
     private var wifiLock: WifiManager.WifiLock? = null
+    private var lastNotifiedTitle: String? = null
+    private var lastNotifiedText: String? = null
 
     override fun onCreate() {
         super.onCreate()
@@ -86,7 +88,7 @@ class TorrentDownloadService : Service() {
                     acquireLocks()
                     val downloading = active.filter { TorrentServicePolicy.isDownloadingState(it.state) }
                     val mgr = getSystemService(NotificationManager::class.java)
-                    if (downloading.isNotEmpty()) {
+                    val (title, text) = if (downloading.isNotEmpty()) {
                         val first = downloading.first()
                         val pct = (first.progress * 100).toInt()
                         val speedKb = first.downloadSpeedBytesPerSec / 1024
@@ -95,13 +97,16 @@ class TorrentDownloadService : Service() {
                             TorrentStateLabel.CHECKING -> "проверка файлов ($pct%)"
                             else -> "$pct% ($speedKb КБ/с)"
                         }
-                        val text = "${first.title.take(40)} — $statusHint"
-                        mgr.notify(notifId, buildNotification("Загрузка аудиокниг (${downloading.size})", text))
+                        "Загрузка аудиокниг (${downloading.size})" to "${first.title.take(40)} — $statusHint"
                     } else {
                         val first = active.first()
                         val upKb = first.uploadSpeedBytesPerSec / 1024
-                        val text = "${first.title.take(40)} — отдача $upKb КБ/с"
-                        mgr.notify(notifId, buildNotification("Раздача аудиокниг (${active.size})", text))
+                        "Раздача аудиокниг (${active.size})" to "${first.title.take(40)} — отдача $upKb КБ/с"
+                    }
+                    if (title != lastNotifiedTitle || text != lastNotifiedText) {
+                        lastNotifiedTitle = title
+                        lastNotifiedText = text
+                        mgr.notify(notifId, buildNotification(title, text))
                     }
                 }
             }

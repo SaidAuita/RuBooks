@@ -32,6 +32,8 @@ class SmbAudioDataSource(
 
     private var currentUri: Uri? = null
     private var openedFile: SmbOpenedFile? = null
+    private var activeSmbConfig: com.rubooks.app.data.settings.SmbWatchConfig? = null
+    private var activeRelativePath: String = ""
     private var fileName: String = ""
     private var fileLength: Long = -1L
     private var fileOffset: Long = 0L
@@ -75,6 +77,8 @@ class SmbAudioDataSource(
                 throw IOException(msg)
             }
 
+        activeSmbConfig = smbCfg
+        activeRelativePath = relativePath
         val handle = try {
             smbWatchClient.openFileReader(smbCfg, relativePath)
         } catch (t: Throwable) {
@@ -131,7 +135,7 @@ class SmbAudioDataSource(
         val handle = openedFile ?: throw IOException("SMB поток не открыт")
 
         if (bufCursor >= bufValidBytes) {
-            // Refill read-ahead buffer from SMB
+            // Refill read-ahead buffer from SMB (with one transparent reconnect attempt on stale session)
             val toFetch = if (bytesRemaining == C.LENGTH_UNSET.toLong()) {
                 readAheadBuffer.size
             } else {
@@ -140,10 +144,27 @@ class SmbAudioDataSource(
 
             val fetched = try {
                 handle.file.read(readAheadBuffer, fileOffset, 0, toFetch)
-            } catch (t: Throwable) {
-                val msg = "Ошибка чтения SMB: ${t.message}"
-                smbWatchClient.updateStreamTelemetry(SmbStreamTelemetry(fileName = fileName, errorMessage = msg))
-                throw IOException(msg, t)
+            } catch (firstErr: Throwable) {
+                val cfg = activeSmbConfig
+                val rel = activeRelativePath
+                if (cfg != null && rel.isNotEmpty()) {
+                    try {
+                        runCatching { handle.close() }
+                        openedFile = null
+                        smbWatchClient.invalidatePooledSession()
+                        val reopened = smbWatchClient.openFileReader(cfg, rel)
+                        openedFile = reopened
+                        reopened.file.read(readAheadBuffer, fileOffset, 0, toFetch)
+                    } catch (retryErr: Throwable) {
+                        val msg = "Ошибка чтения SMB: ${retryErr.message ?: firstErr.message}"
+                        smbWatchClient.updateStreamTelemetry(SmbStreamTelemetry(fileName = fileName, errorMessage = msg))
+                        throw IOException(msg, retryErr)
+                    }
+                } else {
+                    val msg = "Ошибка чтения SMB: ${firstErr.message}"
+                    smbWatchClient.updateStreamTelemetry(SmbStreamTelemetry(fileName = fileName, errorMessage = msg))
+                    throw IOException(msg, firstErr)
+                }
             }
             if (fetched <= 0) {
                 if (bytesRemaining != C.LENGTH_UNSET.toLong()) {
@@ -196,6 +217,8 @@ class SmbAudioDataSource(
 
     override fun close() {
         currentUri = null
+        activeSmbConfig = null
+        activeRelativePath = ""
         closeQuietly()
         if (isOpened) {
             isOpened = false
