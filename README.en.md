@@ -9,7 +9,10 @@
 An Android application (Android 11+) for searching, downloading, and listening to audiobooks featuring an offline catalog database, an embedded streaming torrent engine, a full-screen audio player, multi-server torrent routing, and read-only SMB network libraries ("Shelves").
 
 > [!NOTE]
-> The offline catalog base `BASE` ([`rubooks_catalog.db`](https://github.com/SaidAuita/RuBooks/releases/tag/BASE), **104,073** entries / **104,007** cards and **75,937** covers in `covers.db` 240 px / `covers_400q25.db` HiRes 400 px) receives incremental updates from [**`UPDATES`**](https://github.com/SaidAuita/RuBooks/releases/tag/UPDATES) directly inside the app. The **Catalog** header shows the real total record count in your local DB (by default ~700 older topics without a `magnet` link are filtered out). The app also works completely standalone without any remote server.
+> The offline catalog base `BASE` ([`rubooks_catalog.db`](https://github.com/SaidAuita/RuBooks/releases/tag/BASE), **104,330** entries / **104,264** cards / **103,615** with `magnet` links, `~289 MiB`) and **76,818** covers (`covers.db` 240 px `~277 MiB` / `covers_400q25.db` HiRes 400 px `~753 MiB`) receive incremental updates from [**`UPDATES`**](https://github.com/SaidAuita/RuBooks/releases/tag/UPDATES) directly inside the app. The **Catalog** header shows the real total record count in your local DB (by default ~715 older topics without a `magnet` link are filtered out). The app also works completely standalone without any remote server.
+
+> [!IMPORTANT]
+> **`BASE` / `UPDATES` Database Compatibility (Schema v2):** starting with the **2026-12-06** database release, both the book catalog and cover archives use **Schema v2** (`zlib`-compressed `topic_descriptions`, `page_size = 1024`, SHA-256 `cover_blobs + cover_map` deduplication). **The new databases are supported ONLY in `RuBooks v1.88+`!** Older builds (`v1.83` and earlier) cannot read the new table layout — update the APK first before downloading the new databases (`v1.88+` retains backward compatibility with existing Schema v1 local databases).
 
 ---
 
@@ -56,6 +59,21 @@ To avoid typing IP addresses, UNC paths, and templates on a phone keyboard:
 4. On the phone, open **Settings → General Settings → Import JSON**.
 
 ---
+
+## What's New (v1.84 → v1.89)
+
+* **Catalog & Covers Schema v2 Size Optimization (`v1.86, v1.88` — requires `v1.88+`)**:
+  * **`rubooks_catalog.db` reduced by 52.9% (`644 MB → 303 MB` / `289 MiB`)**: vertically split descriptions into a `zlib`-compressed `topic_descriptions` (`WITHOUT ROWID`) table, precomputed `origin_minutes` and `release_year`, stripped `&dn=` from magnet links, and removed redundant indexes, speeding up page-1 loading by up to **80×** (`213 ms → 2.7 ms`);
+  * **`covers.db` (`383 MB → 290 MB`, `-24.2%`) and `covers_400q25.db` (`1,051 MB → 789 MB`, `-24.9%`)**: switched to `PRAGMA page_size = 1024` (eliminating ~26% SQLite page-tail slack), SHA-256 blob deduplication (`cover_blobs` + `cover_map WITHOUT ROWID` across ~3,885 duplicate covers), and `RGBA → RGB` flattening for transparent covers with zero visual loss.
+  * **Compatibility note**: Schema v2 `BASE` / `UPDATES` databases require **`RuBooks v1.88+`** (older builds `<= v1.83` cannot open them; `v1.88+` remains backward-compatible with local Schema v1 databases).
+* **1-Click Smart Sync Over Wi‑Fi SMB & Cloud (`v1.87, v1.89`)**:
+  * added a one-tap **Update databases & covers (SMB / Cloud)** action in **Settings → Library**, syncing `rubooks_catalog.db`, the active cover preset (`240 px` or `400 px HiRes`), and delta patches across Wi‑Fi SMB, GitHub (`base_manifest.json` included), and Hugging Face using exact schema, epoch, and build timestamp checks.
+* **Instant Two-Phase Local Library Scan & Cold-Start Indicator (`v1.85`)**:
+  * **My Books → Phone** shows immediate folder cards and an explicit catalog-loading progress banner during startup instead of a misleading empty-state message;
+  * replaced repeated `Regex` compilation inside `BookFolderMatcher.tokenize()` with a zero-regex single-pass scanner, eliminating the 8-second CPU spike on cold start.
+* **61.8% Smaller APK & Core Refactoring (`v1.84`)**:
+  * **Release APK reduced from `100.0 MB` (`v1.83`) to `38.2 MB` (`36.4 MiB`)** via safe R8 code/resource shrinking and dependency cleanup with the same signing key and full feature parity;
+  * eliminated triple `onResume` catalog reloads/scroll resets, fixed a native `SQLiteStatement` leak, hardened 5-second position saving at high playback speeds, added transparent `MediaController` and SMB stream reconnection, and replaced `SubcomposeAsyncImage` in list cards.
 
 ## What's New (v1.72 → v1.83)
 
@@ -139,7 +157,7 @@ To avoid typing IP addresses, UNC paths, and templates on a phone keyboard:
 
 ## Installation & Quick Start
 
-1. Download **`RuBooks-v1.83.apk`** from [GitHub Releases](https://github.com/SaidAuita/RuBooks/releases) and install it on Android 11+ (built-in updater in **Settings → About** handles subsequent updates automatically).
+1. Download **`RuBooks-v1.89.apk`** from [GitHub Releases](https://github.com/SaidAuita/RuBooks/releases) and install it on Android 11+ (built-in updater in **Settings → About** handles subsequent updates automatically; **`v1.88+` is required** for the Schema v2 catalog and cover databases).
 2. Run the initial setup wizard to pick your download folder and optionally connect a server or use **Phone only** mode.
 3. On the **Catalog** tab, download **`Catalog DB + Covers`** (or DB only) directly from Releases, or import `.db` files manually via USB/SMB.
 

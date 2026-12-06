@@ -32,12 +32,36 @@ if ($PublishBase) {
     if (Test-Path $hiCovDb) {
         $baseAssets += "$hiCovDb#covers_400q25.db"
     }
-    $baseNotes = if ($Notes) { $Notes } else { "Постоянный релиз основной базы каталога и обложек (240px + HiRes 400px)." }
+    $baseManifest = Join-Path $releasesDir "base_manifest.json"
+    if (Test-Path $baseManifest) {
+        $baseAssets += "$baseManifest#base_manifest.json"
+    }
+    $baseNotes = if ($Notes) {
+        $Notes
+    } else {
+        @(
+            "Постоянный релиз основной оффлайн-базы каталога и обложек RuBooks (**Schema v2**, эпоха ``2026-12``).",
+            "",
+            "> [!IMPORTANT]",
+            "> Новые базы **Catalog Schema v2** (`rubooks_catalog.db`) и **Covers Schema v2** (`covers.db`, `covers_400q25.db`) поддерживаются **только в актуальных билдах RuBooks `v1.88+`**!",
+            "> Старые версии приложения (`v1.83` и ниже) не смогут открыть новый формат баз — перед загрузкой баз обязательно обновите APK до `v1.88+`.",
+            "",
+            "### Состав файлов",
+            "* **`rubooks_catalog.db`** (~289 MiB / 303 MB) — **104 330** книг (**104 264** подробных карточек, **103 615** с magnet-ссылками, `zlib`-описания)",
+            "* **`covers.db`** (~277 MiB / 291 MB) — **76 818** обложек в формате WebP 240 px (q=10, `page_size=1024`, SHA-256 дедупликация)",
+            "* **`covers_400q25.db`** (~753 MiB / 789 MB) — **76 818** обложек в формате WebP 400 px HiRes (q=25, `page_size=1024`, SHA-256 дедупликация)",
+            "* **`base_manifest.json`** — метаданные версий схем и времени сборки",
+            "",
+            "Дальнейшие ежемесячные и 6-месячные кумулятивные дополнения публикуются в релизе ``UPDATES`` и устанавливаются приложением автоматически."
+        ) -join "`n"
+    }
     & $ghExe release view BASE --repo SaidAuita/RuBooks *> $null
     if ($LASTEXITCODE -ne 0) {
         & $ghExe release create BASE @baseAssets --repo SaidAuita/RuBooks --title "RuBooks База каталога (BASE)" --notes $baseNotes
     } else {
         & $ghExe release upload BASE @baseAssets --repo SaidAuita/RuBooks --clobber
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        & $ghExe release edit BASE --repo SaidAuita/RuBooks --title "RuBooks База каталога (BASE)" --notes $baseNotes
     }
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
     if (-not $Publish) { exit 0 }

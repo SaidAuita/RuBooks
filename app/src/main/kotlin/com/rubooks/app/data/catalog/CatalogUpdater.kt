@@ -91,32 +91,19 @@ class CatalogUpdater(
         val hiEntry = byName[CoversQualityPreset.HIGH_RES.assetFileName.lowercase()]
         val baseManifestEntry = byName["base_manifest.json"]
 
-        var baseEpoch = ""
-        var remoteSchemaVer = 1
-        var catBuiltAt = ""
-        var covBuiltAt = ""
-        var hiBuiltAt = ""
-
+        var meta = BaseManifestMetadata()
         if (baseManifestEntry != null) {
             val manifestText = smb.readTextFileFromShare(smbConfig, baseManifestEntry.relativePath).getOrNull()
             if (!manifestText.isNullOrBlank()) {
-                runCatching {
-                    val baseObj = json.parseToJsonElement(manifestText).jsonObject
-                    baseEpoch = baseObj["base_epoch"]?.jsonPrimitive?.content.orEmpty().trim()
-                    val filesObj = baseObj["files"]?.jsonObject
-                    val catMeta = filesObj?.get("rubooks_catalog.db")?.jsonObject?.get("meta")?.jsonObject
-                    remoteSchemaVer = catMeta?.get("schema_version")?.jsonPrimitive?.content?.toIntOrNull() ?: 1
-                    catBuiltAt = catMeta?.get("built_at")?.jsonPrimitive?.content.orEmpty().trim()
-                    if (baseEpoch.isBlank()) {
-                        baseEpoch = catMeta?.get("base_epoch")?.jsonPrimitive?.content.orEmpty().trim()
-                    }
-                    covBuiltAt = filesObj?.get(CoversQualityPreset.STANDARD.assetFileName)
-                        ?.jsonObject?.get("meta")?.jsonObject?.get("built_at")?.jsonPrimitive?.content.orEmpty().trim()
-                    hiBuiltAt = filesObj?.get(CoversQualityPreset.HIGH_RES.assetFileName)
-                        ?.jsonObject?.get("meta")?.jsonObject?.get("built_at")?.jsonPrimitive?.content.orEmpty().trim()
-                }
+                meta = parseBaseManifestMetadata(manifestText)
             }
         }
+
+        var baseEpoch = meta.baseEpoch
+        val remoteSchemaVer = meta.schemaVersion
+        var catBuiltAt = meta.catalogBuiltAt
+        var covBuiltAt = meta.coversBuiltAt
+        var hiBuiltAt = meta.hiResCoversBuiltAt
 
         if (catBuiltAt.isBlank() && catEntry != null && catEntry.modifiedAtMs > 0L) {
             catBuiltAt = formatIsoUtc(catEntry.modifiedAtMs)
@@ -207,6 +194,8 @@ class CatalogUpdater(
 
         var dedicatedBaseRelease: RemoteCatalogReleaseInfo? = null
         var fallbackBaseRelease: RemoteCatalogReleaseInfo? = null
+        var dedicatedBaseManifestUrl: String? = null
+        var fallbackBaseManifestUrl: String? = null
         var updatesTag = ""
         var manifestUrl: String? = null
         val updatesAssetMap = linkedMapOf<String, Pair<String, Long>>()
@@ -252,6 +241,7 @@ class CatalogUpdater(
                 var covSize = 0L
                 var hiResUrl: String? = null
                 var hiResSize = 0L
+                var baseManifestAssetUrl: String? = null
 
                 for (asset in assets) {
                     val a = asset.jsonObject
@@ -271,6 +261,9 @@ class CatalogUpdater(
                             hiResUrl = dlUrl
                             hiResSize = size
                         }
+                        name.equals("base_manifest.json", ignoreCase = true) && dlUrl.isNotBlank() -> {
+                            baseManifestAssetUrl = dlUrl
+                        }
                     }
                 }
                 if (!catUrl.isNullOrBlank()) {
@@ -289,15 +282,23 @@ class CatalogUpdater(
                     )
                     if (isDedicatedBase) {
                         dedicatedBaseRelease = parsedBase
+                        dedicatedBaseManifestUrl = baseManifestAssetUrl
                     } else if (fallbackBaseRelease == null) {
                         fallbackBaseRelease = parsedBase
+                        fallbackBaseManifestUrl = baseManifestAssetUrl
                     }
                 }
             }
         }
 
         val baseRelease = dedicatedBaseRelease ?: fallbackBaseRelease
-        var manifestBaseEpoch = ""
+        val selectedBaseManifestUrl = if (dedicatedBaseRelease != null) dedicatedBaseManifestUrl else fallbackBaseManifestUrl
+        val baseManifestMeta = selectedBaseManifestUrl
+            ?.let { url -> runCatching { fetchText(url) }.getOrNull() }
+            ?.takeIf { it.isNotBlank() }
+            ?.let(::parseBaseManifestMetadata)
+            ?: BaseManifestMetadata()
+        var manifestBaseEpoch = baseManifestMeta.baseEpoch
         var plannedPatches: List<PendingCatalogPatch> = emptyList()
         var catchupPatches: List<PendingCatalogPatch> = emptyList()
 
@@ -345,6 +346,10 @@ class CatalogUpdater(
 
         return resolvedBase.copy(
             baseEpoch = manifestBaseEpoch,
+            remoteSchemaVersion = baseManifestMeta.schemaVersion,
+            remoteCatalogBuiltAt = baseManifestMeta.catalogBuiltAt,
+            remoteCoversBuiltAt = baseManifestMeta.coversBuiltAt,
+            remoteHiResCoversBuiltAt = baseManifestMeta.hiResCoversBuiltAt,
             updatesTagName = updatesTag,
             pendingPatches = plannedPatches,
             coverCatchupPatches = catchupPatches,
@@ -365,8 +370,9 @@ class CatalogUpdater(
 
     private fun fetchFromHuggingFace(localStats: CatalogStats?): RemoteCatalogReleaseInfo {
         val baseManifestText = fetchText(HF_BASE_MANIFEST_URL)
+        val parsedMeta = parseBaseManifestMetadata(baseManifestText)
         val baseObj = json.parseToJsonElement(baseManifestText).jsonObject
-        val baseEpoch = baseObj["base_epoch"]?.jsonPrimitive?.content.orEmpty().trim()
+        val baseEpoch = parsedMeta.baseEpoch
         val filesObj = baseObj["files"]?.jsonObject
 
         val catObj = filesObj?.get("rubooks_catalog.db")?.jsonObject
@@ -376,10 +382,10 @@ class CatalogUpdater(
         val catSize = catObj?.get("size_bytes")?.jsonPrimitive?.longOrNull ?: 0L
         val covSize = covObj?.get("size_bytes")?.jsonPrimitive?.longOrNull ?: 0L
         val hiSize = hiObj?.get("size_bytes")?.jsonPrimitive?.longOrNull ?: 0L
-        val remoteSchemaVer = catObj?.get("meta")?.jsonObject?.get("schema_version")?.jsonPrimitive?.content?.toIntOrNull() ?: 1
-        val catBuiltAt = catObj?.get("meta")?.jsonObject?.get("built_at")?.jsonPrimitive?.content.orEmpty().trim()
-        val covBuiltAt = covObj?.get("meta")?.jsonObject?.get("built_at")?.jsonPrimitive?.content.orEmpty().trim()
-        val hiBuiltAt = hiObj?.get("meta")?.jsonObject?.get("built_at")?.jsonPrimitive?.content.orEmpty().trim()
+        val remoteSchemaVer = parsedMeta.schemaVersion
+        val catBuiltAt = parsedMeta.catalogBuiltAt
+        val covBuiltAt = parsedMeta.coversBuiltAt
+        val hiBuiltAt = parsedMeta.hiResCoversBuiltAt
 
         val catExists = filesObj?.containsKey("rubooks_catalog.db") == true
         val covExists = filesObj?.containsKey(CoversQualityPreset.STANDARD.assetFileName) == true
@@ -493,6 +499,39 @@ class CatalogUpdater(
             }
             stats
         }
+    }
+
+    private data class BaseManifestMetadata(
+        val baseEpoch: String = "",
+        val schemaVersion: Int = 1,
+        val catalogBuiltAt: String = "",
+        val coversBuiltAt: String = "",
+        val hiResCoversBuiltAt: String = "",
+    )
+
+    private fun parseBaseManifestMetadata(manifestText: String): BaseManifestMetadata {
+        return runCatching {
+            val baseObj = json.parseToJsonElement(manifestText).jsonObject
+            var baseEpoch = baseObj["base_epoch"]?.jsonPrimitive?.content.orEmpty().trim()
+            val filesObj = baseObj["files"]?.jsonObject
+            val catMeta = filesObj?.get("rubooks_catalog.db")?.jsonObject?.get("meta")?.jsonObject
+            val schemaVer = catMeta?.get("schema_version")?.jsonPrimitive?.content?.toIntOrNull() ?: 1
+            val catBuiltAt = catMeta?.get("built_at")?.jsonPrimitive?.content.orEmpty().trim()
+            if (baseEpoch.isBlank()) {
+                baseEpoch = catMeta?.get("base_epoch")?.jsonPrimitive?.content.orEmpty().trim()
+            }
+            val covBuiltAt = filesObj?.get(CoversQualityPreset.STANDARD.assetFileName)
+                ?.jsonObject?.get("meta")?.jsonObject?.get("built_at")?.jsonPrimitive?.content.orEmpty().trim()
+            val hiBuiltAt = filesObj?.get(CoversQualityPreset.HIGH_RES.assetFileName)
+                ?.jsonObject?.get("meta")?.jsonObject?.get("built_at")?.jsonPrimitive?.content.orEmpty().trim()
+            BaseManifestMetadata(
+                baseEpoch = baseEpoch,
+                schemaVersion = schemaVer,
+                catalogBuiltAt = catBuiltAt,
+                coversBuiltAt = covBuiltAt,
+                hiResCoversBuiltAt = hiBuiltAt,
+            )
+        }.getOrDefault(BaseManifestMetadata())
     }
 
     private fun fetchText(url: String): String {
