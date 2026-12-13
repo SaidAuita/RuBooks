@@ -37,6 +37,7 @@ import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.Storage
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -67,6 +68,8 @@ import androidx.compose.ui.unit.dp
 import com.rubooks.app.BuildConfig
 import com.rubooks.app.data.catalog.CatalogRawFields
 import com.rubooks.app.data.library.ManagedTorrentTaskRecord
+import com.rubooks.app.data.model.BookRatingRecord
+import com.rubooks.app.data.model.BookRatingsExportFormat
 import com.rubooks.app.data.model.CatalogBook
 import com.rubooks.app.data.model.CatalogDownloadState
 import com.rubooks.app.data.model.CatalogMirrorMode
@@ -100,6 +103,7 @@ enum class SettingsSection {
     TORRENT,
     TORRENT_STORAGE,
     PLAYBACK_HISTORY,
+    RATINGS,
     ALERTS,
     GENERAL,
     ABOUT,
@@ -119,6 +123,16 @@ fun SettingsNavRoot(
     onClearHistoryOlderThanDays: (Int) -> Unit = {},
     onClearHistoryOlderThanMonths: (Int) -> Unit = {},
     onClearAllHistory: () -> Unit = {},
+    bookRatings: List<BookRatingRecord> = emptyList(),
+    onToggleShowBookRatings: (Boolean) -> Unit = {},
+    resolveRatingCoverModel: (BookRatingRecord) -> Any? = { null },
+    onChangeBookRating: (BookRatingRecord, Int) -> Unit = { _, _ -> },
+    onOpenEditBookRatingDialog: (BookRatingRecord, Any?) -> Unit = { _, _ -> },
+    onDeleteBookRating: (String) -> Unit = {},
+    onClearAllBookRatings: () -> Unit = {},
+    onOpenRatedBookInCatalog: (BookRatingRecord) -> Unit = {},
+    onSaveRatingsLlmExport: (BookRatingsExportFormat) -> Unit = {},
+    onShareRatingsLlmExport: (BookRatingsExportFormat) -> Unit = {},
     unseenAlertHitsCount: Int = 0,
     totalAlertHitsCount: Int = 0,
     onSuggestAlertValues: suspend (com.rubooks.app.data.model.CatalogAlertRuleType, String) -> List<String> = { _, _ -> emptyList() },
@@ -271,6 +285,7 @@ fun SettingsNavRoot(
             SettingsSection.TORRENT,
             SettingsSection.TORRENT_STORAGE,
             SettingsSection.PLAYBACK_HISTORY,
+            SettingsSection.RATINGS,
             SettingsSection.ALERTS,
             SettingsSection.GENERAL,
             SettingsSection.ABOUT,
@@ -300,6 +315,7 @@ fun SettingsNavRoot(
                         SettingsSection.TORRENT -> "Раздача на телефоне"
                         SettingsSection.TORRENT_STORAGE -> "Локации и серверы"
                         SettingsSection.PLAYBACK_HISTORY -> "История прослушивания"
+                        SettingsSection.RATINGS -> "Рейтинг книг"
                         SettingsSection.ALERTS -> "Оповещения о новинках"
                         SettingsSection.GENERAL -> "Общие настройки"
                         SettingsSection.ABOUT -> "О приложении"
@@ -381,6 +397,7 @@ fun SettingsNavRoot(
                     settings = settings,
                     downloadState = downloadState,
                     playbackHistoryCount = playbackHistory.size,
+                    ratedBooksCount = bookRatings.size,
                     unseenAlertHitsCount = unseenAlertHitsCount,
                     appUpdateState = appUpdateState,
                     searchOpen = searchOpen,
@@ -542,6 +559,20 @@ fun SettingsNavRoot(
                     loadCheckpoints = loadPositionCheckpoints,
                     onPlayAtPosition = onPlayHistoryAtPosition,
                 )
+                SettingsSection.RATINGS -> BookRatingsSettingsSubScreen(
+                    ratings = bookRatings,
+                    showBookRatings = settings.showBookRatings,
+                    expandTitlesByDefault = settings.expandBookTitles,
+                    onToggleShowBookRatings = onToggleShowBookRatings,
+                    resolveCoverModel = resolveRatingCoverModel,
+                    onChangeRating = onChangeBookRating,
+                    onOpenEditRatingDialog = onOpenEditBookRatingDialog,
+                    onDeleteRating = onDeleteBookRating,
+                    onClearAllRatings = onClearAllBookRatings,
+                    onOpenBookInCatalog = onOpenRatedBookInCatalog,
+                    onSaveLlmExport = onSaveRatingsLlmExport,
+                    onShareLlmExport = onShareRatingsLlmExport,
+                )
                 SettingsSection.ALERTS -> CatalogAlertsSettingsSubScreen(
                     rules = settings.alertRules,
                     unseenHitsCount = unseenAlertHitsCount,
@@ -586,6 +617,7 @@ private fun SettingsHomeScreen(
     settings: AppSettings,
     downloadState: CatalogDownloadState,
     playbackHistoryCount: Int = 0,
+    ratedBooksCount: Int = 0,
     unseenAlertHitsCount: Int = 0,
     appUpdateState: com.rubooks.app.data.model.AppUpdateState,
     searchOpen: Boolean,
@@ -865,6 +897,26 @@ private fun SettingsHomeScreen(
                     badgeText = if (unseenAlertHitsCount > 0) "+$unseenAlertHitsCount" else null,
                     badgeGreen = unseenAlertHitsCount > 0,
                     onClick = { onOpenSection(SettingsSection.ALERTS) },
+                )
+            }
+        }
+
+        if (matches("рейтинг", "оценк", "звезд", "звёзд", "вкус", "ии", "llm", "chatgpt", "экспорт", "прослушан")) {
+            item {
+                val visibilityLabel = if (settings.showBookRatings) "звёздочки вкл." else "звёздочки скрыты"
+                val ratingSub = if (ratedBooksCount > 0) {
+                    "Оценено книг: $ratedBooksCount  •  $visibilityLabel  •  экспорт для ИИ"
+                } else {
+                    "Звёздочки под обложками ($visibilityLabel) и экспорт для ИИ"
+                }
+                SettingsMenuCard(
+                    icon = Icons.Rounded.Star,
+                    iconBg = Color(0xFF423615),
+                    iconTint = Color(0xFFFFC107),
+                    title = "Рейтинг книг",
+                    subtitle = ratingSub,
+                    badgeText = if (ratedBooksCount > 0) "$ratedBooksCount" else null,
+                    onClick = { onOpenSection(SettingsSection.RATINGS) },
                 )
             }
         }

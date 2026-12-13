@@ -14,6 +14,7 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.rubooks.app.data.library.BookProgressRecord
+import com.rubooks.app.data.model.BookRatingRecord
 import com.rubooks.app.data.model.CatalogMirrorMode
 import com.rubooks.app.data.model.CatalogSearchScope
 import com.rubooks.app.data.model.CatalogUpdateInterval
@@ -141,6 +142,7 @@ data class AppSettings(
     val smbCompletedPath: String = "",
     val homeSyncAutoCheck: Boolean = true,
     val showCovers: Boolean = true,
+    val showBookRatings: Boolean = true,
     val networkCoverBypass: Boolean = true,
     val preferredCoversQuality: CoversQualityPreset = CoversQualityPreset.STANDARD,
     val catalogReleaseTag: String = "",
@@ -495,6 +497,7 @@ data class SettingsBackup(
     val homeWatchFolderLabel: String = "",
     val homeSyncAutoCheck: Boolean = true,
     val showCovers: Boolean = true,
+    val showBookRatings: Boolean = true,
     val networkCoverBypass: Boolean = true,
     val preferredCoversQuality: String = CoversQualityPreset.STANDARD.id,
     val catalogAutoCheckEnabled: Boolean = true,
@@ -534,6 +537,7 @@ data class SettingsBackup(
     val managedServers: List<ExportedManagedServerProfile> = emptyList(),
     val activeManagedServerId: String? = null,
     val playbackHistory: List<ExportedBookProgress> = emptyList(),
+    val bookRatings: List<BookRatingRecord> = emptyList(),
     val developerModeEnabled: Boolean = false,
     val devApkUseSmb: Boolean = false,
     val devApkSmbUnc: String = "",
@@ -549,6 +553,8 @@ data class SettingsImportSummary(
     val libraryCount: Int = 0,
     val historyCount: Int = 0,
     val playbackHistory: List<BookProgressRecord> = emptyList(),
+    val ratingsCount: Int = 0,
+    val bookRatings: List<BookRatingRecord> = emptyList(),
 )
 
 class SettingsRepository internal constructor(
@@ -583,6 +589,7 @@ class SettingsRepository internal constructor(
         val SMB_COMPLETED_PATH = stringPreferencesKey("smb_completed_path")
         val HOME_SYNC_AUTO_CHECK = booleanPreferencesKey("home_sync_auto_check")
         val SHOW_COVERS = booleanPreferencesKey("show_covers")
+        val SHOW_BOOK_RATINGS = booleanPreferencesKey("show_book_ratings")
         val NETWORK_COVER_BYPASS = booleanPreferencesKey("network_cover_bypass")
         val PREFERRED_COVERS_QUALITY = stringPreferencesKey("preferred_covers_quality")
         val CATALOG_RELEASE_TAG = stringPreferencesKey("catalog_release_tag")
@@ -796,6 +803,7 @@ class SettingsRepository internal constructor(
             smbCompletedPath = if (activeProfile != null && useProfileFields) activeProfile.completedPath else "",
             homeSyncAutoCheck = if (activeProfile != null && useProfileFields) activeProfile.autoCheckCompleted else (prefs[Keys.HOME_SYNC_AUTO_CHECK] ?: true),
             showCovers = prefs[Keys.SHOW_COVERS] ?: true,
+            showBookRatings = prefs[Keys.SHOW_BOOK_RATINGS] ?: true,
             networkCoverBypass = prefs[Keys.NETWORK_COVER_BYPASS] ?: true,
             preferredCoversQuality = CoversQualityPreset.fromId(prefs[Keys.PREFERRED_COVERS_QUALITY]),
             catalogReleaseTag = prefs[Keys.CATALOG_RELEASE_TAG] ?: "",
@@ -1310,6 +1318,11 @@ class SettingsRepository internal constructor(
         store.edit { it[Keys.SHOW_COVERS] = enabled }
     }
 
+    suspend fun setShowBookRatings(enabled: Boolean) {
+        ensureInitialized()
+        store.edit { it[Keys.SHOW_BOOK_RATINGS] = enabled }
+    }
+
     suspend fun setNetworkCoverBypass(enabled: Boolean) {
         ensureInitialized()
         store.edit { it[Keys.NETWORK_COVER_BYPASS] = enabled }
@@ -1715,6 +1728,7 @@ class SettingsRepository internal constructor(
         appVersionName: String = "",
         appVersionCode: Int = 0,
         playbackHistory: List<BookProgressRecord> = emptyList(),
+        bookRatings: List<BookRatingRecord> = emptyList(),
     ): String {
         val snap = getSnapshot()
         val exportedServers = snap.servers.map { profile ->
@@ -1737,6 +1751,7 @@ class SettingsRepository internal constructor(
             homeWatchFolderLabel = snap.homeWatchFolderLabel,
             homeSyncAutoCheck = snap.homeSyncAutoCheck,
             showCovers = snap.showCovers,
+            showBookRatings = snap.showBookRatings,
             networkCoverBypass = snap.networkCoverBypass,
             preferredCoversQuality = snap.preferredCoversQuality.id,
             catalogAutoCheckEnabled = snap.catalogAutoCheckEnabled,
@@ -1785,6 +1800,9 @@ class SettingsRepository internal constructor(
                 .filter { it.bookId.isNotBlank() }
                 .sortedByDescending { it.updatedAtMs }
                 .map { ExportedBookProgress.fromRecord(it) },
+            bookRatings = bookRatings
+                .filter { it.title.isNotBlank() && it.rating in 1..5 }
+                .sortedByDescending { it.updatedAtMs },
             developerModeEnabled = snap.developerModeEnabled,
             devApkUseSmb = snap.devApkUseSmb,
             devApkSmbUnc = snap.devApkSmbUnc,
@@ -1807,8 +1825,10 @@ class SettingsRepository internal constructor(
                 "downloadFolderPath",
                 "watchTargetMode",
                 "showCovers",
+                "showBookRatings",
                 "wifiOnly",
                 "playbackHistory",
+                "bookRatings",
                 "formatVersion",
                 "app",
             )
@@ -1952,6 +1972,7 @@ class SettingsRepository internal constructor(
                 prefs[Keys.WATCH_FOLDER_LABEL] = backup.homeWatchFolderLabel.trim()
                 prefs[Keys.HOME_SYNC_AUTO_CHECK] = backup.homeSyncAutoCheck
                 prefs[Keys.SHOW_COVERS] = backup.showCovers
+                prefs[Keys.SHOW_BOOK_RATINGS] = backup.showBookRatings
                 prefs[Keys.NETWORK_COVER_BYPASS] = backup.networkCoverBypass
                 prefs[Keys.PREFERRED_COVERS_QUALITY] = CoversQualityPreset.fromId(backup.preferredCoversQuality).id
                 prefs[Keys.CATALOG_AUTO_CHECK_ENABLED] = backup.catalogAutoCheckEnabled
@@ -2009,6 +2030,9 @@ class SettingsRepository internal constructor(
                     entry.toRecord(remappedBookId = remapHistoryBookId(entry.bookId, libIdRemap))
                 }
 
+            val cleanRatings = backup.bookRatings
+                .filter { it.title.isNotBlank() && it.rating in 1..5 }
+
             SettingsImportSummary(
                 serverCount = importedProfiles.size,
                 extraFolderCount = cleanFolders.size,
@@ -2016,6 +2040,8 @@ class SettingsRepository internal constructor(
                 libraryCount = importedLibraries.size,
                 historyCount = remappedHistory.size,
                 playbackHistory = remappedHistory,
+                ratingsCount = cleanRatings.size,
+                bookRatings = cleanRatings,
             )
         }
     }

@@ -96,6 +96,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.rubooks.app.data.library.ManagedTorrentTaskRecord
 import com.rubooks.app.data.library.SavedSeederCheck
+import com.rubooks.app.data.model.BookRatingTarget
 import com.rubooks.app.data.model.CatalogAlertMatcher
 import com.rubooks.app.data.model.CatalogAlertRule
 import com.rubooks.app.data.model.CatalogAlertRuleType
@@ -116,7 +117,9 @@ import com.rubooks.app.data.model.TorrentDownloadItem
 import com.rubooks.app.data.torrents.DownloadIntegrationMode
 import com.rubooks.app.data.torrents.ManagedServerProfile
 import com.rubooks.app.data.torrents.ManagedTaskStatus
-import com.rubooks.app.ui.components.BookCoverImage
+import com.rubooks.app.ui.components.BookCoverWithRating
+import com.rubooks.app.ui.components.InteractiveStarRatingRow
+import com.rubooks.app.ui.components.LocalBookRatingsUi
 import com.rubooks.app.ui.components.CoversQualitySelector
 import com.rubooks.app.ui.components.ExpandableBookTitle
 import com.rubooks.app.ui.components.RemoteBookActionRow
@@ -713,10 +716,15 @@ private fun CatalogBookCard(
             modifier = Modifier.padding(12.dp),
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            BookCoverImage(
+            BookCoverWithRating(
                 model = book.coverModel,
                 contentDescription = book.title,
-                modifier = Modifier.size(width = 70.dp, height = 98.dp),
+                width = 70.dp,
+                height = 98.dp,
+                ratingTarget = remember(book.topicId, book.title, book.author) {
+                    BookRatingTarget.fromCatalogBook(book)
+                },
+                onPassThroughClick = onClick,
             )
             Column(
                 modifier = Modifier
@@ -936,12 +944,34 @@ fun BookDetailSheet(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    BookCoverImage(
+                    com.rubooks.app.ui.components.BookCoverImage(
                         model = book.coverModel,
                         contentDescription = book.title,
                         modifier = Modifier.size(width = 104.dp, height = 148.dp),
                         cornerRadius = 12.dp,
                     )
+                    val ratingsUi = LocalBookRatingsUi.current
+                    if (ratingsUi.showRatings) {
+                        val detailTarget = remember(book.topicId, book.title, book.author) {
+                            BookRatingTarget.fromCatalogBook(book)
+                        }
+                        val currentRating = ratingsUi.lookup.resolve(detailTarget)?.rating ?: 0
+                        InteractiveStarRatingRow(
+                            rating = currentRating,
+                            onSelectRating = { star ->
+                                if (star == currentRating) {
+                                    ratingsUi.onOpenRateDialog(detailTarget)
+                                } else {
+                                    ratingsUi.onSaveRating(detailTarget, star, null)
+                                }
+                            },
+                            onLongClick = { ratingsUi.onOpenRateDialog(detailTarget) },
+                            starSize = 17.dp,
+                            itemPadding = 1.dp,
+                            spaceBetween = true,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
                     SeedersBadge(
                         seeders = effective.seeders,
                         leechers = if (effective.isPeersOnly) null else effective.leechers,

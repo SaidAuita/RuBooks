@@ -23,6 +23,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -31,6 +32,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.rubooks.app.data.library.ManagedTorrentTaskRecord
+import com.rubooks.app.data.model.BookRatingTarget
 import com.rubooks.app.data.model.SmbCopyProgress
 import com.rubooks.app.data.torrents.ManagedTaskStatus
 
@@ -83,10 +85,14 @@ fun ManagedTaskCard(
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                BookCoverImage(
+                BookCoverWithRating(
                     model = task.coverModel ?: task.coverUrl?.takeIf { it.isNotBlank() },
                     contentDescription = task.title,
-                    modifier = Modifier.size(width = 48.dp, height = 68.dp),
+                    width = 48.dp,
+                    height = 68.dp,
+                    ratingTarget = remember(task.topicId, task.title, task.author) {
+                        BookRatingTarget.fromManagedTask(task)
+                    },
                 )
                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     ExpandableBookTitle(

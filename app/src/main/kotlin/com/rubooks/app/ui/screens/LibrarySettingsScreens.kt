@@ -67,6 +67,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.rubooks.app.data.model.BookRatingTarget
 import com.rubooks.app.data.model.HomeTrackedBook
 import com.rubooks.app.data.model.LibraryBrowserMode
 import com.rubooks.app.data.model.LocalBook
@@ -81,6 +82,8 @@ import com.rubooks.app.data.settings.SmbWatchConfig
 import com.rubooks.app.data.torrent.RemoteLibraryState
 import com.rubooks.app.data.torrents.BookUploadProgressState
 import com.rubooks.app.ui.components.BookCoverImage
+import com.rubooks.app.ui.components.BookCoverWithRating
+import com.rubooks.app.ui.components.CoverRatingStarsFooter
 import com.rubooks.app.ui.components.ExpandableBookTitle
 import com.rubooks.app.ui.components.FolderBreadcrumbsBar
 import com.rubooks.app.ui.components.RemoteBookCard
@@ -784,10 +787,14 @@ fun LibraryScreen(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                             ) {
-                                BookCoverImage(
+                                BookCoverWithRating(
                                     model = tracked.coverModel,
                                     contentDescription = tracked.title,
-                                    modifier = Modifier.size(width = 48.dp, height = 68.dp),
+                                    width = 48.dp,
+                                    height = 68.dp,
+                                    ratingTarget = remember(tracked.topicId, tracked.title, tracked.author) {
+                                        BookRatingTarget.fromHomeTracked(tracked)
+                                    },
                                 )
                                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                                     Text(
@@ -1261,6 +1268,10 @@ private fun LocalBookCard(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
+            val localRatingTarget = remember(book.id, book.matchedTopicId, book.title, book.author, book.updatedAtMs) {
+                BookRatingTarget.fromLocalBook(book)
+            }
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
             Box(modifier = Modifier.size(width = 60.dp, height = 84.dp)) {
                 BookCoverImage(
                     model = book.coverModel,
@@ -1325,6 +1336,12 @@ private fun LocalBookCard(
                         }
                     }
                 }
+            }
+            CoverRatingStarsFooter(
+                target = localRatingTarget,
+                coverWidth = 60.dp,
+                onPassThroughClick = onClick,
+            )
             }
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 ExpandableBookTitle(

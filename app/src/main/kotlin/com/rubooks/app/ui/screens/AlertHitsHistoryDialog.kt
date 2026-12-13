@@ -32,9 +32,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogProperties
+import com.rubooks.app.data.model.BookRatingTarget
 import com.rubooks.app.data.model.CatalogAlertHit
 import com.rubooks.app.data.model.CatalogBook
-import com.rubooks.app.ui.components.BookCoverImage
+import com.rubooks.app.ui.components.BookCoverWithRating
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -110,11 +111,23 @@ fun AlertHitsHistoryDialog(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                             ) {
-                                BookCoverImage(
+                                BookCoverWithRating(
                                     model = book?.coverModel,
                                     contentDescription = book?.title ?: hit.topicId,
-                                    modifier = Modifier.size(44.dp),
+                                    width = 44.dp,
+                                    height = 44.dp,
                                     cornerRadius = 6.dp,
+                                    ratingTarget = remember(hit.topicId, book?.title, book?.author) {
+                                        book?.let { BookRatingTarget.fromCatalogBook(it) }
+                                    },
+                                    onPassThroughClick = if (book != null) {
+                                        {
+                                            onDismiss()
+                                            onOpenBook(book)
+                                        }
+                                    } else {
+                                        null
+                                    },
                                 )
                                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                     Text(

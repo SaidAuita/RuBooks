@@ -3,6 +3,8 @@ package com.rubooks.app.data.library
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
+import com.rubooks.app.data.model.BookRatingRecord
+import com.rubooks.app.data.model.BookRatingResolver
 import com.rubooks.app.data.model.HomeBookStatus
 import com.rubooks.app.data.model.HomeTrackedBook
 import com.rubooks.app.data.model.RemoteServerBook
@@ -377,7 +379,7 @@ class RemoteServerCacheStore(
     }
 }
 
-class UserDatabase(context: Context) : SQLiteOpenHelper(context, "rubooks_user.db", null, 15) {
+class UserDatabase(context: Context) : SQLiteOpenHelper(context, "rubooks_user.db", null, 16) {
     private val dbJson = Json {
         ignoreUnknownKeys = true
         encodeDefaults = true
@@ -387,6 +389,8 @@ class UserDatabase(context: Context) : SQLiteOpenHelper(context, "rubooks_user.d
     )
     private val _progressChanged = MutableSharedFlow<Unit>(extraBufferCapacity = 4)
     val progressChanged: SharedFlow<Unit> = _progressChanged.asSharedFlow()
+    private val _ratingsChanged = MutableSharedFlow<Unit>(extraBufferCapacity = 4)
+    val ratingsChanged: SharedFlow<Unit> = _ratingsChanged.asSharedFlow()
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL(
             """
@@ -539,6 +543,32 @@ class UserDatabase(context: Context) : SQLiteOpenHelper(context, "rubooks_user.d
                 total_books INTEGER NOT NULL DEFAULT 0,
                 sample_topic_ids_csv TEXT NOT NULL DEFAULT ''
             )
+            """.trimIndent(),
+        )
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS book_ratings (
+                rating_key TEXT PRIMARY KEY NOT NULL,
+                topic_id TEXT,
+                rating INTEGER NOT NULL,
+                title TEXT NOT NULL,
+                author TEXT NOT NULL DEFAULT '',
+                performer TEXT NOT NULL DEFAULT '',
+                genres TEXT NOT NULL DEFAULT '',
+                series TEXT NOT NULL DEFAULT '',
+                release_year TEXT NOT NULL DEFAULT '',
+                duration TEXT NOT NULL DEFAULT '',
+                cover_path TEXT,
+                listened_at INTEGER NOT NULL DEFAULT 0,
+                rated_at INTEGER NOT NULL DEFAULT 0,
+                updated_at INTEGER NOT NULL DEFAULT 0
+            )
+            """.trimIndent(),
+        )
+        db.execSQL(
+            """
+            CREATE INDEX IF NOT EXISTS idx_book_ratings_topic
+            ON book_ratings(topic_id)
             """.trimIndent(),
         )
     }
@@ -1605,5 +1635,207 @@ class UserDatabase(context: Context) : SQLiteOpenHelper(context, "rubooks_user.d
             db.endTransaction()
         }
         deleteUids.size
+    }
+
+    suspend fun getAllBookRatings(): List<BookRatingRecord> = withContext(Dispatchers.IO) {
+        val out = mutableListOf<BookRatingRecord>()
+        readableDatabase.rawQuery(
+            """
+            SELECT rating_key, topic_id, rating, title, author, performer, genres, series,
+                   release_year, duration, cover_path, listened_at, rated_at, updated_at
+            FROM book_ratings
+            ORDER BY updated_at DESC
+            """.trimIndent(),
+            null,
+        ).use { c ->
+            while (c.moveToNext()) {
+                out += BookRatingRecord(
+                    ratingKey = c.getString(0),
+                    topicId = c.getString(1)?.takeIf { it.isNotBlank() },
+                    rating = c.getInt(2).coerceIn(1, 5),
+                    title = c.getString(3).orEmpty(),
+                    author = c.getString(4).orEmpty(),
+                    performer = c.getString(5).orEmpty(),
+                    genres = c.getString(6).orEmpty(),
+                    series = c.getString(7).orEmpty(),
+                    releaseYear = c.getString(8).orEmpty(),
+                    duration = c.getString(9).orEmpty(),
+                    coverPath = c.getString(10)?.takeIf { it.isNotBlank() },
+                    listenedAtMs = c.getLong(11),
+                    ratedAtMs = c.getLong(12),
+                    updatedAtMs = c.getLong(13),
+                )
+            }
+        }
+        out
+    }
+
+    suspend fun upsertBookRating(record: BookRatingRecord) = withContext(Dispatchers.IO) {
+        val clampedRating = record.rating.coerceIn(1, 5)
+        val cleanTopic = BookRatingResolver.canonicalTopicId(record.topicId)
+        val canonicalKey = BookRatingResolver.buildKey(cleanTopic, record.author, record.title)
+        val nowMs = System.currentTimeMillis()
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            var inheritedRatedAt = record.ratedAtMs
+            var inheritedListenedAt = record.listenedAtMs
+            if (cleanTopic != null) {
+                val legacyMetaKey = BookRatingResolver.metaKey(record.author, record.title)
+                if (legacyMetaKey != canonicalKey) {
+                    db.rawQuery(
+                        "SELECT listened_at, rated_at FROM book_ratings WHERE rating_key = ? LIMIT 1",
+                        arrayOf(legacyMetaKey),
+                    ).use { c ->
+                        if (c.moveToFirst()) {
+                            if (inheritedListenedAt <= 0L) inheritedListenedAt = c.getLong(0)
+                            if (inheritedRatedAt <= 0L) inheritedRatedAt = c.getLong(1)
+                        }
+                    }
+                    db.delete("book_ratings", "rating_key = ?", arrayOf(legacyMetaKey))
+                }
+            }
+            val effectiveRatedAt = inheritedRatedAt.takeIf { it > 0L } ?: nowMs
+            val effectiveUpdatedAt = record.updatedAtMs.takeIf { it > 0L } ?: nowMs
+            upsertBookRatingLocked(
+                db = db,
+                record = record.copy(
+                    ratingKey = canonicalKey,
+                    topicId = cleanTopic,
+                    rating = clampedRating,
+                    listenedAtMs = inheritedListenedAt.coerceAtLeast(0L),
+                    ratedAtMs = effectiveRatedAt,
+                    updatedAtMs = effectiveUpdatedAt,
+                ),
+            )
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+        _ratingsChanged.tryEmit(Unit)
+    }
+
+    private fun upsertBookRatingLocked(db: SQLiteDatabase, record: BookRatingRecord) {
+        db.execSQL(
+            """
+            INSERT INTO book_ratings(
+                rating_key, topic_id, rating, title, author, performer, genres, series,
+                release_year, duration, cover_path, listened_at, rated_at, updated_at
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(rating_key) DO UPDATE SET
+                topic_id = COALESCE(excluded.topic_id, book_ratings.topic_id),
+                rating = excluded.rating,
+                title = CASE WHEN excluded.title != '' THEN excluded.title ELSE book_ratings.title END,
+                author = CASE WHEN excluded.author != '' THEN excluded.author ELSE book_ratings.author END,
+                performer = CASE WHEN excluded.performer != '' THEN excluded.performer ELSE book_ratings.performer END,
+                genres = CASE WHEN excluded.genres != '' THEN excluded.genres ELSE book_ratings.genres END,
+                series = CASE WHEN excluded.series != '' THEN excluded.series ELSE book_ratings.series END,
+                release_year = CASE WHEN excluded.release_year != '' THEN excluded.release_year ELSE book_ratings.release_year END,
+                duration = CASE WHEN excluded.duration != '' THEN excluded.duration ELSE book_ratings.duration END,
+                cover_path = COALESCE(excluded.cover_path, book_ratings.cover_path),
+                listened_at = excluded.listened_at,
+                rated_at = CASE WHEN book_ratings.rated_at > 0 THEN book_ratings.rated_at ELSE excluded.rated_at END,
+                updated_at = excluded.updated_at
+            """.trimIndent(),
+            arrayOf<Any?>(
+                record.ratingKey,
+                record.topicId,
+                record.rating.coerceIn(1, 5),
+                record.title,
+                record.author,
+                record.performer,
+                record.genres,
+                record.series,
+                record.releaseYear,
+                record.duration,
+                record.coverPath,
+                record.listenedAtMs.coerceAtLeast(0L),
+                record.ratedAtMs.coerceAtLeast(0L),
+                record.updatedAtMs.coerceAtLeast(0L),
+            ),
+        )
+    }
+
+    suspend fun deleteBookRating(ratingKey: String) = withContext(Dispatchers.IO) {
+        if (ratingKey.isBlank()) return@withContext
+        writableDatabase.delete("book_ratings", "rating_key = ?", arrayOf(ratingKey))
+        _ratingsChanged.tryEmit(Unit)
+    }
+
+    suspend fun clearAllBookRatings() = withContext(Dispatchers.IO) {
+        writableDatabase.delete("book_ratings", null, null)
+        _ratingsChanged.tryEmit(Unit)
+    }
+
+    suspend fun updateListenedAtIfRated(
+        topicId: String?,
+        author: String,
+        title: String,
+        listenedAtMs: Long,
+    ) = withContext(Dispatchers.IO) {
+        if (listenedAtMs <= 0L) return@withContext
+        val cleanTopic = BookRatingResolver.canonicalTopicId(topicId)
+        val key = BookRatingResolver.buildKey(cleanTopic, author, title)
+        val db = writableDatabase
+        val updatedRows = if (cleanTopic != null) {
+            val stmt = db.compileStatement(
+                "UPDATE book_ratings SET listened_at = ?, updated_at = ? WHERE (rating_key = ? OR topic_id = ?) AND listened_at <= 0",
+            )
+            stmt.bindLong(1, listenedAtMs)
+            stmt.bindLong(2, listenedAtMs)
+            stmt.bindString(3, key)
+            stmt.bindString(4, cleanTopic)
+            stmt.executeUpdateDelete()
+        } else {
+            val stmt = db.compileStatement(
+                "UPDATE book_ratings SET listened_at = ?, updated_at = ? WHERE rating_key = ? AND listened_at <= 0",
+            )
+            stmt.bindLong(1, listenedAtMs)
+            stmt.bindLong(2, listenedAtMs)
+            stmt.bindString(3, key)
+            stmt.executeUpdateDelete()
+        }
+        if (updatedRows > 0) {
+            _ratingsChanged.tryEmit(Unit)
+        }
+    }
+
+    suspend fun importBookRatings(imported: List<BookRatingRecord>): Int = withContext(Dispatchers.IO) {
+        if (imported.isEmpty()) return@withContext 0
+        val existingByKey = getAllBookRatings().associateBy { it.ratingKey }
+        val db = writableDatabase
+        var applied = 0
+        db.beginTransaction()
+        try {
+            for (raw in imported) {
+                if (raw.title.isBlank() || raw.rating !in 1..5) continue
+                val cleanTopic = BookRatingResolver.canonicalTopicId(raw.topicId)
+                val canonicalKey = BookRatingResolver.buildKey(cleanTopic, raw.author, raw.title)
+                val current = existingByKey[canonicalKey]
+                if (current == null || raw.updatedAtMs >= current.updatedAtMs) {
+                    val nowMs = System.currentTimeMillis()
+                    upsertBookRatingLocked(
+                        db = db,
+                        record = raw.copy(
+                            ratingKey = canonicalKey,
+                            topicId = cleanTopic,
+                            rating = raw.rating.coerceIn(1, 5),
+                            listenedAtMs = if (raw.listenedAtMs > 0L) raw.listenedAtMs else (current?.listenedAtMs ?: 0L),
+                            ratedAtMs = raw.ratedAtMs.takeIf { it > 0L } ?: current?.ratedAtMs ?: nowMs,
+                            updatedAtMs = raw.updatedAtMs.takeIf { it > 0L } ?: nowMs,
+                        ),
+                    )
+                    applied++
+                }
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+        if (applied > 0) {
+            _ratingsChanged.tryEmit(Unit)
+        }
+        applied
     }
 }

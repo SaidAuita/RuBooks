@@ -35,7 +35,15 @@ import com.rubooks.app.data.torrents.TorrentLinkMatchConfidence
 import com.rubooks.app.ui.components.BatchTorrentLinkState
 import com.rubooks.app.ui.components.LinkTorrentDialogState
 import com.rubooks.app.data.model.BatchAvailabilityState
+import com.rubooks.app.data.model.BookRatingLookup
+import com.rubooks.app.data.model.BookRatingRecord
+import com.rubooks.app.data.model.BookRatingResolver
+import com.rubooks.app.data.model.BookRatingTarget
+import com.rubooks.app.data.model.BookRatingsExportFormat
+import com.rubooks.app.data.model.BookRatingsLlmExporter
 import com.rubooks.app.data.model.CatalogBook
+import com.rubooks.app.data.model.CatalogBookExportEnrichment
+import com.rubooks.app.data.model.CoversDbKey
 import com.rubooks.app.data.model.CatalogDownloadState
 import com.rubooks.app.data.model.CatalogMirrorMode
 import com.rubooks.app.data.model.CatalogSearchScope
@@ -167,6 +175,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _playbackHistory = MutableStateFlow<List<BookProgressRecord>>(emptyList())
     val playbackHistory: StateFlow<List<BookProgressRecord>> = _playbackHistory.asStateFlow()
 
+    private val _bookRatings = MutableStateFlow<List<BookRatingRecord>>(emptyList())
+    val bookRatings: StateFlow<List<BookRatingRecord>> = _bookRatings.asStateFlow()
+
+    private val _bookRatingLookup = MutableStateFlow(BookRatingLookup.EMPTY)
+    val bookRatingLookup: StateFlow<BookRatingLookup> = _bookRatingLookup.asStateFlow()
+
     private val _smbTestStatus = MutableStateFlow(SmbTestState())
     val smbTestStatus: StateFlow<SmbTestState> = _smbTestStatus.asStateFlow()
 
@@ -274,6 +288,25 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             refreshPlaybackHistory()
             container.userDatabase.progressChanged.collect {
                 refreshPlaybackHistory()
+                val pState = playerState.value
+                if (pState.hasActiveBook && pState.title.isNotBlank()) {
+                    val activeTopic = BookRatingResolver.canonicalNumericTopicId(pState.activeBookId)
+                    val existing = _bookRatingLookup.value.resolve(activeTopic, pState.author, pState.title)
+                    if (existing != null && existing.listenedAtMs <= 0L) {
+                        container.userDatabase.updateListenedAtIfRated(
+                            topicId = existing.topicId ?: activeTopic,
+                            author = pState.author,
+                            title = pState.title,
+                            listenedAtMs = System.currentTimeMillis(),
+                        )
+                    }
+                }
+            }
+        }
+        viewModelScope.launch {
+            refreshBookRatings()
+            container.userDatabase.ratingsChanged.collect {
+                refreshBookRatings()
             }
         }
         container.playerController.onCoverResolved = { localBook, topicId, coverModel ->
@@ -3552,10 +3585,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             runCatching {
                 val history = container.userDatabase.getPlaybackHistory()
+                val ratings = container.userDatabase.getAllBookRatings()
                 val jsonText = container.settingsRepository.exportSettingsToJson(
                     appVersionName = BuildConfig.VERSION_NAME,
                     appVersionCode = BuildConfig.VERSION_CODE,
                     playbackHistory = history,
+                    bookRatings = ratings,
                 )
                 withContext(Dispatchers.IO) {
                     getApplication<Application>().contentResolver.openOutputStream(uri)?.use { out ->
@@ -3563,10 +3598,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         out.flush()
                     } ?: error("Не удалось открыть файл для записи")
                 }
-                history.size
-            }.onSuccess { historyCount ->
-                val msg = if (historyCount > 0) {
-                    "Настройки и история ($historyCount) экспортированы в JSON"
+                history.size to ratings.size
+            }.onSuccess { (historyCount, ratingsCount) ->
+                val parts = buildList {
+                    if (historyCount > 0) add("история: $historyCount")
+                    if (ratingsCount > 0) add("оценки: $ratingsCount")
+                }
+                val msg = if (parts.isNotEmpty()) {
+                    "Настройки (${parts.joinToString(", ")}) экспортированы в JSON"
                 } else {
                     "Настройки экспортированы в JSON"
                 }
@@ -3589,6 +3628,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 if (summary.playbackHistory.isNotEmpty()) {
                     container.userDatabase.importPlaybackProgress(summary.playbackHistory)
                 }
+                if (summary.bookRatings.isNotEmpty()) {
+                    container.userDatabase.importBookRatings(summary.bookRatings)
+                }
                 summary
             }.onSuccess { summary ->
                 val updated = container.settingsRepository.getSnapshot()
@@ -3596,12 +3638,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 _onboardingReopened.value = false
                 refreshLibrary()
                 refreshPlaybackHistory()
+                refreshBookRatings()
                 container.homeServerManager.onActiveServerChanged()
                 val srvPart = if (summary.serverCount > 0) "серверов: ${summary.serverCount}" else "без серверов"
                 val libPart = if (summary.libraryCount > 0) ", библиотек: ${summary.libraryCount}" else ""
                 val foldersPart = if (summary.extraFolderCount > 0) ", доп. папок: ${summary.extraFolderCount}" else ""
                 val historyPart = if (summary.historyCount > 0) ", история: ${summary.historyCount}" else ""
-                _messages.tryEmit("Настройки импортированы ($srvPart$libPart$foldersPart$historyPart)")
+                val ratingsPart = if (summary.ratingsCount > 0) ", оценки: ${summary.ratingsCount}" else ""
+                _messages.tryEmit("Настройки импортированы ($srvPart$libPart$foldersPart$historyPart$ratingsPart)")
             }.onFailure { err ->
                 _messages.tryEmit("Ошибка импорта настроек: ${err.message}")
             }
@@ -4026,6 +4070,261 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             if (rel.isBlank()) base else File(base, rel).absolutePath
         } else {
             null
+        }
+    }
+
+    fun refreshBookRatings() {
+        viewModelScope.launch {
+            val all = container.userDatabase.getAllBookRatings()
+            _bookRatings.value = all
+            _bookRatingLookup.value = BookRatingLookup(all)
+        }
+    }
+
+    fun setShowBookRatings(enabled: Boolean) {
+        viewModelScope.launch {
+            container.settingsRepository.setShowBookRatings(enabled)
+        }
+    }
+
+    fun findSuggestedListenedAtMs(target: BookRatingTarget): Long {
+        val existing = _bookRatingLookup.value.resolve(target)
+        if (existing != null && existing.listenedAtMs > 0L) return existing.listenedAtMs
+        if (target.suggestedListenedAtMs > 0L) return target.suggestedListenedAtMs
+
+        val history = _playbackHistory.value
+        if (history.isEmpty()) return 0L
+        val cleanTopic = BookRatingResolver.canonicalTopicId(target.topicId)
+        if (cleanTopic != null) {
+            history.firstOrNull { it.bookId == cleanTopic && it.updatedAtMs > 0L }?.let { return it.updatedAtMs }
+        }
+        val normTargetTitle = BookRatingResolver.normalizeToken(target.title)
+        val normTargetAuthor = BookRatingResolver.normalizeToken(target.author)
+        if (normTargetTitle.length >= 4) {
+            history.firstOrNull { rec ->
+                rec.updatedAtMs > 0L &&
+                    BookRatingResolver.normalizeToken(rec.title) == normTargetTitle &&
+                    (normTargetAuthor.isEmpty() || rec.author.isBlank() || BookRatingResolver.normalizeToken(rec.author) == normTargetAuthor)
+            }?.let { return it.updatedAtMs }
+        }
+        return 0L
+    }
+
+    fun saveBookRating(
+        target: BookRatingTarget,
+        rating: Int,
+        listenedAtMs: Long? = null,
+    ) {
+        if (target.title.isBlank() || rating !in 1..5) return
+        viewModelScope.launch {
+            val nowMs = System.currentTimeMillis()
+            val existing = _bookRatingLookup.value.resolve(target)
+            val cleanTopic = BookRatingResolver.canonicalTopicId(target.topicId ?: existing?.topicId)
+            val catalogBook = if (cleanTopic != null && (target.genres.isBlank() || target.performer.isBlank() || target.author.isBlank())) {
+                runCatching { container.catalogRepository.getBookById(cleanTopic) }.getOrNull()
+            } else {
+                null
+            }
+            val effectiveAuthor = target.author
+                .ifBlank { catalogBook?.author.orEmpty() }
+                .ifBlank { existing?.author.orEmpty() }
+            val effectiveTitle = target.title
+                .ifBlank { catalogBook?.title.orEmpty() }
+                .ifBlank { existing?.title.orEmpty() }
+            val effectiveListenedAt = listenedAtMs ?: existing?.listenedAtMs?.takeIf { it > 0L } ?: findSuggestedListenedAtMs(target)
+            val canonicalKey = BookRatingResolver.buildKey(cleanTopic, effectiveAuthor, effectiveTitle)
+
+            val record = BookRatingRecord(
+                ratingKey = canonicalKey,
+                topicId = cleanTopic,
+                rating = rating.coerceIn(1, 5),
+                title = effectiveTitle,
+                author = effectiveAuthor,
+                performer = target.performer
+                    .ifBlank { catalogBook?.performer.orEmpty() }
+                    .ifBlank { existing?.performer.orEmpty() },
+                genres = target.genres
+                    .ifBlank {
+                        catalogBook?.genres?.ifBlank {
+                            com.rubooks.app.data.model.CatalogCategoryHelper.formatDisplayName(catalogBook.category)
+                        }.orEmpty()
+                    }
+                    .ifBlank { existing?.genres.orEmpty() },
+                series = target.series
+                    .ifBlank { catalogBook?.series.orEmpty() }
+                    .ifBlank { existing?.series.orEmpty() },
+                releaseYear = target.releaseYear
+                    .ifBlank { catalogBook?.releaseYear.orEmpty() }
+                    .ifBlank { existing?.releaseYear.orEmpty() },
+                duration = target.duration
+                    .ifBlank { catalogBook?.duration.orEmpty() }
+                    .ifBlank { existing?.duration.orEmpty() },
+                coverPath = target.coverPath
+                    ?: catalogBook?.localCoverFile?.absolutePath
+                    ?: catalogBook?.coverUrl
+                    ?: existing?.coverPath,
+                listenedAtMs = effectiveListenedAt.coerceAtLeast(0L),
+                ratedAtMs = existing?.ratedAtMs?.takeIf { it > 0L } ?: nowMs,
+                updatedAtMs = nowMs,
+            )
+            container.userDatabase.upsertBookRating(record)
+        }
+    }
+
+    fun deleteBookRating(ratingKey: String) {
+        viewModelScope.launch {
+            container.userDatabase.deleteBookRating(ratingKey)
+        }
+    }
+
+    fun deleteBookRatingForTarget(target: BookRatingTarget) {
+        val existing = _bookRatingLookup.value.resolve(target)
+        val key = existing?.ratingKey ?: BookRatingResolver.buildKey(target.topicId, target.author, target.title)
+        deleteBookRating(key)
+    }
+
+    fun clearAllBookRatings() {
+        viewModelScope.launch {
+            container.userDatabase.clearAllBookRatings()
+            _messages.tryEmit("Все оценки книг удалены")
+        }
+    }
+
+    fun resolveCoverModelForRating(record: BookRatingRecord): Any? {
+        record.coverPath?.takeIf { it.isNotBlank() }?.let { path ->
+            if (!path.startsWith("http://", ignoreCase = true) && !path.startsWith("https://", ignoreCase = true)) {
+                val file = File(path)
+                if (file.exists() && file.length() > 0L) return file
+            }
+        }
+        val tid = BookRatingResolver.canonicalTopicId(record.topicId)
+        if (tid != null && _catalogStats.value.coversDbCount > 0) {
+            return CoversDbKey(tid)
+        }
+        val normTitle = BookRatingResolver.normalizeToken(record.title)
+        _localBooks.value.firstOrNull { BookRatingResolver.normalizeToken(it.title) == normTitle && it.coverModel != null }
+            ?.coverModel?.let { return it }
+        remoteServerBooks.value.firstOrNull {
+            BookRatingResolver.normalizeToken(it.matchedTitle ?: it.name) == normTitle && it.coverModel != null
+        }?.coverModel?.let { return it }
+        record.coverPath?.takeIf {
+            it.startsWith("http://", ignoreCase = true) || it.startsWith("https://", ignoreCase = true)
+        }?.let { return it }
+        if (tid != null) {
+            return CoversDbKey(tid)
+        }
+        return null
+    }
+
+    fun openRatedBookDetails(record: BookRatingRecord, onNotFound: () -> Unit = {}) {
+        viewModelScope.launch {
+            val tid = BookRatingResolver.canonicalTopicId(record.topicId)
+            val direct = if (tid != null) {
+                runCatching { container.catalogRepository.getBookById(tid) }.getOrNull()
+            } else {
+                null
+            }
+            val found = direct ?: run {
+                val q = listOf(record.author, record.title).filter { it.isNotBlank() }.joinToString(" ").trim()
+                if (q.isNotEmpty()) {
+                    runCatching {
+                        container.catalogRepository.searchBooks(
+                            query = q,
+                            category = null,
+                            onlyWithMagnet = false,
+                            onlyWithCover = false,
+                            sortOrder = SortOrder.SEEDERS,
+                            limit = 5,
+                        ).books.firstOrNull {
+                            BookRatingResolver.normalizeToken(it.title) == BookRatingResolver.normalizeToken(record.title)
+                        }
+                    }.getOrNull()
+                } else {
+                    null
+                }
+            }
+            if (found != null) {
+                openBookDetails(found)
+            } else {
+                onNotFound()
+                _messages.tryEmit("Эта книга оценена вне базы каталога (или база не загружена)")
+            }
+        }
+    }
+
+    private suspend fun buildRatingsLlmExportBytesLocked(format: BookRatingsExportFormat): Pair<ByteArray, Int> {
+        val ratings = container.userDatabase.getAllBookRatings().filter { it.rating in 1..5 }
+        require(ratings.isNotEmpty()) { "Нет оценённых книг для экспорта" }
+        val topicIds = ratings.mapNotNull { BookRatingResolver.canonicalTopicId(it.topicId) }.distinct()
+        val catalogBooks = if (topicIds.isNotEmpty()) {
+            runCatching { container.catalogRepository.getBooksByIds(topicIds) }.getOrDefault(emptyList())
+        } else {
+            emptyList()
+        }
+        val enrichments = catalogBooks.associate { b ->
+            b.topicId to CatalogBookExportEnrichment(
+                topicId = b.topicId,
+                author = b.author,
+                performer = b.performer,
+                genres = b.genres.ifBlank { com.rubooks.app.data.model.CatalogCategoryHelper.formatDisplayName(b.category) },
+                series = b.series,
+                releaseYear = b.releaseYear,
+                duration = b.duration,
+                rawDescription = b.description,
+            )
+        }
+        val bytes = BookRatingsLlmExporter.buildExportBytes(
+            format = format,
+            records = ratings,
+            enrichments = enrichments,
+        )
+        return bytes to ratings.size
+    }
+
+    fun exportBookRatingsForLlmToUri(uri: Uri, format: BookRatingsExportFormat) {
+        viewModelScope.launch {
+            runCatching {
+                val (bytes, count) = withContext(Dispatchers.IO) {
+                    val pair = buildRatingsLlmExportBytesLocked(format)
+                    getApplication<Application>().contentResolver.openOutputStream(uri)?.use { out ->
+                        out.write(pair.first)
+                        out.flush()
+                    } ?: error("Не удалось открыть файл для записи")
+                    pair
+                }
+                count to bytes.size
+            }.onSuccess { (count, byteSize) ->
+                val kb = String.format(java.util.Locale.US, "%.1f КБ", byteSize / 1024.0)
+                _messages.tryEmit("Экспортировано книг: $count (${format.extension}, $kb)")
+            }.onFailure { err ->
+                _messages.tryEmit("Ошибка экспорта рейтинга: ${err.message}")
+            }
+        }
+    }
+
+    fun prepareBookRatingsShareFile(
+        format: BookRatingsExportFormat,
+        onReady: (File, BookRatingsExportFormat) -> Unit,
+    ) {
+        viewModelScope.launch {
+            runCatching {
+                withContext(Dispatchers.IO) {
+                    val (bytes, _) = buildRatingsLlmExportBytesLocked(format)
+                    val app = getApplication<Application>()
+                    val dir = File(app.cacheDir, "ratings_exports").apply {
+                        mkdirs()
+                        listFiles()?.forEach { runCatching { it.delete() } }
+                    }
+                    val dateTag = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(java.util.Date())
+                    val target = File(dir, format.buildFileName(dateTag))
+                    target.writeBytes(bytes)
+                    target
+                }
+            }.onSuccess { file ->
+                onReady(file, format)
+            }.onFailure { err ->
+                _messages.tryEmit("Ошибка подготовки файла: ${err.message}")
+            }
         }
     }
 }

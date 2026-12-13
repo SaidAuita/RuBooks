@@ -361,7 +361,12 @@
             <input type="checkbox" id="showCovers" onchange="state.showCovers = this.checked; refreshJsonPreview()" />
             Показывать обложки книг
           </label>
+          <label class="check-row">
+            <input type="checkbox" id="showBookRatings" onchange="state.showBookRatings = this.checked; refreshJsonPreview()" />
+            Показывать звёздочки рейтинга под обложками
+          </label>
         </div>
+        <div id="backupUserDataSummary" style="font-size:12px;color:var(--accent);display:none;"></div>
         <div class="actions" style="justify-content:space-between;">
           <span style="font-size:12px;color:var(--muted)">Предпросмотр JSON (формат RuBooks <code>SettingsBackup v1</code>)</span>
           <button type="button" class="small" onclick="copyJson()">Копировать JSON</button>
@@ -463,8 +468,8 @@ function createDefaultState(twoExamples = false) {
     app: "RuBooks",
     formatVersion: 1,
     exportedAtMs: Date.now(),
-    appVersionName: "1.34",
-    appVersionCode: 134,
+    appVersionName: "1.90",
+    appVersionCode: 190,
     downloadFolderPath: "/storage/emulated/0/Audiobooks",
     extraLibraryFolders: [],
     watchTargetMode: "SMB",
@@ -473,6 +478,7 @@ function createDefaultState(twoExamples = false) {
     homeWatchFolderLabel: "",
     homeSyncAutoCheck: true,
     showCovers: true,
+    showBookRatings: true,
     preferredCoversQuality: "hires",
     seederFreshnessHours: 24,
     playbackSpeed: 1.0,
@@ -511,6 +517,9 @@ function createDefaultState(twoExamples = false) {
     },
     managedServers: initialServers,
     activeManagedServerId: initialServers[0]?.id || null,
+    alertRules: [],
+    playbackHistory: [],
+    bookRatings: [],
   };
 }
 
@@ -881,6 +890,24 @@ function renderGeneral() {
   document.getElementById("seederFreshnessHours").value = state.seederFreshnessHours || 24;
   document.getElementById("wifiOnly").checked = !!state.wifiOnly;
   document.getElementById("showCovers").checked = state.showCovers !== false;
+  const ratingsCheck = document.getElementById("showBookRatings");
+  if (ratingsCheck) ratingsCheck.checked = state.showBookRatings !== false;
+  const summaryEl = document.getElementById("backupUserDataSummary");
+  if (summaryEl) {
+    const histCount = Array.isArray(state.playbackHistory) ? state.playbackHistory.length : 0;
+    const rateCount = Array.isArray(state.bookRatings) ? state.bookRatings.length : 0;
+    const alertCount = Array.isArray(state.alertRules) ? state.alertRules.length : 0;
+    if (histCount > 0 || rateCount > 0 || alertCount > 0) {
+      const parts = [];
+      if (histCount > 0) parts.push(`история прослушиваний: ${histCount}`);
+      if (rateCount > 0) parts.push(`оценки книг: ${rateCount}`);
+      if (alertCount > 0) parts.push(`оповещения: ${alertCount}`);
+      summaryEl.textContent = "В загруженном бэкапе сохранены данные профиля (" + parts.join(", ") + ") — они перенесутся в итоговый JSON без потерь.";
+      summaryEl.style.display = "block";
+    } else {
+      summaryEl.style.display = "none";
+    }
+  }
   refreshJsonPreview();
 }
 
@@ -999,6 +1026,9 @@ document.getElementById("fileInput").addEventListener("change", (ev) => {
         libraryServers: parsed.libraryServers || [],
         pathTemplates: customTemplates.length > 0 ? [customTemplates[0]] : base.pathTemplates,
         managedServers: importedManaged,
+        playbackHistory: Array.isArray(parsed.playbackHistory) ? parsed.playbackHistory : [],
+        bookRatings: Array.isArray(parsed.bookRatings) ? parsed.bookRatings : [],
+        alertRules: Array.isArray(parsed.alertRules) ? parsed.alertRules : [],
       };
       renderAll();
       showToast("Настройки успешно загружены из файла");

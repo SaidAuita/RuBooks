@@ -58,8 +58,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogProperties
 import com.rubooks.app.data.library.BookPositionCheckpoint
 import com.rubooks.app.data.library.BookProgressRecord
+import com.rubooks.app.data.model.BookRatingTarget
 import com.rubooks.app.ui.screens.settings.buildDisplayPositionEntries
-import com.rubooks.app.ui.components.BookCoverImage
+import com.rubooks.app.ui.components.BookCoverWithRating
 import com.rubooks.app.ui.components.ExpandableBookTitle
 import com.rubooks.app.ui.components.formatDurationMs
 import java.io.File
@@ -222,11 +223,16 @@ fun PlaybackHistorySheet(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                             ) {
-                                BookCoverImage(
+                                BookCoverWithRating(
                                     model = coverModel,
                                     contentDescription = record.title,
-                                    modifier = Modifier.size(54.dp),
+                                    width = 54.dp,
+                                    height = 54.dp,
                                     cornerRadius = 8.dp,
+                                    ratingTarget = remember(record.bookId, record.title, record.author, record.updatedAtMs) {
+                                        BookRatingTarget.fromProgressRecord(record, coverModel)
+                                    },
+                                    onPassThroughClick = { onPlayRecord(record) },
                                 )
 
                                 Column(

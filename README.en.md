@@ -40,8 +40,8 @@ An Android application (Android 11+) for searching, downloading, and listening t
   <tr>
     <td align="center"><img src="docs/screenshots/09_torrent_storage_servers.png" width="210" alt="qBittorrent and Synology locations"/><br/><sub><b>Locations & Seed Recovery</b></sub></td>
     <td align="center"><img src="docs/screenshots/10_torrent_storage_folders.png" width="210" alt="Folder template builder"/><br/><sub><b>Folder Template Builder</b></sub></td>
-    <td></td>
-    <td></td>
+    <td align="center"><img src="docs/screenshots/19_book_ratings_catalog.png" width="210" alt="Star ratings below covers"/><br/><sub><b>Star Ratings Below Covers</b></sub></td>
+    <td align="center"><img src="docs/screenshots/20_book_ratings_settings.png" width="210" alt="Book ratings & LLM export"/><br/><sub><b>Ratings & LLM Taste Export</b></sub></td>
   </tr>
 </table>
 
@@ -60,7 +60,14 @@ To avoid typing IP addresses, UNC paths, and templates on a phone keyboard:
 
 ---
 
-## What's New (v1.84 → v1.89)
+## What's New (v1.84 → v1.90)
+
+* **Personal Book Ratings (1–5★), Listened Dates & LLM Taste Profile Export (`v1.90`)**:
+  * **5-star rating bar below covers across all sections** (Catalog, My Books on Phone & SMB Shelves, Downloads, Playback History, Book Card, and Full-Screen Audio Player): thin gray outlines when unrated, 1–5 yellow stars when rated;
+  * in list views, short tap opens the book card while **long-press on the stars** opens the rating dialog (with automatic listened-date prefill from player history or manual calendar picker); one-tap rating in the Book Detail Sheet and Audio Player;
+  * cross-section matching between Catalog topics, local folders, and unlinked SMB folders (`topicId` + normalized `author + title`);
+  * dedicated **Settings → Book Ratings** screen: global visibility toggle, search, `5★..1★` filter chips, sort by rating / listened date / author, inline editing, and **2-format LLM taste export** (**compact `.md`** ready for ChatGPT / Claude / Gemini / DeepSeek chat upload with plot snippets, or **compressed `.json.gz`** archive);
+  * full inclusion of book ratings and listened dates in profile JSON backups (**Settings → General Settings → Export / Import JSON**) and `tools/RuBooks-Configurator.html` for seamless device migration.
 
 * **Catalog & Covers Schema v2 Size Optimization (`v1.86, v1.88` — requires `v1.88+`)**:
   * **`rubooks_catalog.db` reduced by 52.9% (`644 MB → 303 MB` / `289 MiB`)**: vertically split descriptions into a `zlib`-compressed `topic_descriptions` (`WITHOUT ROWID`) table, precomputed `origin_minutes` and `release_year`, stripped `&dn=` from magnet links, and removed redundant indexes, speeding up page-1 loading by up to **80×** (`213 ms → 2.7 ms`);

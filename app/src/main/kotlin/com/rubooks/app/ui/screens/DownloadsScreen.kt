@@ -64,6 +64,7 @@ import com.rubooks.app.torrent.BatteryOptimizationHelper
 import com.rubooks.app.data.library.BookProgressRecord
 import com.rubooks.app.data.library.ManagedTorrentTaskRecord
 import com.rubooks.app.data.library.PlaybackProgressMigrationHelper
+import com.rubooks.app.data.model.BookRatingTarget
 import com.rubooks.app.data.model.HomeBookStatus
 import com.rubooks.app.data.model.HomeTrackedBook
 import com.rubooks.app.data.model.LibraryBrowserMode
@@ -76,7 +77,7 @@ import com.rubooks.app.data.model.TorrentDownloadItem
 import com.rubooks.app.data.model.TorrentStateLabel
 import com.rubooks.app.data.settings.SmbWatchConfig
 import com.rubooks.app.data.torrents.ManagedServerProfile
-import com.rubooks.app.ui.components.BookCoverImage
+import com.rubooks.app.ui.components.BookCoverWithRating
 import com.rubooks.app.ui.components.ExpandableBookTitle
 import com.rubooks.app.ui.components.FolderBreadcrumbsBar
 import com.rubooks.app.ui.components.ManagedTaskCard
@@ -710,10 +711,14 @@ private fun HomeTrackedCard(
     ) {
         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                BookCoverImage(
+                BookCoverWithRating(
                     model = tracked.coverModel,
                     contentDescription = tracked.title,
-                    modifier = Modifier.size(width = 48.dp, height = 68.dp),
+                    width = 48.dp,
+                    height = 68.dp,
+                    ratingTarget = remember(tracked.topicId, tracked.title, tracked.author) {
+                        BookRatingTarget.fromHomeTracked(tracked)
+                    },
                 )
                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     ExpandableBookTitle(
@@ -884,10 +889,14 @@ private fun DownloadCard(
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                BookCoverImage(
+                BookCoverWithRating(
                     model = item.coverModel,
                     contentDescription = item.title,
-                    modifier = Modifier.size(width = 56.dp, height = 78.dp),
+                    width = 56.dp,
+                    height = 78.dp,
+                    ratingTarget = remember(item.topicId, item.title, item.author) {
+                        BookRatingTarget.fromTorrentDownload(item)
+                    },
                 )
                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     ExpandableBookTitle(

@@ -66,9 +66,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.rubooks.app.data.model.BookRatingTarget
 import com.rubooks.app.data.model.LocalChapter
 import com.rubooks.app.player.PlayerUiState
 import com.rubooks.app.ui.components.BookCoverImage
+import com.rubooks.app.ui.components.InteractiveStarRatingRow
+import com.rubooks.app.ui.components.LocalBookRatingsUi
 import com.rubooks.app.ui.components.formatBytes
 import com.rubooks.app.ui.components.formatDurationMs
 
@@ -365,36 +368,62 @@ fun FullPlayerSheet(
                 )
                 } // end top title/progress Column
 
-                // 3. Cover + Live Wi-Fi SMB Buffering Overlay
+                // 3. Cover + Live Wi-Fi SMB Buffering Overlay + Stars below cover
                 BoxWithConstraints(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth()
-                        .padding(vertical = 12.dp),
+                        .padding(vertical = 8.dp),
                     contentAlignment = Alignment.Center,
                 ) {
-                    val coverSide = minOf(maxWidth * 0.94f, maxHeight * 0.94f).coerceIn(180.dp, 400.dp)
-                    Box(contentAlignment = Alignment.Center) {
-                        BookCoverImage(
-                            model = state.coverModel,
-                            contentDescription = state.title,
-                            modifier = Modifier.size(coverSide),
-                            cornerRadius = 20.dp,
-                        )
-                        if (state.isBuffering || state.smbTelemetry.isConnecting) {
-                            Surface(
-                                color = Color.Black.copy(alpha = 0.65f),
-                                shape = CircleShape,
-                                modifier = Modifier.size(64.dp),
-                            ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    CircularProgressIndicator(
-                                        color = Color.White,
-                                        modifier = Modifier.size(34.dp),
-                                        strokeWidth = 3.dp,
-                                    )
+                    val ratingsUi = LocalBookRatingsUi.current
+                    val reservedForStars = if (ratingsUi.showRatings) 34.dp else 0.dp
+                    val coverSide = minOf(maxWidth * 0.94f, (maxHeight - reservedForStars) * 0.94f).coerceIn(160.dp, 400.dp)
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            BookCoverImage(
+                                model = state.coverModel,
+                                contentDescription = state.title,
+                                modifier = Modifier.size(coverSide),
+                                cornerRadius = 20.dp,
+                            )
+                            if (state.isBuffering || state.smbTelemetry.isConnecting) {
+                                Surface(
+                                    color = Color.Black.copy(alpha = 0.65f),
+                                    shape = CircleShape,
+                                    modifier = Modifier.size(64.dp),
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        CircularProgressIndicator(
+                                            color = Color.White,
+                                            modifier = Modifier.size(34.dp),
+                                            strokeWidth = 3.dp,
+                                        )
+                                    }
                                 }
                             }
+                        }
+                        if (ratingsUi.showRatings && state.title.isNotBlank()) {
+                            val playerTarget = remember(state.activeBookId, state.title, state.author, state.performer) {
+                                BookRatingTarget.fromPlayerState(state)
+                            }
+                            val currentRating = ratingsUi.lookup.resolve(playerTarget)?.rating ?: 0
+                            InteractiveStarRatingRow(
+                                rating = currentRating,
+                                onSelectRating = { star ->
+                                    if (star == currentRating) {
+                                        ratingsUi.onOpenRateDialog(playerTarget)
+                                    } else {
+                                        ratingsUi.onSaveRating(playerTarget, star, System.currentTimeMillis())
+                                    }
+                                },
+                                onLongClick = { ratingsUi.onOpenRateDialog(playerTarget) },
+                                starSize = 24.dp,
+                                spacing = 6.dp,
+                            )
                         }
                     }
                 }

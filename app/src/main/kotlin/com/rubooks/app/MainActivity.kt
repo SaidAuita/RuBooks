@@ -67,20 +67,26 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.rubooks.app.data.model.BookRatingTarget
+import com.rubooks.app.data.model.BookRatingsExportFormat
 import com.rubooks.app.data.model.LibraryBrowserMode
 import com.rubooks.app.data.model.RemoteServerBooksHelper
 import com.rubooks.app.data.model.SeederFreshnessHelper
 import com.rubooks.app.data.model.TorrentStateLabel
 import com.rubooks.app.ui.MainViewModel
 import com.rubooks.app.ui.components.BatchTorrentLinkDialog
+import com.rubooks.app.ui.components.BookRatingsUiContext
 import com.rubooks.app.ui.components.BrowserModeTopBarActions
 import com.rubooks.app.ui.components.ExpandTitlesTopBarButton
 import com.rubooks.app.ui.components.LinkRemoteTorrentDialog
+import com.rubooks.app.ui.components.LocalBookRatingsUi
 import com.rubooks.app.ui.components.LocalShowCovers
+import com.rubooks.app.ui.components.RateBookDialog
 import com.rubooks.app.ui.screens.AlertHitsHistoryDialog
 import com.rubooks.app.ui.screens.BookDetailSheet
 import com.rubooks.app.ui.screens.CatalogUpdateHistoryDialog
@@ -142,6 +148,8 @@ private fun RuBooksRoot(viewModel: MainViewModel) {
     val libraryLoadingStage by viewModel.libraryLoadingStage.collectAsStateWithLifecycle()
     val libraryScanProgress by viewModel.libraryScanProgress.collectAsStateWithLifecycle()
     val playbackHistory by viewModel.playbackHistory.collectAsStateWithLifecycle()
+    val bookRatings by viewModel.bookRatings.collectAsStateWithLifecycle()
+    val bookRatingLookup by viewModel.bookRatingLookup.collectAsStateWithLifecycle()
     val playerState by viewModel.playerState.collectAsStateWithLifecycle()
     val settings by viewModel.settings.collectAsStateWithLifecycle()
     val serverVerification by viewModel.serverVerificationState.collectAsStateWithLifecycle()
@@ -217,6 +225,7 @@ private fun RuBooksRoot(viewModel: MainViewModel) {
     var showCatalogUpdateHistory by rememberSaveable { mutableStateOf(false) }
     var pendingMoveBooks by remember { mutableStateOf<List<com.rubooks.app.data.model.LocalBook>>(emptyList()) }
     var requestedSettingsSection by remember { mutableStateOf<SettingsSection?>(null) }
+    var ratingDialogTarget by remember { mutableStateOf<BookRatingTarget?>(null) }
 
     val hasConfiguredAlerts = remember(settings.alertRules) {
         settings.alertRules.any { it.enabled }
@@ -339,6 +348,46 @@ private fun RuBooksRoot(viewModel: MainViewModel) {
         exportDebugLogPicker.launch("rubooks-debug-log-$stamp.txt")
     }
 
+    val exportRatingsMdPicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument(BookRatingsExportFormat.MARKDOWN.mimeType),
+    ) { uri ->
+        if (uri != null) viewModel.exportBookRatingsForLlmToUri(uri, BookRatingsExportFormat.MARKDOWN)
+    }
+
+    val exportRatingsGzPicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument(BookRatingsExportFormat.JSON_GZIP.mimeType),
+    ) { uri ->
+        if (uri != null) viewModel.exportBookRatingsForLlmToUri(uri, BookRatingsExportFormat.JSON_GZIP)
+    }
+
+    val launchSaveRatingsLlmExport: (BookRatingsExportFormat) -> Unit = { format ->
+        val dateTag = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(java.util.Date())
+        val fileName = format.buildFileName(dateTag)
+        when (format) {
+            BookRatingsExportFormat.MARKDOWN -> exportRatingsMdPicker.launch(fileName)
+            BookRatingsExportFormat.JSON_GZIP -> exportRatingsGzPicker.launch(fileName)
+        }
+    }
+
+    val launchShareRatingsLlmExport: (BookRatingsExportFormat) -> Unit = { format ->
+        viewModel.prepareBookRatingsShareFile(format) { file, fmt ->
+            runCatching {
+                val uri = FileProvider.getUriForFile(
+                    context,
+                    "${context.packageName}.fileprovider",
+                    file,
+                )
+                val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                    type = fmt.mimeType
+                    putExtra(Intent.EXTRA_STREAM, uri)
+                    putExtra(Intent.EXTRA_SUBJECT, "RuBooks — мои книжные оценки для подбора книг")
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+                context.startActivity(Intent.createChooser(sendIntent, "Поделиться рейтингом книг"))
+            }
+        }
+    }
+
     val downloadFolderPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
         if (uri != null) {
             runCatching {
@@ -383,7 +432,25 @@ private fun RuBooksRoot(viewModel: MainViewModel) {
 
     val tabTitles = listOf("Каталог", "Загрузки", "Мои книги", "Настройки")
 
-    CompositionLocalProvider(LocalShowCovers provides settings.showCovers) {
+    val ratingsUiContext = remember(settings.showBookRatings, bookRatingLookup) {
+        BookRatingsUiContext(
+            showRatings = settings.showBookRatings,
+            lookup = bookRatingLookup,
+            onOpenRateDialog = { target -> ratingDialogTarget = target },
+            onSaveRating = { target, rating, listenedAtMs ->
+                viewModel.saveBookRating(target, rating, listenedAtMs)
+            },
+            onClearRating = { target ->
+                viewModel.deleteBookRatingForTarget(target)
+            },
+            suggestListenedAtMs = viewModel::findSuggestedListenedAtMs,
+        )
+    }
+
+    CompositionLocalProvider(
+        LocalShowCovers provides settings.showCovers,
+        LocalBookRatingsUi provides ratingsUiContext,
+    ) {
         if (!settings.isLoaded) {
             Box(modifier = Modifier.fillMaxSize())
             return@CompositionLocalProvider
@@ -983,6 +1050,26 @@ private fun RuBooksRoot(viewModel: MainViewModel) {
                     onClearHistoryOlderThanDays = viewModel::clearHistoryOlderThanDays,
                     onClearHistoryOlderThanMonths = viewModel::clearHistoryOlderThanMonths,
                     onClearAllHistory = viewModel::clearAllHistory,
+                    bookRatings = bookRatings,
+                    onToggleShowBookRatings = viewModel::setShowBookRatings,
+                    resolveRatingCoverModel = viewModel::resolveCoverModelForRating,
+                    onChangeBookRating = { rec, newRating ->
+                        viewModel.saveBookRating(
+                            target = BookRatingTarget.fromRatingRecord(rec),
+                            rating = newRating,
+                            listenedAtMs = rec.listenedAtMs,
+                        )
+                    },
+                    onOpenEditBookRatingDialog = { rec, coverModel ->
+                        ratingDialogTarget = BookRatingTarget.fromRatingRecord(rec, coverModel)
+                    },
+                    onDeleteBookRating = viewModel::deleteBookRating,
+                    onClearAllBookRatings = viewModel::clearAllBookRatings,
+                    onOpenRatedBookInCatalog = { rec ->
+                        viewModel.openRatedBookDetails(rec)
+                    },
+                    onSaveRatingsLlmExport = launchSaveRatingsLlmExport,
+                    onShareRatingsLlmExport = launchShareRatingsLlmExport,
                     unseenAlertHitsCount = unseenAlertHitsCount,
                     totalAlertHitsCount = alertHits.size,
                     onSuggestAlertValues = viewModel::suggestAlertValues,
@@ -1284,5 +1371,30 @@ private fun RuBooksRoot(viewModel: MainViewModel) {
         onToggleSelect = viewModel::toggleBatchTorrentLinkSelection,
         onApplySelected = viewModel::applySelectedBatchTorrentLinks,
     )
+
+    ratingDialogTarget?.let { target ->
+        val existing = bookRatingLookup.resolve(target)
+        val initialRating = existing?.rating ?: 0
+        val initialListenedAt = existing?.listenedAtMs?.takeIf { it > 0L }
+            ?: viewModel.findSuggestedListenedAtMs(target)
+        RateBookDialog(
+            target = target,
+            initialRating = initialRating,
+            initialListenedAtMs = initialListenedAt,
+            onSave = { rating, listenedAtMs ->
+                viewModel.saveBookRating(
+                    target = target,
+                    rating = rating,
+                    listenedAtMs = listenedAtMs,
+                )
+            },
+            onClearRating = if (existing != null) {
+                { viewModel.deleteBookRating(existing.ratingKey) }
+            } else {
+                null
+            },
+            onDismiss = { ratingDialogTarget = null },
+        )
+    }
     }
 }

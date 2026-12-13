@@ -60,7 +60,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogProperties
 import com.rubooks.app.data.library.BookPositionCheckpoint
 import com.rubooks.app.data.library.BookProgressRecord
-import com.rubooks.app.ui.components.BookCoverImage
+import com.rubooks.app.data.model.BookRatingTarget
+import com.rubooks.app.ui.components.BookCoverWithRating
 import com.rubooks.app.ui.components.ExpandableBookTitle
 import com.rubooks.app.ui.components.formatDurationMs
 import java.io.File
@@ -220,11 +221,15 @@ fun PlaybackHistorySettingsSubScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        BookCoverImage(
+                        BookCoverWithRating(
                             model = coverModel,
                             contentDescription = activeBook.title,
-                            modifier = Modifier.size(56.dp),
+                            width = 56.dp,
+                            height = 56.dp,
                             cornerRadius = 8.dp,
+                            ratingTarget = remember(activeBook.bookId, activeBook.title, activeBook.author, activeBook.updatedAtMs) {
+                                BookRatingTarget.fromProgressRecord(activeBook, coverModel)
+                            },
                         )
                         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                             Text(
@@ -485,11 +490,16 @@ fun PlaybackHistorySettingsSubScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
-                            BookCoverImage(
+                            BookCoverWithRating(
                                 model = coverModel,
                                 contentDescription = record.title,
-                                modifier = Modifier.size(52.dp),
+                                width = 52.dp,
+                                height = 52.dp,
                                 cornerRadius = 8.dp,
+                                ratingTarget = remember(record.bookId, record.title, record.author, record.updatedAtMs) {
+                                    BookRatingTarget.fromProgressRecord(record, coverModel)
+                                },
+                                onPassThroughClick = { selectedBook = record },
                             )
                             Column(
                                 modifier = Modifier.weight(1f),

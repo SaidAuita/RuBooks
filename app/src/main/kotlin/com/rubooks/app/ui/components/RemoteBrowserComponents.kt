@@ -60,6 +60,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.rubooks.app.data.model.BookRatingTarget
 import com.rubooks.app.data.model.HomeBookStatus
 import com.rubooks.app.data.model.LibraryBrowserMode
 import com.rubooks.app.data.model.RemoteFolderNode
@@ -601,10 +602,14 @@ fun RemoteBookCard(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                BookCoverImage(
+                BookCoverWithRating(
                     model = remote.coverModel,
                     contentDescription = remote.matchedTitle ?: remote.name,
-                    modifier = Modifier.size(width = 52.dp, height = 74.dp),
+                    width = 52.dp,
+                    height = 74.dp,
+                    ratingTarget = remember(remote.matchedTopicId, remote.matchedTitle, remote.name, remote.matchedAuthor) {
+                        BookRatingTarget.fromRemoteBook(remote)
+                    },
                 )
                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                     ExpandableBookTitle(
