@@ -25,7 +25,14 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import java.util.concurrent.TimeUnit
+import org.libtorrent4j.swig.settings_pack
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -110,11 +117,13 @@ internal object TorrentPauseStateHelper {
         return indices.filter { it >= 0 }.sorted().joinToString(",")
     }
 
+    val PREVIEW_CHAPTER_INDICES: Set<Int> = setOf(0, 1)
+
     fun resolveSelectedChapters(
         selectedChaptersCsv: String?,
         firstChapterOnly: Boolean,
     ): Set<Int>? = parseSelectedChaptersCsv(selectedChaptersCsv)
-        ?: if (firstChapterOnly) setOf(0) else null
+        ?: if (firstChapterOnly) PREVIEW_CHAPTER_INDICES else null
 
     fun computeFilePrioritySwigValues(
         fileNames: List<String>,
@@ -163,7 +172,7 @@ internal object TorrentPauseStateHelper {
     ): IntArray = computeFilePrioritySwigValues(
         fileNames = fileNames,
         filePaths = filePaths,
-        selectedAudioOrderIndices = if (firstChapterOnly) setOf(0) else null,
+        selectedAudioOrderIndices = if (firstChapterOnly) PREVIEW_CHAPTER_INDICES else null,
     )
 
     fun shouldAutoPauseAfterPartialSelection(
@@ -244,6 +253,18 @@ class TorrentEngine(
     private val refreshSignal = Channel<Unit>(Channel.CONFLATED)
     private val manifestJson = Json { ignoreUnknownKeys = true }
     private val manifestDir by lazy { File(context.filesDir, "torrent_meta").apply { mkdirs() } }
+    private val dhtStateFile by lazy { File(context.filesDir, "libtorrent_dht_state.bin") }
+    private val metaHttpClient = OkHttpClient.Builder()
+        .connectTimeout(3, TimeUnit.SECONDS)
+        .readTimeout(4, TimeUnit.SECONDS)
+        .followRedirects(true)
+        .build()
+
+    @Volatile
+    private var lastDhtSaveAtMs: Long = 0L
+
+    @Volatile
+    private var currentWarmUpDht: Boolean = true
 
     @Volatile
     private var currentSeedingMode: TorrentSeedingMode = TorrentSeedingMode.STOP_AFTER_DOWNLOAD
@@ -302,7 +323,10 @@ class TorrentEngine(
             val snap = settingsRepository.getSnapshot()
             currentSeedingMode = snap.torrentSeedingMode
             currentWifiOnly = snap.wifiOnly
-            startSessionInternal()
+            currentWarmUpDht = snap.warmUpLocalDhtOnStart
+            if (currentWarmUpDht || userDatabase.getSavedTorrents().any { !it.isPaused && !it.isFinished }) {
+                startSessionInternal()
+            }
             registerNetworkCallbackIfNeeded()
             restoreSavedTorrents()
             launch {
@@ -314,10 +338,22 @@ class TorrentEngine(
             launch(Dispatchers.IO) {
                 settingsRepository.settingsFlow.collectLatest { updated ->
                     val changed = updated.torrentSeedingMode != currentSeedingMode || updated.wifiOnly != currentWifiOnly
+                    val dhtChanged = updated.warmUpLocalDhtOnStart != currentWarmUpDht
                     currentSeedingMode = updated.torrentSeedingMode
                     currentWifiOnly = updated.wifiOnly
+                    currentWarmUpDht = updated.warmUpLocalDhtOnStart
                     if (changed) {
                         onPolicyChanged()
+                    }
+                    if (dhtChanged) {
+                        if (currentWarmUpDht) {
+                            scope.launch {
+                                startSessionInternal()
+                                session?.let { if (it.isRunning && it.isPaused) it.resume() }
+                            }
+                        } else {
+                            stopSessionIfIdle()
+                        }
                     }
                 }
             }
@@ -333,25 +369,124 @@ class TorrentEngine(
                     applyPolicyChecksOnTorrentThread()
                     refreshSnapshotsOnTorrentThread()
                 }
+                maybeSaveDhtStateOnTorrentThread()
                 delay(1200L)
             }
         }
     }
 
-    private fun startSessionInternal() {
-        if (session != null) return
+    private fun buildOptimizedSettingsPack(): SettingsPack = SettingsPack().apply {
+        connectionsLimit(200)
+        activeDownloads(3)
+        activeSeeds(3)
+        activeLimit(8)
+        setEnableDht(true)
+        setBoolean(settings_pack.bool_types.enable_lsd.swigValue(), true)
+        setBoolean(settings_pack.bool_types.enable_upnp.swigValue(), true)
+        setBoolean(settings_pack.bool_types.enable_natpmp.swigValue(), true)
+        setBoolean(settings_pack.bool_types.announce_to_all_trackers.swigValue(), true)
+        setBoolean(settings_pack.bool_types.announce_to_all_tiers.swigValue(), true)
+        setString(
+            settings_pack.string_types.dht_bootstrap_nodes.swigValue(),
+            "router.bittorrent.com:6881,router.utorrent.com:6881,dht.transmissionbt.com:6881,dht.aelitis.com:6881,dht.libtorrent.org:25401",
+        )
+    }
+
+    private fun maybeSaveDhtStateOnTorrentThread(force: Boolean = false) {
+        val mgr = session ?: return
+        if (!mgr.isRunning) return
+        val now = System.currentTimeMillis()
+        if (!force && now - lastDhtSaveAtMs < 60_000L) return
         runCatching {
-            val pack = SettingsPack().apply {
-                connectionsLimit(180)
-                activeDownloads(3)
-                activeSeeds(3)
-                activeLimit(8)
+            if (mgr.stats().dhtNodes() >= 15L) {
+                val bytes = mgr.saveState()
+                if (bytes != null && bytes.isNotEmpty()) {
+                    val tmp = File(dhtStateFile.parentFile, "${dhtStateFile.name}.tmp")
+                    tmp.writeBytes(bytes)
+                    tmp.renameTo(dhtStateFile)
+                    lastDhtSaveAtMs = now
+                }
             }
+        }
+    }
+
+    fun getDhtStatus(): Pair<Boolean, Int> {
+        val mgr = session ?: return false to 0
+        if (!mgr.isRunning || mgr.isPaused) return false to 0
+        return true to runCatching { mgr.stats().dhtNodes().toInt() }.getOrDefault(0)
+    }
+
+    private fun hasAnyActiveDownloadOrSeed(): Boolean {
+        return metadataMap.keys.any { hash ->
+            !pausedHashes.contains(hash) && !policyPausedHashes.contains(hash) && !markedFinishedHashes.contains(hash)
+        }
+    }
+
+    fun pauseDhtIfIdle() {
+        scope.launch {
+            val mgr = session ?: return@launch
+            if (!mgr.isRunning || mgr.isPaused) return@launch
+            if (hasAnyActiveDownloadOrSeed()) return@launch
+            maybeSaveDhtStateOnTorrentThread(force = true)
+            runCatching {
+                mgr.pause()
+                Log.i("RuBooksTorrent", "Paused idle DHT session while app is in background")
+            }
+        }
+    }
+
+    fun resumeDhtIfRunning() {
+        scope.launch {
+            if (!currentWarmUpDht) return@launch
+            val mgr = session
+            if (mgr == null) {
+                startSessionInternal()
+            } else if (mgr.isRunning && mgr.isPaused) {
+                runCatching {
+                    mgr.resume()
+                    Log.i("RuBooksTorrent", "Resumed DHT session on app foreground")
+                }
+            }
+        }
+    }
+
+    fun stopSessionIfIdle() {
+        scope.launch {
+            val mgr = session ?: return@launch
+            if (hasAnyActiveDownloadOrSeed()) return@launch
+            maybeSaveDhtStateOnTorrentThread(force = true)
+            runCatching {
+                if (mgr.isRunning) mgr.stop()
+            }
+            session = null
+            Log.i("RuBooksTorrent", "Stopped idle libtorrent4j session")
+        }
+    }
+
+    private fun startSessionInternal() {
+        if (session != null) {
+            session?.let { if (it.isRunning && it.isPaused) runCatching { it.resume() } }
+            return
+        }
+        runCatching {
+            val pack = buildOptimizedSettingsPack()
             val mgr = SessionManager(false)
             mgr.addListener(alertListener)
-            mgr.start(SessionParams(pack))
+            val savedBytes = runCatching {
+                if (dhtStateFile.isFile && dhtStateFile.length() > 32L) dhtStateFile.readBytes() else null
+            }.getOrNull()
+            if (savedBytes != null) {
+                runCatching {
+                    mgr.start(SessionParams(savedBytes))
+                    mgr.applySettings(pack)
+                }.onFailure {
+                    mgr.start(SessionParams(pack))
+                }
+            } else {
+                mgr.start(SessionParams(pack))
+            }
             session = mgr
-            Log.i("RuBooksTorrent", "libtorrent4j session started")
+            Log.i("RuBooksTorrent", "libtorrent4j session started (warmDHT=${savedBytes != null})")
         }.onFailure { err ->
             Log.e("RuBooksTorrent", "Failed to start libtorrent4j session", err)
         }
@@ -668,7 +803,7 @@ class TorrentEngine(
             magnetUrl = magnet,
             savePath = bookDir.absolutePath,
             firstChapterOnly = firstChapterOnly,
-            selectedChaptersCsv = if (firstChapterOnly) "0" else null,
+            selectedChaptersCsv = if (firstChapterOnly) TorrentPauseStateHelper.encodeSelectedChaptersCsv(TorrentPauseStateHelper.PREVIEW_CHAPTER_INDICES) else null,
         )
         metadataMap[hash] = record
         pausedHashes.remove(hash)
@@ -688,7 +823,7 @@ class TorrentEngine(
                 applySequentialAndPrioritiesIfNeeded(
                     hash,
                     existing,
-                    if (firstChapterOnly) setOf(0) else null,
+                    if (firstChapterOnly) TorrentPauseStateHelper.PREVIEW_CHAPTER_INDICES else null,
                 )
                 resumeHandle(existing)
             }
@@ -699,17 +834,67 @@ class TorrentEngine(
         return Result.success(hash)
     }
 
-    suspend fun fetchTorrentFileBytes(magnet: String, timeoutSec: Int = 25): Result<ByteArray> {
+    private suspend fun fetchTorrentFromPublicCache(hashHex: String): ByteArray? = coroutineScope {
+        val upper = hashHex.trim().uppercase()
+        if (upper.length != 40) return@coroutineScope null
+        val urls = listOf(
+            "https://itorrents.org/torrent/$upper.torrent",
+            "https://torrage.info/torrent.php?h=$upper",
+        )
+        val results = urls.map { url ->
+            async(Dispatchers.IO) {
+                runCatching {
+                    val req = Request.Builder()
+                        .url(url)
+                        .header("User-Agent", "Mozilla/5.0 (Android 14; Mobile) RuBooks/1.0")
+                        .build()
+                    metaHttpClient.newCall(req).execute().use { resp ->
+                        if (!resp.isSuccessful) return@runCatching null
+                        val bytes = resp.body.bytes()
+                        if (bytes.size > 64 && bytes[0] == 'd'.code.toByte()) {
+                            val ti = TorrentInfo.bdecode(bytes)
+                            if (ti.infoHash().toHex().equals(hashHex, ignoreCase = true)) {
+                                Log.i("RuBooksTorrent", "Fetched .torrent metadata from cache: $url (${bytes.size} bytes)")
+                                bytes
+                            } else {
+                                null
+                            }
+                        } else {
+                            null
+                        }
+                    }
+                }.getOrNull()
+            }
+        }.awaitAll()
+        results.firstOrNull { it != null }
+    }
+
+    suspend fun fetchTorrentFileBytes(magnet: String, timeoutSec: Int = 45): Result<ByteArray> {
         ensureStarted()
+        val hashHint = extractInfoHash(magnet)?.lowercase().orEmpty()
+        if (hashHint.length == 40) {
+            val cachedFile = File(manifestDir, "$hashHint.torrent")
+            if (cachedFile.isFile && cachedFile.length() > 64L) {
+                runCatching { cachedFile.readBytes() }.getOrNull()?.let { return Result.success(it) }
+            }
+            val webBytes = fetchTorrentFromPublicCache(hashHint)
+            if (webBytes != null && webBytes.isNotEmpty()) {
+                runCatching { cachedFile.writeBytes(webBytes) }
+                return Result.success(webBytes)
+            }
+        }
         withContext(torrentDispatcher) { startSessionInternal() }
         val mgr = session ?: return Result.failure(IllegalStateException("Торрент-сессия не запущена"))
         return withContext(kotlinx.coroutines.Dispatchers.IO) {
             runCatching {
                 val tmpDir = File(context.cacheDir, "magnet_meta_${System.currentTimeMillis()}").apply { mkdirs() }
                 try {
-                    val bytes = mgr.fetchMagnet(magnet, timeoutSec, tmpDir)
+                    val bytes = mgr.fetchMagnet(magnet, timeoutSec.coerceAtLeast(35), tmpDir)
                     if (bytes == null || bytes.isEmpty()) {
                         error("Не удалось получить .torrent метаданные (нет пиров или таймаут)")
+                    }
+                    if (hashHint.length == 40) {
+                        runCatching { File(manifestDir, "$hashHint.torrent").writeBytes(bytes) }
                     }
                     bytes
                 } finally {
@@ -893,6 +1078,31 @@ class TorrentEngine(
         if (clean.isEmpty()) return
         ensureStarted()
         val key = hash.lowercase()
+        val csv = TorrentPauseStateHelper.encodeSelectedChaptersCsv(clean)
+        val isPreviewOnly = clean == TorrentPauseStateHelper.PREVIEW_CHAPTER_INDICES || clean == setOf(0)
+
+        // Update in-memory state synchronously BEFORE any coroutine suspend point so the 1200ms policy loop
+        // cannot re-pause the torrent while DB writes are in flight!
+        pausedHashes.remove(key)
+        policyPausedHashes.remove(key)
+        markedFinishedHashes.remove(key)
+        prioritizedHashes.remove(key)
+        localAudioCache.remove(key)
+        metadataMap[key]?.let {
+            metadataMap[key] = it.copy(
+                firstChapterOnly = isPreviewOnly,
+                selectedChaptersCsv = csv,
+                isPaused = false,
+                isFinished = false,
+            )
+        }
+        scope.launch(Dispatchers.IO) {
+            runCatching {
+                userDatabase.setTorrentChapterSelection(key, isPreviewOnly, csv)
+                userDatabase.setTorrentPaused(key, false)
+            }
+        }
+
         scope.launch {
             startSessionInternal()
             val existing = findHandle(key)
@@ -900,23 +1110,6 @@ class TorrentEngine(
             if (stats != null && stats.audioCount > 0 && clean.size >= stats.audioCount) {
                 resumeFullDownload(key)
                 return@launch
-            }
-            val csv = TorrentPauseStateHelper.encodeSelectedChaptersCsv(clean)
-            val isFirstOnly = clean == setOf(0)
-            metadataMap[key]?.let {
-                metadataMap[key] = it.copy(
-                    firstChapterOnly = isFirstOnly,
-                    selectedChaptersCsv = csv,
-                    isFinished = false,
-                )
-            }
-            prioritizedHashes.remove(key)
-            markedFinishedHashes.remove(key)
-            localAudioCache.remove(key)
-            withContext(Dispatchers.IO) {
-                runCatching {
-                    userDatabase.setTorrentChapterSelection(key, isFirstOnly, csv)
-                }
             }
             Log.i(
                 "RuBooksTorrent",
@@ -938,25 +1131,37 @@ class TorrentEngine(
                     pausedHashes.add(key)
                     metadataMap[key]?.let { metadataMap[key] = it.copy(isPaused = true) }
                     pauseHandle(existing)
-                    withContext(Dispatchers.IO) { runCatching { userDatabase.setTorrentPaused(key, true) } }
+                    scope.launch(Dispatchers.IO) { runCatching { userDatabase.setTorrentPaused(key, true) } }
                 } else {
-                    pausedHashes.remove(key)
-                    policyPausedHashes.remove(key)
-                    metadataMap[key]?.let { metadataMap[key] = it.copy(isPaused = false) }
-                    withContext(Dispatchers.IO) { runCatching { userDatabase.setTorrentPaused(key, false) } }
+                    runCatching { existing.setFlags(TorrentFlags.SEQUENTIAL_DOWNLOAD) }
                     resumeHandle(existing)
                     startForegroundService()
+                    // Re-verify after libtorrent processes async file priority change out of FINISHED state
+                    delay(350L)
+                    if (!pausedHashes.contains(key) && !policyPausedHashes.contains(key)) {
+                        findHandle(key)?.let { h ->
+                            applySequentialAndPrioritiesIfNeeded(key, h, clean, force = true)
+                            resumeHandle(h)
+                        }
+                    }
                 }
             } else {
-                pausedHashes.remove(key)
-                policyPausedHashes.remove(key)
-                metadataMap[key]?.let { metadataMap[key] = it.copy(isPaused = false) }
-                withContext(Dispatchers.IO) { runCatching { userDatabase.setTorrentPaused(key, false) } }
                 val cur = metadataMap[key]
                 if (cur != null) {
                     val dir = File(cur.savePath).apply { mkdirs() }
+                    val cachedTorrent = File(manifestDir, "$key.torrent")
                     runCatching {
-                        session?.download(cur.magnetUrl, dir, TorrentFlags.SEQUENTIAL_DOWNLOAD)
+                        if (cachedTorrent.isFile && cachedTorrent.length() > 64L) {
+                            val ti = TorrentInfo(cachedTorrent)
+                            session?.download(ti, dir, null, null, null, TorrentFlags.SEQUENTIAL_DOWNLOAD)
+                        } else {
+                            session?.download(cur.magnetUrl, dir, TorrentFlags.SEQUENTIAL_DOWNLOAD)
+                        }
+                    }
+                    delay(300L)
+                    findHandle(key)?.let { h ->
+                        applySequentialAndPrioritiesIfNeeded(key, h, clean, force = true)
+                        resumeHandle(h)
                     }
                     startForegroundService()
                 }
@@ -1382,7 +1587,8 @@ class TorrentEngine(
         val coverModel: Any? = topicId?.let { catalogRepository.resolveLocalCoverModel(it) } ?: rec?.coverUrl
         val isInactive = stateLabel == TorrentStateLabel.PAUSED || stateLabel == TorrentStateLabel.COMPLETED
         val activeSelectedOrders = if (isTorrentFinished) null else selectedOrders
-        val activeFirstChapterOnly = activeSelectedOrders == setOf(0)
+        val activeFirstChapterOnly = activeSelectedOrders == TorrentPauseStateHelper.PREVIEW_CHAPTER_INDICES ||
+            activeSelectedOrders == setOf(0)
         if (activeSelectedOrders != null) {
             val prioPreview = runCatching { handle.filePriorities().take(5).map { it.swig().toInt() } }.getOrNull()
             Log.i(

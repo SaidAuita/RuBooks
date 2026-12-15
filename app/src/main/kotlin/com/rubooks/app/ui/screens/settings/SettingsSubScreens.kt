@@ -940,6 +940,8 @@ fun FoldersConfigurationContent(
 fun TorrentSettingsSubScreen(
     settings: AppSettings,
     onToggleWifiOnly: (Boolean) -> Unit,
+    onToggleWarmUpLocalDht: (Boolean) -> Unit = {},
+    getLocalDhtStatus: () -> Pair<Boolean, Int> = { false to 0 },
     onSeedingModeChange: (TorrentSeedingMode) -> Unit,
 ) {
     val context = LocalContext.current
@@ -1050,6 +1052,57 @@ fun TorrentSettingsSubScreen(
                         )
                     }
                     Switch(checked = settings.wifiOnly, onCheckedChange = onToggleWifiOnly)
+                }
+            }
+        }
+
+        item {
+            var dhtStatus by remember { mutableStateOf(getLocalDhtStatus()) }
+            androidx.compose.runtime.LaunchedEffect(settings.warmUpLocalDhtOnStart) {
+                while (true) {
+                    dhtStatus = getLocalDhtStatus()
+                    kotlinx.coroutines.delay(2000L)
+                }
+            }
+            Card(
+                shape = RoundedCornerShape(18.dp),
+                colors = CardDefaults.cardColors(
+                    containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                ),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                        Text(
+                            text = "Фоновый прогрев локального DHT",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Text(
+                            text = "Заранее подключается к узлам DHT, чтобы книги начинали качаться на телефоне без VPN за пару секунд. Автоматически засыпает при сворачивании (если нет активных загрузок). Если качаете только на сервер — можно выключить для экономии батареи.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        val (dhtActive, dhtNodes) = dhtStatus
+                        val dhtLabel = when {
+                            dhtActive && dhtNodes > 0 -> "Локальный DHT: активно ($dhtNodes узлов)"
+                            dhtActive -> "Локальный DHT: подключение к узлам…"
+                            settings.warmUpLocalDhtOnStart -> "Локальный DHT: ожидание запуска"
+                            else -> "Локальный DHT: отключён в фоне (включится при скачивании)"
+                        }
+                        Text(
+                            text = dhtLabel,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (dhtActive && dhtNodes > 0) Color(0xFF4CAF50) else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(top = 4.dp),
+                        )
+                    }
+                    Switch(checked = settings.warmUpLocalDhtOnStart, onCheckedChange = onToggleWarmUpLocalDht)
                 }
             }
         }

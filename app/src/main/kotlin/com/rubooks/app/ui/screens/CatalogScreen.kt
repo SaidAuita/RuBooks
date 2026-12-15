@@ -1303,7 +1303,7 @@ fun BookDetailSheet(
                                 }
                             }
                             Text(
-                                text = "скачать 1 главу + пауза",
+                                text = "скачать 2 главы + пауза",
                                 style = MaterialTheme.typography.labelMedium,
                                 color = if (firstChapterOnly) sentGreenFg else MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,
@@ -1341,7 +1341,7 @@ fun BookDetailSheet(
                         ) {
                             Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(6.dp))
-                            Text(if (firstChapterOnly) "Скачать 1 главу на телефон" else "Скачать на телефон")
+                            Text(if (firstChapterOnly) "Скачать 2 главы на телефон" else "Скачать на телефон")
                         }
                     }
 
@@ -1997,8 +1997,8 @@ fun BookDetailSheet(
             title = { Text("Режим «1 глава»") },
             text = {
                 Text(
-                    "Для оценки качества аудиокниги можно скачать только 1 главу и запустить на воспроизведение. " +
-                        "После завершения 1-й главы торрент встанет на паузу. Если устраивает качество — можно продолжить скачивание всей книги.",
+                    "Для оценки качества аудиокниги можно скачать первые 2 главы (1-я часто бывает коротким вступлением) и запустить на воспроизведение. " +
+                        "После завершения 2 глав торрент встанет на паузу. Если устраивает качество — можно выбрать следующие главы или скачать всю книгу.",
                 )
             },
             confirmButton = {

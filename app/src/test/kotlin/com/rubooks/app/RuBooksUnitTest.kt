@@ -3410,8 +3410,8 @@ class RuBooksUnitTest {
             filePaths = paths,
             firstChapterOnly = true,
         )
-        // Natural order of audio: 1.mp3 (idx 4) -> 7; everything else (cover, 10, 2, 3) -> 0 (IGNORE)
-        assertEquals(listOf(0, 0, 0, 0, 7), trialPrio.toList())
+        // Natural order of audio: 1.mp3 (idx 4) -> 7, 2.mp3 (idx 2) -> 6; everything else (cover, 10, 3) -> 0 (IGNORE)
+        assertEquals(listOf(0, 0, 6, 0, 7), trialPrio.toList())
 
         val fullPrio = com.rubooks.app.torrent.TorrentPauseStateHelper.computeFilePrioritySwigValues(
             fileNames = names,
@@ -3523,7 +3523,7 @@ class RuBooksUnitTest {
         assertEquals("0,1,2,3,4", csv)
         assertEquals(firstFive, com.rubooks.app.torrent.TorrentPauseStateHelper.parseSelectedChaptersCsv(csv))
         assertEquals(
-            setOf(0),
+            setOf(0, 1),
             com.rubooks.app.torrent.TorrentPauseStateHelper.resolveSelectedChapters(null, firstChapterOnly = true),
         )
 

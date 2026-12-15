@@ -201,6 +201,8 @@ fun SettingsNavRoot(
     onRequestAllFilesAccess: () -> Unit,
     onSeederFreshnessChange: (Int) -> Unit,
     onToggleWifiOnly: (Boolean) -> Unit,
+    onToggleWarmUpLocalDht: (Boolean) -> Unit = {},
+    getLocalDhtStatus: () -> Pair<Boolean, Int> = { false to 0 },
     onTorrentSeedingModeChange: (TorrentSeedingMode) -> Unit = {},
     onIntegrationModeChange: (DownloadIntegrationMode) -> Unit = {},
     onSavePathTemplate: (PathTemplate) -> Unit = {},
@@ -522,6 +524,8 @@ fun SettingsNavRoot(
                 SettingsSection.TORRENT -> TorrentSettingsSubScreen(
                     settings = settings,
                     onToggleWifiOnly = onToggleWifiOnly,
+                    onToggleWarmUpLocalDht = onToggleWarmUpLocalDht,
+                    getLocalDhtStatus = getLocalDhtStatus,
                     onSeedingModeChange = onTorrentSeedingModeChange,
                 )
                 SettingsSection.TORRENT_STORAGE -> TorrentStorageSettingsScreen(

@@ -843,7 +843,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val res = container.torrentEngine.startBookDownload(book, firstChapterOnly = firstChapterOnly)
             if (res.isSuccess) {
                 val msg = if (firstChapterOnly) {
-                    "Загрузка 1-й главы «${book.title.take(28)}» начата. После скачивания встанет на паузу."
+                    "Загрузка первых 2 глав «${book.title.take(28)}» начата. После скачивания встанет на паузу."
                 } else {
                     "Загрузка «${book.title.take(32)}» начата. Когда 1-й файл скачается, можно сразу слушать!"
                 }
@@ -2819,6 +2819,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             container.settingsRepository.setWifiOnly(enabled)
             container.torrentEngine.onPolicyChanged()
         }
+    }
+
+    fun setWarmUpLocalDhtOnStart(enabled: Boolean) {
+        viewModelScope.launch {
+            container.settingsRepository.setWarmUpLocalDhtOnStart(enabled)
+        }
+    }
+
+    fun getLocalDhtStatus(): Pair<Boolean, Int> = container.torrentEngine.getDhtStatus()
+
+    fun onAppBackgrounded() {
+        container.torrentEngine.pauseDhtIfIdle()
+    }
+
+    fun onAppForegrounded() {
+        container.torrentEngine.resumeDhtIfRunning()
     }
 
     fun setTorrentSeedingMode(mode: TorrentSeedingMode) {

@@ -60,7 +60,13 @@ To avoid typing IP addresses, UNC paths, and templates on a phone keyboard:
 
 ---
 
-## What's New (v1.84 → v1.90)
+## What's New (v1.84 → v1.91)
+
+* **Warm DHT Without VPN, 2-Chapter Preview & Selective Chapter Resume Fix (`v1.91`)**:
+  * **Warm DHT & `.torrent` metadata cache**: the built-in `libtorrent4j` engine now persists its DHT routing table (`libtorrent_dht_state.bin`), uses 5 reliable bootstrap nodes + fast public `.torrent` cache lookup (`itorrents.org` / `torrage.info`) and a 45 s magnet timeout so audiobooks start downloading on mobile networks without VPN in seconds;
+  * **Battery-friendly DHT control**: added a **Background Local DHT Warmup** toggle with a live node counter in **Settings → Phone Seeding**, plus automatic DHT sleep (`pause()`) whenever the app is backgrounded with no active transfers;
+  * **First 2 chapters preview**: trial pre-download now fetches the **first 2 chapters** instead of 1 (since chapter 1 is often a short intro);
+  * **Fixed selective chapter continuation**: selecting additional chapters after the initial trial pause now immediately resumes downloading those chapters without requiring a full-book download.
 
 * **Personal Book Ratings (1–5★), Listened Dates & LLM Taste Profile Export (`v1.90`)**:
   * **5-star rating bar below covers across all sections** (Catalog, My Books on Phone & SMB Shelves, Downloads, Playback History, Book Card, and Full-Screen Audio Player): thin gray outlines when unrated, 1–5 yellow stars when rated;

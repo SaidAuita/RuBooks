@@ -244,8 +244,13 @@ private fun RuBooksRoot(viewModel: MainViewModel) {
     var hasAllFilesAccess by remember { mutableStateOf(Environment.isExternalStorageManager()) }
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) {
-                hasAllFilesAccess = Environment.isExternalStorageManager()
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> {
+                    hasAllFilesAccess = Environment.isExternalStorageManager()
+                }
+                Lifecycle.Event.ON_START -> viewModel.onAppForegrounded()
+                Lifecycle.Event.ON_STOP -> viewModel.onAppBackgrounded()
+                else -> Unit
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -1138,6 +1143,8 @@ private fun RuBooksRoot(viewModel: MainViewModel) {
                     onRequestAllFilesAccess = openAllFilesPermission,
                     onSeederFreshnessChange = viewModel::setSeederFreshnessHours,
                     onToggleWifiOnly = viewModel::setWifiOnly,
+                    onToggleWarmUpLocalDht = viewModel::setWarmUpLocalDhtOnStart,
+                    getLocalDhtStatus = viewModel::getLocalDhtStatus,
                     onTorrentSeedingModeChange = viewModel::setTorrentSeedingMode,
                     onIntegrationModeChange = viewModel::setDownloadIntegrationMode,
                     onSavePathTemplate = viewModel::savePathTemplate,

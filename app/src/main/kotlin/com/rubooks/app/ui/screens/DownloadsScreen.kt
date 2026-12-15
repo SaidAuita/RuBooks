@@ -907,8 +907,10 @@ private fun DownloadCard(
                     val speedStatus = when {
                         item.isFirstChapterTrialPaused && item.areAllSelectedAudioReady -> {
                             val readyLabel = if (audioCount > 1) "$readyCount/$audioCount гл." else "$readyCount гл."
-                            if (item.selectedChapterIndices == setOf(0) || item.firstChapterOnly) {
-                                "1 глава готова • Пауза ($readyLabel)"
+                            if (item.selectedChapterIndices == setOf(0, 1)) {
+                                "2 главы готовы • Пауза ($readyLabel)"
+                            } else if (item.selectedChapterIndices == setOf(0) || item.firstChapterOnly) {
+                                "Первые главы готовы • Пауза ($readyLabel)"
                             } else {
                                 "Выбранные готовы • Пауза ($readyLabel)"
                             }
@@ -917,7 +919,7 @@ private fun DownloadCard(
                         item.state == TorrentStateLabel.SEEDING -> "${item.state.title} • ↑ ${formatBytes(item.uploadSpeedBytesPerSec)}/с • пиры ${item.numPeers}"
                         item.isPartialSelection -> {
                             val selCount = item.selectedAudioCount.coerceAtMost(audioCount.coerceAtLeast(item.selectedAudioCount))
-                            val prefix = if (audioCount > 0) "Выбрано $selCount/$audioCount гл." else "1 глава"
+                            val prefix = if (audioCount > 0) "Выбрано $selCount/$audioCount гл." else "2 главы"
                             if (item.state == TorrentStateLabel.PAUSED) {
                                 "$prefix • Пауза • $pct%"
                             } else {

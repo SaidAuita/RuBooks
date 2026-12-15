@@ -159,6 +159,7 @@ data class AppSettings(
     val rewindSec: Int = 10,
     val forwardSec: Int = 30,
     val wifiOnly: Boolean = false,
+    val warmUpLocalDhtOnStart: Boolean = true,
     val torrentSeedingMode: TorrentSeedingMode = TorrentSeedingMode.STOP_AFTER_DOWNLOAD,
     val servers: List<ServerProfile> = emptyList(),
     val activeServerId: String? = null,
@@ -606,6 +607,7 @@ class SettingsRepository internal constructor(
         val REWIND_SEC = intPreferencesKey("rewind_sec")
         val FORWARD_SEC = intPreferencesKey("forward_sec")
         val WIFI_ONLY = booleanPreferencesKey("wifi_only")
+        val WARM_UP_LOCAL_DHT = booleanPreferencesKey("warm_up_local_dht")
         val TORRENT_SEEDING_MODE = stringPreferencesKey("torrent_seeding_mode")
 
         // v2 multi-server & onboarding
@@ -826,6 +828,7 @@ class SettingsRepository internal constructor(
             rewindSec = prefs[Keys.REWIND_SEC] ?: 10,
             forwardSec = prefs[Keys.FORWARD_SEC] ?: 30,
             wifiOnly = prefs[Keys.WIFI_ONLY] ?: false,
+            warmUpLocalDhtOnStart = prefs[Keys.WARM_UP_LOCAL_DHT] ?: true,
             torrentSeedingMode = runCatching {
                 TorrentSeedingMode.valueOf(prefs[Keys.TORRENT_SEEDING_MODE] ?: TorrentSeedingMode.STOP_AFTER_DOWNLOAD.name)
             }.getOrDefault(TorrentSeedingMode.STOP_AFTER_DOWNLOAD),
@@ -1403,6 +1406,11 @@ class SettingsRepository internal constructor(
     suspend fun setWifiOnly(enabled: Boolean) {
         ensureInitialized()
         store.edit { it[Keys.WIFI_ONLY] = enabled }
+    }
+
+    suspend fun setWarmUpLocalDhtOnStart(enabled: Boolean) {
+        ensureInitialized()
+        store.edit { it[Keys.WARM_UP_LOCAL_DHT] = enabled }
     }
 
     suspend fun setTorrentSeedingMode(mode: TorrentSeedingMode) {
