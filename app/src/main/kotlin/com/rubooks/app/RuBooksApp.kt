@@ -31,7 +31,7 @@ class AppContainer(application: Application) {
     val settingsRepository = SettingsRepository(application)
     val catalogRepository = CatalogRepository(application)
     val smbWatchClient = SmbWatchClient()
-    val catalogUpdater = CatalogUpdater(catalogRepository, smbWatchClient, settingsRepository)
+    val catalogUpdater = CatalogUpdater(catalogRepository, smbWatchClient, settingsRepository, application)
     val appUpdater = com.rubooks.app.data.catalog.AppUpdater(application)
     val userDatabase = UserDatabase(application)
     val imageLoader = ImageLoader.Builder(application)

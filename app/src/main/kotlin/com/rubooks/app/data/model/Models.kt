@@ -364,6 +364,10 @@ data class RemoteCatalogReleaseInfo(
     val fallbackCatalogUrl: String? = null,
     val fallbackCoversUrl: String? = null,
     val fallbackHiResCoversUrl: String? = null,
+    val torrentMagnet: String = "",
+    val torrentInfoHash: String = "",
+    val torrentFileUrl: String = "",
+    val torrentSizeBytes: Long = 0L,
 ) {
     val hasAnyCovers: Boolean
         get() = !coversUrl.isNullOrBlank() || !hiResCoversUrl.isNullOrBlank()

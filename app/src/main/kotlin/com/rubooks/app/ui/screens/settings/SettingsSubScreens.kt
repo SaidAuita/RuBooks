@@ -120,6 +120,8 @@ fun LibrarySettingsSubScreen(
     onApplyIncrementalUpdates: () -> Unit = {},
     onDownloadCatalogWithCovers: () -> Unit,
     onDownloadCatalogOnly: () -> Unit,
+    onDownloadCatalogFromTorrent: (magnetOverride: String, includeCovers: Boolean) -> Unit = { _, _ -> },
+    onCancelCatalogDownload: () -> Unit = {},
     onDownloadCoversOnly: () -> Unit,
     onDeleteCoversDb: () -> Unit,
     onReloadCatalog: () -> Unit,
@@ -234,7 +236,24 @@ fun LibrarySettingsSubScreen(
                         fontWeight = FontWeight.SemiBold,
                     )
                     if (downloadState.isDownloading) {
-                        Text(downloadState.stageLabel, style = MaterialTheme.typography.labelMedium)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text(
+                                downloadState.stageLabel,
+                                style = MaterialTheme.typography.labelMedium,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            OutlinedButton(
+                                onClick = onCancelCatalogDownload,
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                            ) {
+                                Text("⏹ Стоп", style = MaterialTheme.typography.labelSmall)
+                            }
+                        }
                         LinearProgressIndicator(
                             progress = { downloadState.progress },
                             modifier = Modifier.fillMaxWidth(),
@@ -543,6 +562,47 @@ fun LibrarySettingsSubScreen(
                             OutlinedButton(onClick = onDeleteCoversDb, modifier = Modifier.fillMaxWidth()) {
                                 Text("Удалить базу обложек (освободить место)")
                             }
+                        }
+
+                        HorizontalDivider(modifier = Modifier.padding(vertical = 6.dp))
+
+                        var customTorrentMagnet by remember { mutableStateOf("") }
+                        Text(
+                            text = "Загрузка баз через Торрент (P2P)",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Text(
+                            text = if (!rel?.torrentMagnet.isNullOrBlank()) {
+                                val szLabel = rel?.torrentSizeBytes?.takeIf { it > 0L }?.let { " (${formatBytes(it)})" }.orEmpty()
+                                "Раздача RuBooks_Base$szLabel подхватывается автоматически (demonii.com + DHT), работает без VPN."
+                            } else {
+                                "Скачивание баз напрямую по P2P (demonii.com + DHT) без VPN. Можно оставить поле пустым для авто-раздачи или вставить magnet/info_hash."
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        OutlinedTextField(
+                            value = customTorrentMagnet,
+                            onValueChange = { customTorrentMagnet = it },
+                            label = { Text("Magnet-ссылка или info_hash (необязательно)") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        Button(
+                            onClick = { onDownloadCatalogFromTorrent(customTorrentMagnet, true) },
+                            enabled = !downloadState.isDownloading && !downloadState.isCheckingUpdate,
+                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF1F6F43), contentColor = Color.White),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text("🧲 Торрент (P2P): База + ${preferredCoversQuality.shortTitleRu}")
+                        }
+                        OutlinedButton(
+                            onClick = { onDownloadCatalogFromTorrent(customTorrentMagnet, false) },
+                            enabled = !downloadState.isDownloading && !downloadState.isCheckingUpdate,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text("🧲 Торрент (P2P): Только база (без обложек)")
                         }
                     }
                 }

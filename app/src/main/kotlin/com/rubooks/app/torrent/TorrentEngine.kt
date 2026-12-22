@@ -450,6 +450,11 @@ class TorrentEngine(
         }
     }
 
+    internal suspend fun getOrStartSessionForDbSync(): SessionManager = withContext(torrentDispatcher) {
+        startSessionInternal()
+        session ?: error("Не удалось запустить локальную BitTorrent-сессию")
+    }
+
     fun stopSessionIfIdle() {
         scope.launch {
             val mgr = session ?: return@launch

@@ -1,5 +1,8 @@
 package com.rubooks.app.data.catalog
 
+import android.content.Context
+import android.net.wifi.WifiManager
+import android.os.PowerManager
 import com.rubooks.app.data.model.CatalogMirrorMode
 import com.rubooks.app.data.model.CatalogPatchManifest
 import com.rubooks.app.data.model.CatalogPatchPlanner
@@ -10,7 +13,10 @@ import com.rubooks.app.data.model.RemoteCatalogReleaseInfo
 import com.rubooks.app.data.settings.SettingsRepository
 import com.rubooks.app.data.settings.SmbWatchConfig
 import com.rubooks.app.data.torrent.SmbWatchClient
+import com.rubooks.app.torrent.TorrentEngine
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonArray
@@ -19,8 +25,13 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import org.libtorrent4j.AnnounceEntry
+import org.libtorrent4j.Priority
+import org.libtorrent4j.TorrentHandle
+import org.libtorrent4j.TorrentInfo
 import java.io.File
 import java.io.FileOutputStream
+import java.net.URLEncoder
 import java.util.concurrent.TimeUnit
 
 private const val RELEASES_API_URL = "https://api.github.com/repos/SaidAuita/RuBooks/releases"
@@ -32,10 +43,20 @@ private const val HF_BASE_MANIFEST_URL = "$HF_DATASET_BASE_URL/base/base_manifes
 private const val HF_UPDATES_MANIFEST_URL = "$HF_DATASET_BASE_URL/updates/updates_manifest.json"
 private const val SMB_RELEASE_SCHEME = "smb-release://"
 
+private val P2P_OPEN_TRACKERS = listOf(
+    "udp://open.demonii.com:1337/announce",
+    "udp://tracker.opentrackr.org:1337/announce",
+    "udp://open.stealth.si:80/announce",
+    "udp://tracker.torrent.eu.org:451/announce",
+    "udp://exodus.desync.com:6969/announce",
+    "udp://opentor.net:6969",
+)
+
 class CatalogUpdater(
     private val catalogRepository: CatalogRepository,
     private val smbWatchClient: SmbWatchClient? = null,
     private val settingsRepository: SettingsRepository? = null,
+    private val appContext: Context? = null,
 ) {
     private val client = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
@@ -173,6 +194,10 @@ class CatalogUpdater(
             pendingPatches = plannedPatches,
             coverCatchupPatches = catchupPatches,
             mirrorSourceLabel = "SMB Wi‑Fi",
+            torrentMagnet = meta.torrentMagnet,
+            torrentInfoHash = meta.torrentInfoHash,
+            torrentFileUrl = meta.torrentFileRelPath.takeIf { it.isNotBlank() }?.let { "$HF_DATASET_BASE_URL/$it" }.orEmpty(),
+            torrentSizeBytes = meta.torrentSizeBytes,
         )
     }
 
@@ -353,6 +378,10 @@ class CatalogUpdater(
             updatesTagName = updatesTag,
             pendingPatches = plannedPatches,
             coverCatchupPatches = catchupPatches,
+            torrentMagnet = baseManifestMeta.torrentMagnet,
+            torrentInfoHash = baseManifestMeta.torrentInfoHash,
+            torrentFileUrl = baseManifestMeta.torrentFileRelPath.takeIf { it.isNotBlank() }?.let { "$HF_DATASET_BASE_URL/$it" }.orEmpty(),
+            torrentSizeBytes = baseManifestMeta.torrentSizeBytes,
         )
     }
 
@@ -443,6 +472,10 @@ class CatalogUpdater(
             pendingPatches = plannedPatches,
             coverCatchupPatches = catchupPatches,
             mirrorSourceLabel = "Hugging Face",
+            torrentMagnet = parsedMeta.torrentMagnet,
+            torrentInfoHash = parsedMeta.torrentInfoHash,
+            torrentFileUrl = parsedMeta.torrentFileRelPath.takeIf { it.isNotBlank() }?.let { "$HF_DATASET_BASE_URL/$it" }.orEmpty(),
+            torrentSizeBytes = parsedMeta.torrentSizeBytes,
         )
     }
 
@@ -507,6 +540,10 @@ class CatalogUpdater(
         val catalogBuiltAt: String = "",
         val coversBuiltAt: String = "",
         val hiResCoversBuiltAt: String = "",
+        val torrentMagnet: String = "",
+        val torrentInfoHash: String = "",
+        val torrentFileRelPath: String = "",
+        val torrentSizeBytes: Long = 0L,
     )
 
     private fun parseBaseManifestMetadata(manifestText: String): BaseManifestMetadata {
@@ -524,12 +561,21 @@ class CatalogUpdater(
                 ?.jsonObject?.get("meta")?.jsonObject?.get("built_at")?.jsonPrimitive?.content.orEmpty().trim()
             val hiBuiltAt = filesObj?.get(CoversQualityPreset.HIGH_RES.assetFileName)
                 ?.jsonObject?.get("meta")?.jsonObject?.get("built_at")?.jsonPrimitive?.content.orEmpty().trim()
+            val torObj = baseObj["torrent"]?.jsonObject
+            val torMagnet = torObj?.get("magnet")?.jsonPrimitive?.content.orEmpty().trim()
+            val torHash = torObj?.get("info_hash")?.jsonPrimitive?.content.orEmpty().trim()
+            val torFile = torObj?.get("torrent_file")?.jsonPrimitive?.content.orEmpty().trim()
+            val torSize = torObj?.get("size_bytes")?.jsonPrimitive?.longOrNull ?: 0L
             BaseManifestMetadata(
                 baseEpoch = baseEpoch,
                 schemaVersion = schemaVer,
                 catalogBuiltAt = catBuiltAt,
                 coversBuiltAt = covBuiltAt,
                 hiResCoversBuiltAt = hiBuiltAt,
+                torrentMagnet = torMagnet,
+                torrentInfoHash = torHash,
+                torrentFileRelPath = torFile,
+                torrentSizeBytes = torSize,
             )
         }.getOrDefault(BaseManifestMetadata())
     }
@@ -717,6 +763,203 @@ class CatalogUpdater(
                 }
             }
             onProgress(stage, downloaded, total, 0L)
+        }
+    }
+
+    suspend fun downloadDatabasesViaTorrent(
+        torrentEngine: TorrentEngine,
+        magnetOrHash: String,
+        torrentFileUrl: String = "",
+        includeCovers: Boolean,
+        coversQuality: CoversQualityPreset = CoversQualityPreset.STANDARD,
+        onProgress: (stage: String, downloaded: Long, total: Long, speedBps: Long) -> Unit,
+    ): Result<CatalogStats> = withContext(Dispatchers.IO) {
+        val raw = magnetOrHash.trim()
+        if (raw.isBlank()) {
+            return@withContext Result.failure(IllegalArgumentException("Укажите magnet-ссылку или 40-символьный info_hash"))
+        }
+
+        val baseMagnet = if (raw.startsWith("magnet:", ignoreCase = true)) {
+            raw
+        } else {
+            val cleanHash = raw.replace(Regex("[^0-9a-fA-F]"), "").lowercase()
+            if (cleanHash.length != 40) {
+                return@withContext Result.failure(IllegalArgumentException("Некорректный magnet или 40-символьный info_hash"))
+            }
+            "magnet:?xt=urn:btih:$cleanHash&dn=RuBooks_Base"
+        }
+
+        val enrichedMagnet = buildString {
+            append(baseMagnet)
+            P2P_OPEN_TRACKERS.forEach { tr ->
+                if (!baseMagnet.contains(tr, ignoreCase = true)) {
+                    append("&tr=").append(URLEncoder.encode(tr, "UTF-8"))
+                }
+            }
+        }
+
+        val pm = appContext?.getSystemService(Context.POWER_SERVICE) as? PowerManager
+        val wakeLock = runCatching {
+            pm?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "RuBooks:TorrentDbSync")?.apply {
+                setReferenceCounted(false)
+                acquire(60L * 60L * 1000L)
+            }
+        }.getOrNull()
+        val wm = appContext?.applicationContext?.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+        @Suppress("DEPRECATION")
+        val wifiLock = runCatching {
+            wm?.createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, "RuBooks:TorrentDbWifi")?.apply {
+                setReferenceCounted(false)
+                acquire()
+            }
+        }.getOrNull()
+
+        val tempDir = File(catalogRepository.catalogDir(), "torrent_db_dl").apply {
+            deleteRecursively()
+            mkdirs()
+        }
+
+        var handle: TorrentHandle? = null
+        val sm = torrentEngine.getOrStartSessionForDbSync()
+
+        try {
+            if (sm.isPaused) sm.resume()
+            onProgress("Торрент (P2P): загрузка метаданных…", 0L, 1L, 0L)
+
+            var ti: TorrentInfo? = null
+            if (torrentFileUrl.isNotBlank()) {
+                ti = runCatching {
+                    val req = Request.Builder()
+                        .url(torrentFileUrl)
+                        .header("User-Agent", "RuBooks-Android")
+                        .build()
+                    client.newCall(req).execute().use { resp ->
+                        if (!resp.isSuccessful) return@use null
+                        val bytes = resp.body.bytes()
+                        if (bytes.size > 64) TorrentInfo.bdecode(bytes) else null
+                    }
+                }.getOrNull()
+            }
+
+            if (ti == null) {
+                onProgress("Торрент (P2P): поиск метаданных по DHT/трекерам…", 0L, 1L, 0L)
+                val metaBytes = sm.fetchMagnet(enrichedMagnet, 90, tempDir)
+                    ?: return@withContext Result.failure(
+                        IllegalStateException("Не удалось получить метаданные торрента (проверьте сеть / DHT)"),
+                    )
+                ti = TorrentInfo.bdecode(metaBytes)
+            }
+
+            val numFiles = ti.numFiles()
+            val files = ti.files()
+            val wantedCoversFileName = coversQuality.assetFileName.lowercase()
+            val fallbackCoversFileName = CoversQualityPreset.STANDARD.assetFileName.lowercase()
+
+            var hasExactCovers = false
+            for (i in 0 until numFiles) {
+                val fn = files.filePath(i).replace('\\', '/').substringAfterLast('/').lowercase()
+                if (fn == wantedCoversFileName) {
+                    hasExactCovers = true
+                    break
+                }
+            }
+            val targetCoversName = if (hasExactCovers) wantedCoversFileName else fallbackCoversFileName
+
+            val wantedIndices = ArrayList<Int>()
+            val priorities = Array(numFiles) { Priority.IGNORE }
+
+            for (i in 0 until numFiles) {
+                val fileName = files.filePath(i).replace('\\', '/').substringAfterLast('/').lowercase()
+                val want = when {
+                    fileName == "rubooks_catalog.db" -> true
+                    includeCovers && fileName == targetCoversName -> true
+                    else -> false
+                }
+                if (want) {
+                    wantedIndices.add(i)
+                    priorities[i] = if (fileName == "rubooks_catalog.db") Priority.TOP_PRIORITY else Priority.DEFAULT
+                }
+            }
+
+            if (wantedIndices.isEmpty()) {
+                return@withContext Result.failure(IllegalStateException("В торренте не найдены файлы баз RuBooks (*.db)"))
+            }
+
+            sm.download(ti, tempDir)
+            var foundHandle = sm.find(ti.infoHash())
+            var waitH = 0
+            while (foundHandle == null && waitH < 30) {
+                delay(150L)
+                foundHandle = sm.find(ti.infoHash())
+                waitH++
+            }
+            handle = foundHandle ?: return@withContext Result.failure(IllegalStateException("Не удалось запустить торрент-сессию"))
+
+            P2P_OPEN_TRACKERS.forEach { tr ->
+                runCatching { handle.addTracker(AnnounceEntry(tr)) }
+            }
+            handle.prioritizeFiles(priorities)
+            handle.resume()
+            runCatching { handle.forceReannounce() }
+            runCatching { handle.forceDHTAnnounce() }
+
+            val totalWantedBytes = wantedIndices.sumOf { files.fileSize(it).coerceAtLeast(1L) }
+
+            while (isActive) {
+                val fp = handle.fileProgress()
+                val st = handle.status()
+                var doneBytes = 0L
+                var allDone = true
+                for (idx in wantedIndices) {
+                    val fSz = files.fileSize(idx).coerceAtLeast(1L)
+                    val got = fp.getOrElse(idx) { 0L }.coerceAtMost(fSz)
+                    doneBytes += got
+                    if (got < fSz) allDone = false
+                }
+
+                val speedBps = st.downloadPayloadRate().toLong().coerceAtLeast(0L)
+                val peers = st.numPeers()
+                val seeds = st.numSeeds()
+                val stageText = if (peers == 0 && doneBytes == 0L) {
+                    "Торрент (P2P): поиск пиров (DHT: ${sm.stats().dhtNodes()})…"
+                } else {
+                    "Торрент (P2P): загрузка (с:$seeds / п:$peers)…"
+                }
+                onProgress(stageText, doneBytes, totalWantedBytes, speedBps)
+
+                if (allDone) break
+                delay(650L)
+            }
+
+            runCatching { sm.remove(handle) }
+            handle = null
+
+            onProgress("Установка скачанных баз…", totalWantedBytes, totalWantedBytes, 0L)
+            var stats = catalogRepository.getStats()
+            for (idx in wantedIndices) {
+                val rel = files.filePath(idx).replace('\\', '/')
+                val f = File(tempDir, rel)
+                if (!f.isFile || f.length() == 0L) continue
+                val low = f.name.lowercase()
+                when {
+                    low == "rubooks_catalog.db" -> {
+                        onProgress("Установка rubooks_catalog.db…", totalWantedBytes, totalWantedBytes, 0L)
+                        stats = catalogRepository.installCatalogDbFile(f).getOrThrow()
+                    }
+                    low == targetCoversName -> {
+                        onProgress("Установка ${f.name}…", totalWantedBytes, totalWantedBytes, 0L)
+                        stats = catalogRepository.installCoversDbFile(f).getOrThrow()
+                    }
+                }
+            }
+            Result.success(stats)
+        } catch (t: Throwable) {
+            Result.failure(t)
+        } finally {
+            handle?.let { h -> runCatching { sm.remove(h) } }
+            runCatching { tempDir.deleteRecursively() }
+            runCatching { if (wakeLock?.isHeld == true) wakeLock.release() }
+            runCatching { if (wifiLock?.isHeld == true) wifiLock.release() }
         }
     }
 }

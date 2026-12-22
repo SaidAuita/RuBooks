@@ -1126,6 +1126,10 @@ private fun RuBooksRoot(viewModel: MainViewModel) {
                     onApplyIncrementalUpdates = viewModel::applyIncrementalCatalogUpdates,
                     onDownloadCatalogWithCovers = { viewModel.downloadCatalogFromGitHub(includeCovers = true) },
                     onDownloadCatalogOnly = { viewModel.downloadCatalogFromGitHub(includeCovers = false) },
+                    onDownloadCatalogFromTorrent = { magnet, withCovers ->
+                        viewModel.downloadCatalogFromTorrent(magnetOverride = magnet, includeCovers = withCovers)
+                    },
+                    onCancelCatalogDownload = viewModel::cancelCatalogDownload,
                     onDownloadCoversOnly = viewModel::downloadCoversOnlyFromGitHub,
                     onDeleteCoversDb = viewModel::deleteCoversDb,
                     onToggleShowCovers = viewModel::setShowCovers,

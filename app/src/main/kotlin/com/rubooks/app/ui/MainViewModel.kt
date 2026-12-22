@@ -213,6 +213,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _catalogDownloadState = MutableStateFlow(CatalogDownloadState())
     val catalogDownloadState: StateFlow<CatalogDownloadState> = _catalogDownloadState.asStateFlow()
+    private var catalogDownloadJob: kotlinx.coroutines.Job? = null
 
     private val _appUpdateState = MutableStateFlow(com.rubooks.app.data.model.AppUpdateState())
     val appUpdateState: StateFlow<com.rubooks.app.data.model.AppUpdateState> = _appUpdateState.asStateFlow()
@@ -2341,6 +2342,100 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     availableRelease = rel,
                     hasIncrementalUpdates = true,
                     errorMessage = res.exceptionOrNull()?.message ?: "Ошибка применения обновления",
+                )
+            }
+        }
+    }
+
+    fun cancelCatalogDownload() {
+        catalogDownloadJob?.cancel()
+        catalogDownloadJob = null
+        if (_catalogDownloadState.value.isDownloading) {
+            _catalogDownloadState.value = _catalogDownloadState.value.copy(
+                isDownloading = false,
+                stageLabel = "",
+                statusMessage = "Загрузка базы остановлена",
+            )
+            _messages.tryEmit("Загрузка базы остановлена")
+        }
+    }
+
+    fun downloadCatalogFromTorrent(
+        magnetOverride: String = "",
+        includeCovers: Boolean = true,
+        coversQuality: CoversQualityPreset = settings.value.preferredCoversQuality,
+    ) {
+        if (_catalogDownloadState.value.isDownloading) return
+        catalogDownloadJob = viewModelScope.launch {
+            if (includeCovers) {
+                container.settingsRepository.setPreferredCoversQuality(coversQuality)
+                container.catalogRepository.setPreferredCoversQuality(coversQuality)
+            }
+            _catalogDownloadState.value = CatalogDownloadState(
+                isDownloading = true,
+                stageLabel = "Торрент (P2P): подготовка…",
+                availableRelease = _catalogDownloadState.value.availableRelease,
+            )
+            val overrideTrim = magnetOverride.trim()
+            var rel = _catalogDownloadState.value.availableRelease
+            if (overrideTrim.isBlank() && (rel == null || rel.torrentMagnet.isBlank())) {
+                rel = container.catalogUpdater.fetchLatestDatabaseRelease(
+                    _catalogStats.value,
+                    settings.value.catalogMirrorMode,
+                ).getOrNull() ?: rel
+            }
+
+            val resolvedMagnet = overrideTrim.ifBlank { rel?.torrentMagnet.orEmpty().trim() }
+            if (resolvedMagnet.isBlank()) {
+                _catalogDownloadState.value = CatalogDownloadState(
+                    availableRelease = rel,
+                    errorMessage = "Не найдена magnet-ссылка в манифесте — вставьте magnet или info_hash вручную",
+                )
+                return@launch
+            }
+
+            val useManifestTorrentUrl = overrideTrim.isBlank() ||
+                overrideTrim.equals(rel?.torrentMagnet.orEmpty().trim(), ignoreCase = true)
+            val resolvedTorrentUrl = if (useManifestTorrentUrl) rel?.torrentFileUrl.orEmpty() else ""
+
+            val res = container.catalogUpdater.downloadDatabasesViaTorrent(
+                torrentEngine = container.torrentEngine,
+                magnetOrHash = resolvedMagnet,
+                torrentFileUrl = resolvedTorrentUrl,
+                includeCovers = includeCovers,
+                coversQuality = coversQuality,
+            ) { stage, dl, total, speed ->
+                _catalogDownloadState.value = CatalogDownloadState(
+                    isDownloading = true,
+                    stageLabel = stage,
+                    downloadedBytes = dl,
+                    totalBytes = total,
+                    speedBytesPerSec = speed,
+                    availableRelease = rel,
+                )
+            }
+            if (res.isSuccess) {
+                val stats = res.getOrThrow()
+                if (includeCovers) {
+                    applyCoversDbChange(stats, coversQuality)
+                } else {
+                    _catalogStats.value = stats
+                    container.settingsRepository.setShowCovers(false)
+                    refreshCatalogLinkedUi()
+                }
+                _catalogDownloadState.value = CatalogDownloadState(
+                    availableRelease = rel,
+                    hasCatalogUpdate = false,
+                    hasCoversUpdate = !includeCovers && stats.coversDbCount == 0,
+                    statusMessage = "База установлена через Торрент (P2P): ${stats.totalBooks} книг",
+                )
+                _messages.tryEmit("База установлена через Торрент: ${stats.totalBooks} книг")
+            } else {
+                val err = res.exceptionOrNull()
+                if (err is kotlinx.coroutines.CancellationException) throw err
+                _catalogDownloadState.value = CatalogDownloadState(
+                    availableRelease = rel,
+                    errorMessage = err?.message ?: "Ошибка P2P-загрузки базы",
                 )
             }
         }
