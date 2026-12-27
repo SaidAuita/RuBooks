@@ -1,6 +1,11 @@
 package com.rubooks.app.ui.screens.settings
 
+import android.content.Intent
+import android.net.Uri
 import androidx.activity.compose.BackHandler
+import androidx.compose.ui.platform.LocalContext
+import com.rubooks.app.data.settings.HistorySyncTransport
+import com.rubooks.app.data.sync.WebDavHistorySyncBackend
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -168,14 +173,27 @@ fun PlaybackHistorySettingsSubScreen(
     loadCheckpoints: suspend (String) -> List<BookPositionCheckpoint>,
     onPlayAtPosition: (BookProgressRecord, Int, Long) -> Unit,
     historySyncEnabled: Boolean = false,
+    historySyncTransport: HistorySyncTransport = HistorySyncTransport.SMB,
     historySyncPrimaryUnc: String = "",
     historySyncSecondaryUnc: String = "",
     historySyncUsername: String = "",
     historySyncAnonymous: Boolean = true,
+    historySyncWebDavUrl: String = "",
+    historySyncWebDavUsername: String = "",
+    historySyncGoogleClientId: String = "",
+    historySyncGoogleEmail: String = "",
     getHistorySyncPassword: () -> String = { "" },
+    getHistorySyncWebDavPassword: () -> String = { "" },
+    getHistorySyncGoogleClientSecret: () -> String = { "" },
     historySyncStatus: com.rubooks.app.data.sync.HistorySyncStatus = com.rubooks.app.data.sync.HistorySyncStatus(),
     onSaveHistorySyncConfig: (enabled: Boolean, primaryUnc: String, secondaryUnc: String, username: String, password: String, anonymous: Boolean) -> Unit = { _, _, _, _, _, _ -> },
     onTestHistorySyncFolder: (primaryUnc: String, secondaryUnc: String, username: String, password: String, anonymous: Boolean, onResult: (Boolean, String) -> Unit) -> Unit = { _, _, _, _, _, _ -> },
+    onSaveHistorySyncWebDavConfig: (enabled: Boolean, url: String, username: String, password: String) -> Unit = { _, _, _, _ -> },
+    onTestHistorySyncWebDav: (url: String, username: String, password: String, onResult: (Boolean, String) -> Unit) -> Unit = { _, _, _, _ -> },
+    onSaveHistorySyncGoogleConfig: (enabled: Boolean, clientId: String, clientSecret: String) -> Unit = { _, _, _ -> },
+    onSignInHistorySyncGoogle: (clientId: String, clientSecret: String, openBrowser: (String) -> Unit, onResult: (Boolean, String) -> Unit) -> Unit = { _, _, _, _ -> },
+    onSignOutHistorySyncGoogle: () -> Unit = {},
+    onTestHistorySyncGoogle: (clientId: String, clientSecret: String, onResult: (Boolean, String) -> Unit) -> Unit = { _, _, _ -> },
     onSyncHistoryNow: () -> Unit = {},
 ) {
     var selectedBook by remember { mutableStateOf<BookProgressRecord?>(null) }
@@ -386,16 +404,29 @@ fun PlaybackHistorySettingsSubScreen(
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
-        HistorySmbSyncCard(
+        HistorySyncCard(
             enabled = historySyncEnabled,
+            transport = historySyncTransport,
             primaryUnc = historySyncPrimaryUnc,
             secondaryUnc = historySyncSecondaryUnc,
             username = historySyncUsername,
             anonymous = historySyncAnonymous,
+            webDavUrl = historySyncWebDavUrl,
+            webDavUsername = historySyncWebDavUsername,
+            googleClientId = historySyncGoogleClientId,
+            googleEmail = historySyncGoogleEmail,
             getPassword = getHistorySyncPassword,
+            getWebDavPassword = getHistorySyncWebDavPassword,
+            getGoogleClientSecret = getHistorySyncGoogleClientSecret,
             status = historySyncStatus,
-            onSave = onSaveHistorySyncConfig,
-            onTest = onTestHistorySyncFolder,
+            onSaveSmb = onSaveHistorySyncConfig,
+            onTestSmb = onTestHistorySyncFolder,
+            onSaveWebDav = onSaveHistorySyncWebDavConfig,
+            onTestWebDav = onTestHistorySyncWebDav,
+            onSaveGoogle = onSaveHistorySyncGoogleConfig,
+            onSignInGoogle = onSignInHistorySyncGoogle,
+            onSignOutGoogle = onSignOutHistorySyncGoogle,
+            onTestGoogle = onTestHistorySyncGoogle,
             onSyncNow = onSyncHistoryNow,
         )
         Row(
@@ -711,31 +742,70 @@ fun PlaybackHistorySettingsSubScreen(
 }
 
 @Composable
-private fun HistorySmbSyncCard(
+private fun HistorySyncCard(
     enabled: Boolean,
+    transport: HistorySyncTransport,
     primaryUnc: String,
     secondaryUnc: String,
     username: String,
     anonymous: Boolean,
+    webDavUrl: String,
+    webDavUsername: String,
+    googleClientId: String,
+    googleEmail: String,
     getPassword: () -> String,
+    getWebDavPassword: () -> String,
+    getGoogleClientSecret: () -> String,
     status: com.rubooks.app.data.sync.HistorySyncStatus,
-    onSave: (Boolean, String, String, String, String, Boolean) -> Unit,
-    onTest: (String, String, String, String, Boolean, (Boolean, String) -> Unit) -> Unit,
+    onSaveSmb: (Boolean, String, String, String, String, Boolean) -> Unit,
+    onTestSmb: (String, String, String, String, Boolean, (Boolean, String) -> Unit) -> Unit,
+    onSaveWebDav: (Boolean, String, String, String) -> Unit,
+    onTestWebDav: (String, String, String, (Boolean, String) -> Unit) -> Unit,
+    onSaveGoogle: (Boolean, String, String) -> Unit,
+    onSignInGoogle: (String, String, (String) -> Unit, (Boolean, String) -> Unit) -> Unit,
+    onSignOutGoogle: () -> Unit,
+    onTestGoogle: (String, String, (Boolean, String) -> Unit) -> Unit,
     onSyncNow: () -> Unit,
 ) {
+    val context = LocalContext.current
     var expanded by remember { mutableStateOf(false) }
+    var selectedTransport by remember(transport) { mutableStateOf(transport) }
     var draftEnabled by remember(enabled) { mutableStateOf(enabled) }
+
+    // SMB
     var draftPrimary by remember(primaryUnc) { mutableStateOf(primaryUnc) }
     var draftSecondary by remember(secondaryUnc) { mutableStateOf(secondaryUnc) }
     var draftUser by remember(username) { mutableStateOf(username) }
     var draftPwd by remember(primaryUnc, username) { mutableStateOf(getPassword()) }
     var draftAnon by remember(anonymous) { mutableStateOf(anonymous) }
+
+    // WebDAV
+    var draftWebDavUrl by remember(webDavUrl) { mutableStateOf(webDavUrl) }
+    var draftWebDavUser by remember(webDavUsername) { mutableStateOf(webDavUsername) }
+    var draftWebDavPwd by remember(webDavUrl, webDavUsername) { mutableStateOf(getWebDavPassword()) }
+
+    // Google Drive
+    var draftGoogleClientId by remember(googleClientId) { mutableStateOf(googleClientId) }
+    var draftGoogleSecret by remember(googleClientId) { mutableStateOf(getGoogleClientSecret()) }
+    var isSigningInGoogle by remember { mutableStateOf(false) }
+
     var isTesting by remember { mutableStateOf(false) }
     var testResult by remember { mutableStateOf<Pair<Boolean, String>?>(null) }
 
     val isDark = isAppDarkTheme()
     val okGreen = if (isDark) Color(0xFF81C784) else Color(0xFF2E7D32)
     val timeFmt = remember { SimpleDateFormat("HH:mm", Locale.forLanguageTag("ru-RU")) }
+
+    val transportLabel = when (transport) {
+        HistorySyncTransport.SMB -> "SMB"
+        HistorySyncTransport.WEBDAV -> "WebDAV"
+        HistorySyncTransport.GOOGLE_DRIVE -> "Google Drive"
+    }
+    val isConfigured = when (transport) {
+        HistorySyncTransport.SMB -> primaryUnc.isNotBlank() || secondaryUnc.isNotBlank()
+        HistorySyncTransport.WEBDAV -> webDavUrl.isNotBlank()
+        HistorySyncTransport.GOOGLE_DRIVE -> googleClientId.isNotBlank() && googleEmail.isNotBlank()
+    }
 
     Card(
         shape = RoundedCornerShape(14.dp),
@@ -765,7 +835,7 @@ private fun HistorySmbSyncCard(
                     )
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = if (enabled) "Синхронизация истории (SMB) • Вкл" else "Синхронизация истории (SMB)",
+                            text = if (enabled) "Синхронизация ($transportLabel) • Вкл" else "Синхронизация истории (SMB / WebDAV / Google)",
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.SemiBold,
                             maxLines = 1,
@@ -776,6 +846,8 @@ private fun HistorySmbSyncCard(
                             !status.lastError.isNullOrBlank() -> status.lastError
                             status.lastSyncedAtMs > 0L ->
                                 "${status.lastMessage ?: "Синхронизировано"} в ${timeFmt.format(Date(status.lastSyncedAtMs))}"
+                            transport == HistorySyncTransport.GOOGLE_DRIVE && googleEmail.isNotBlank() -> "Google: $googleEmail"
+                            transport == HistorySyncTransport.WEBDAV && webDavUrl.isNotBlank() -> webDavUrl
                             primaryUnc.isNotBlank() -> primaryUnc
                             else -> "Автообмен позициями и оценками при паузе (телефон ↔ ПК)"
                         }
@@ -792,7 +864,7 @@ private fun HistorySmbSyncCard(
                         )
                     }
                 }
-                if (enabled && (primaryUnc.isNotBlank() || secondaryUnc.isNotBlank())) {
+                if (enabled && isConfigured) {
                     IconButton(
                         onClick = onSyncNow,
                         enabled = !status.isSyncing,
@@ -822,7 +894,7 @@ private fun HistorySmbSyncCard(
                     Column(modifier = Modifier.weight(1f)) {
                         Text("Автосинхронизация при паузе и запуске", style = MaterialTheme.typography.bodyMedium)
                         Text(
-                            "Сбрасывает позицию и оценки в общую папку при паузе и подхватывает свежие при открытии",
+                            "Сбрасывает позицию и оценки при паузе и подхватывает свежие при открытии на другом устройстве",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -833,55 +905,205 @@ private fun HistorySmbSyncCard(
                     )
                 }
 
-                OutlinedTextField(
-                    value = draftPrimary,
-                    onValueChange = { draftPrimary = it; testResult = null },
-                    label = { Text("Основная SMB-папка (например, Работа)") },
-                    placeholder = { Text("\\\\192.168.0.22\\Exchange\\_Sync") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                OutlinedTextField(
-                    value = draftSecondary,
-                    onValueChange = { draftSecondary = it; testResult = null },
-                    label = { Text("Резервная SMB-папка (например, Дом)") },
-                    placeholder = { Text("\\\\192.168.1.4\\Exchange\\_Sync") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
+                // Выбор транспорта: SMB | WebDAV | Google Drive
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Text("Без пароля / системная сессия Windows", style = MaterialTheme.typography.bodySmall)
-                    Switch(
-                        checked = draftAnon,
-                        onCheckedChange = { draftAnon = it; testResult = null },
+                    FilterChip(
+                        selected = selectedTransport == HistorySyncTransport.SMB,
+                        onClick = { selectedTransport = HistorySyncTransport.SMB; testResult = null },
+                        label = { Text("SMB (сеть)") },
+                    )
+                    FilterChip(
+                        selected = selectedTransport == HistorySyncTransport.WEBDAV,
+                        onClick = { selectedTransport = HistorySyncTransport.WEBDAV; testResult = null },
+                        label = { Text("WebDAV / Яндекс") },
+                    )
+                    FilterChip(
+                        selected = selectedTransport == HistorySyncTransport.GOOGLE_DRIVE,
+                        onClick = { selectedTransport = HistorySyncTransport.GOOGLE_DRIVE; testResult = null },
+                        label = { Text("Google Drive") },
                     )
                 }
-                if (!draftAnon) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
+
+                when (selectedTransport) {
+                    HistorySyncTransport.SMB -> {
                         OutlinedTextField(
-                            value = draftUser,
-                            onValueChange = { draftUser = it },
-                            label = { Text("Логин SMB") },
+                            value = draftPrimary,
+                            onValueChange = { draftPrimary = it; testResult = null },
+                            label = { Text("Основная SMB-папка (например, Работа)") },
+                            placeholder = { Text("\\\\192.168.0.22\\Exchange\\_Sync") },
                             singleLine = true,
-                            modifier = Modifier.weight(1f),
+                            modifier = Modifier.fillMaxWidth(),
                         )
                         OutlinedTextField(
-                            value = draftPwd,
-                            onValueChange = { draftPwd = it },
-                            label = { Text("Пароль") },
+                            value = draftSecondary,
+                            onValueChange = { draftSecondary = it; testResult = null },
+                            label = { Text("Резервная SMB-папка (например, Дом)") },
+                            placeholder = { Text("\\\\192.168.1.4\\Exchange\\_Sync") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text("Без пароля / системная сессия Windows", style = MaterialTheme.typography.bodySmall)
+                            Switch(
+                                checked = draftAnon,
+                                onCheckedChange = { draftAnon = it; testResult = null },
+                            )
+                        }
+                        if (!draftAnon) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                OutlinedTextField(
+                                    value = draftUser,
+                                    onValueChange = { draftUser = it },
+                                    label = { Text("Логин SMB") },
+                                    singleLine = true,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                OutlinedTextField(
+                                    value = draftPwd,
+                                    onValueChange = { draftPwd = it },
+                                    label = { Text("Пароль") },
+                                    singleLine = true,
+                                    visualTransformation = PasswordVisualTransformation(),
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
+                        }
+                    }
+
+                    HistorySyncTransport.WEBDAV -> {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            OutlinedButton(
+                                onClick = {
+                                    draftWebDavUrl = WebDavHistorySyncBackend.YANDEX_DEFAULT_URL
+                                    testResult = null
+                                },
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                            ) {
+                                Text("Пресет: Яндекс.Диск", style = MaterialTheme.typography.labelSmall)
+                            }
+                            Text(
+                                "Нужен пароль приложения (id.yandex.ru/security)",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                        OutlinedTextField(
+                            value = draftWebDavUrl,
+                            onValueChange = { draftWebDavUrl = it; testResult = null },
+                            label = { Text("URL папки WebDAV") },
+                            placeholder = { Text(WebDavHistorySyncBackend.YANDEX_DEFAULT_URL) },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            OutlinedTextField(
+                                value = draftWebDavUser,
+                                onValueChange = { draftWebDavUser = it; testResult = null },
+                                label = { Text("Логин / Email") },
+                                singleLine = true,
+                                modifier = Modifier.weight(1f),
+                            )
+                            OutlinedTextField(
+                                value = draftWebDavPwd,
+                                onValueChange = { draftWebDavPwd = it; testResult = null },
+                                label = { Text("Пароль приложения") },
+                                singleLine = true,
+                                visualTransformation = PasswordVisualTransformation(),
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                    }
+
+                    HistorySyncTransport.GOOGLE_DRIVE -> {
+                        Text(
+                            text = "Синхронизация через скрытую папку appDataFolder в вашем Google Диске. Укажите OAuth Client ID (тип Desktop app в Google Cloud Console — один ключ подходит и для Windows, и для Android).",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        if (googleEmail.isNotBlank()) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Text(
+                                    text = "Подключён: $googleEmail",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = okGreen,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                                TextButton(onClick = { onSignOutGoogle(); testResult = null }) {
+                                    Text("Выйти")
+                                }
+                            }
+                        }
+                        OutlinedTextField(
+                            value = draftGoogleClientId,
+                            onValueChange = { draftGoogleClientId = it; testResult = null },
+                            label = { Text("Google OAuth Client ID") },
+                            placeholder = { Text("123456789-xxxx.apps.googleusercontent.com") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        OutlinedTextField(
+                            value = draftGoogleSecret,
+                            onValueChange = { draftGoogleSecret = it; testResult = null },
+                            label = { Text("Client Secret (для Desktop OAuth)") },
                             singleLine = true,
                             visualTransformation = PasswordVisualTransformation(),
-                            modifier = Modifier.weight(1f),
+                            modifier = Modifier.fillMaxWidth(),
                         )
+                        Button(
+                            onClick = {
+                                isSigningInGoogle = true
+                                testResult = null
+                                onSignInGoogle(
+                                    draftGoogleClientId,
+                                    draftGoogleSecret,
+                                    { authUrl ->
+                                        runCatching {
+                                            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(authUrl))
+                                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                            context.startActivity(intent)
+                                        }
+                                    },
+                                ) { ok, msg ->
+                                    isSigningInGoogle = false
+                                    testResult = ok to msg
+                                }
+                            },
+                            enabled = !isSigningInGoogle && draftGoogleClientId.isNotBlank(),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(
+                                if (isSigningInGoogle) "Ожидание входа в браузере..."
+                                else if (googleEmail.isNotBlank()) "Переподключить Google аккаунт"
+                                else "Войти через Google",
+                            )
+                        }
                     }
                 }
+
                 testResult?.let { (ok, msg) ->
                     Text(
                         text = msg,
@@ -889,6 +1111,7 @@ private fun HistorySmbSyncCard(
                         color = if (ok) okGreen else MaterialTheme.colorScheme.error,
                     )
                 }
+
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -897,19 +1120,37 @@ private fun HistorySmbSyncCard(
                         onClick = {
                             isTesting = true
                             testResult = null
-                            onTest(draftPrimary, draftSecondary, draftUser, draftPwd, draftAnon) { ok, msg ->
-                                isTesting = false
-                                testResult = ok to msg
+                            when (selectedTransport) {
+                                HistorySyncTransport.SMB -> onTestSmb(draftPrimary, draftSecondary, draftUser, draftPwd, draftAnon) { ok, msg ->
+                                    isTesting = false
+                                    testResult = ok to msg
+                                }
+                                HistorySyncTransport.WEBDAV -> onTestWebDav(draftWebDavUrl, draftWebDavUser, draftWebDavPwd) { ok, msg ->
+                                    isTesting = false
+                                    testResult = ok to msg
+                                }
+                                HistorySyncTransport.GOOGLE_DRIVE -> onTestGoogle(draftGoogleClientId, draftGoogleSecret) { ok, msg ->
+                                    isTesting = false
+                                    testResult = ok to msg
+                                }
                             }
                         },
-                        enabled = !isTesting && (draftPrimary.isNotBlank() || draftSecondary.isNotBlank()),
+                        enabled = !isTesting && when (selectedTransport) {
+                            HistorySyncTransport.SMB -> draftPrimary.isNotBlank() || draftSecondary.isNotBlank()
+                            HistorySyncTransport.WEBDAV -> draftWebDavUrl.isNotBlank()
+                            HistorySyncTransport.GOOGLE_DRIVE -> draftGoogleClientId.isNotBlank() && googleEmail.isNotBlank()
+                        },
                         modifier = Modifier.weight(1f),
                     ) {
                         Text(if (isTesting) "Проверка..." else "Проверить")
                     }
                     Button(
                         onClick = {
-                            onSave(draftEnabled, draftPrimary, draftSecondary, draftUser, draftPwd, draftAnon)
+                            when (selectedTransport) {
+                                HistorySyncTransport.SMB -> onSaveSmb(draftEnabled, draftPrimary, draftSecondary, draftUser, draftPwd, draftAnon)
+                                HistorySyncTransport.WEBDAV -> onSaveWebDav(draftEnabled, draftWebDavUrl, draftWebDavUser, draftWebDavPwd)
+                                HistorySyncTransport.GOOGLE_DRIVE -> onSaveGoogle(draftEnabled, draftGoogleClientId, draftGoogleSecret)
+                            }
                         },
                         modifier = Modifier.weight(1f),
                     ) {

@@ -49,6 +49,12 @@ enum class WatchTargetMode {
     SMB,
 }
 
+enum class HistorySyncTransport {
+    SMB,
+    WEBDAV,
+    GOOGLE_DRIVE,
+}
+
 @Serializable
 enum class WatchExportFormat(val title: String, val ext: String) {
     MAGNET(".magnet (qBittorrent / Deluge)", "magnet"),
@@ -194,12 +200,22 @@ data class AppSettings(
     val devApkSmbUsername: String = "",
     val devApkSmbAnonymous: Boolean = false,
     val historySyncEnabled: Boolean = false,
+    val historySyncTransport: HistorySyncTransport = HistorySyncTransport.SMB,
     val historySyncPrimaryUnc: String = "",
     val historySyncSecondaryUnc: String = "",
     val historySyncUsername: String = "",
     val historySyncAnonymous: Boolean = true,
+    val historySyncWebDavUrl: String = "",
+    val historySyncWebDavUsername: String = "",
+    val historySyncGoogleClientId: String = "",
+    val historySyncGoogleEmail: String = "",
     val historySyncDeviceId: String = "",
 ) {
+    fun isHistorySyncConfigured(): Boolean = when (historySyncTransport) {
+        HistorySyncTransport.SMB -> historySyncPrimaryUnc.isNotBlank() || historySyncSecondaryUnc.isNotBlank()
+        HistorySyncTransport.WEBDAV -> historySyncWebDavUrl.isNotBlank()
+        HistorySyncTransport.GOOGLE_DRIVE -> historySyncGoogleClientId.isNotBlank() && historySyncGoogleEmail.isNotBlank()
+    }
     fun toHistorySyncSmbConfigs(password: String): List<SmbWatchConfig> =
         listOf(historySyncPrimaryUnc, historySyncSecondaryUnc)
             .map { it.trim() }
@@ -569,11 +585,18 @@ data class SettingsBackup(
     val devApkSmbPassword: String = "",
     val devApkSmbAnonymous: Boolean = false,
     val historySyncEnabled: Boolean = false,
+    val historySyncTransport: String = HistorySyncTransport.SMB.name,
     val historySyncPrimaryUnc: String = "",
     val historySyncSecondaryUnc: String = "",
     val historySyncUsername: String = "",
     val historySyncPassword: String = "",
     val historySyncAnonymous: Boolean = true,
+    val historySyncWebDavUrl: String = "",
+    val historySyncWebDavUsername: String = "",
+    val historySyncWebDavPassword: String = "",
+    val historySyncGoogleClientId: String = "",
+    val historySyncGoogleClientSecret: String = "",
+    val historySyncGoogleEmail: String = "",
 )
 
 data class SettingsImportSummary(
@@ -675,10 +698,15 @@ class SettingsRepository internal constructor(
         val DEV_APK_SMB_USERNAME = stringPreferencesKey("dev_apk_smb_username")
         val DEV_APK_SMB_ANONYMOUS = booleanPreferencesKey("dev_apk_smb_anonymous")
         val HISTORY_SYNC_ENABLED = booleanPreferencesKey("history_sync_enabled")
+        val HISTORY_SYNC_TRANSPORT = stringPreferencesKey("history_sync_transport")
         val HISTORY_SYNC_PRIMARY_UNC = stringPreferencesKey("history_sync_primary_unc")
         val HISTORY_SYNC_SECONDARY_UNC = stringPreferencesKey("history_sync_secondary_unc")
         val HISTORY_SYNC_USERNAME = stringPreferencesKey("history_sync_username")
         val HISTORY_SYNC_ANONYMOUS = booleanPreferencesKey("history_sync_anonymous")
+        val HISTORY_SYNC_WEBDAV_URL = stringPreferencesKey("history_sync_webdav_url")
+        val HISTORY_SYNC_WEBDAV_USERNAME = stringPreferencesKey("history_sync_webdav_username")
+        val HISTORY_SYNC_GOOGLE_CLIENT_ID = stringPreferencesKey("history_sync_google_client_id")
+        val HISTORY_SYNC_GOOGLE_EMAIL = stringPreferencesKey("history_sync_google_email")
         val HISTORY_SYNC_DEVICE_ID = stringPreferencesKey("history_sync_device_id")
 
         val LEGACY_DETECTION_KEYS = listOf(
@@ -912,10 +940,17 @@ class SettingsRepository internal constructor(
             devApkSmbUsername = prefs[Keys.DEV_APK_SMB_USERNAME] ?: "",
             devApkSmbAnonymous = prefs[Keys.DEV_APK_SMB_ANONYMOUS] ?: false,
             historySyncEnabled = prefs[Keys.HISTORY_SYNC_ENABLED] ?: false,
+            historySyncTransport = prefs[Keys.HISTORY_SYNC_TRANSPORT]?.let { raw ->
+                runCatching { HistorySyncTransport.valueOf(raw) }.getOrDefault(HistorySyncTransport.SMB)
+            } ?: HistorySyncTransport.SMB,
             historySyncPrimaryUnc = prefs[Keys.HISTORY_SYNC_PRIMARY_UNC] ?: "",
             historySyncSecondaryUnc = prefs[Keys.HISTORY_SYNC_SECONDARY_UNC] ?: "",
             historySyncUsername = prefs[Keys.HISTORY_SYNC_USERNAME] ?: "",
             historySyncAnonymous = prefs[Keys.HISTORY_SYNC_ANONYMOUS] ?: true,
+            historySyncWebDavUrl = prefs[Keys.HISTORY_SYNC_WEBDAV_URL] ?: "",
+            historySyncWebDavUsername = prefs[Keys.HISTORY_SYNC_WEBDAV_USERNAME] ?: "",
+            historySyncGoogleClientId = prefs[Keys.HISTORY_SYNC_GOOGLE_CLIENT_ID] ?: "",
+            historySyncGoogleEmail = prefs[Keys.HISTORY_SYNC_GOOGLE_EMAIL] ?: "",
             historySyncDeviceId = prefs[Keys.HISTORY_SYNC_DEVICE_ID] ?: "",
         )
     }
@@ -1859,11 +1894,18 @@ class SettingsRepository internal constructor(
             devApkSmbPassword = getDeveloperApkSmbPassword(),
             devApkSmbAnonymous = snap.devApkSmbAnonymous,
             historySyncEnabled = snap.historySyncEnabled,
+            historySyncTransport = snap.historySyncTransport.name,
             historySyncPrimaryUnc = snap.historySyncPrimaryUnc,
             historySyncSecondaryUnc = snap.historySyncSecondaryUnc,
             historySyncUsername = snap.historySyncUsername,
             historySyncPassword = getHistorySyncPassword(),
             historySyncAnonymous = snap.historySyncAnonymous,
+            historySyncWebDavUrl = snap.historySyncWebDavUrl,
+            historySyncWebDavUsername = snap.historySyncWebDavUsername,
+            historySyncWebDavPassword = getHistorySyncWebDavPassword(),
+            historySyncGoogleClientId = snap.historySyncGoogleClientId,
+            historySyncGoogleClientSecret = getHistorySyncGoogleClientSecret(),
+            historySyncGoogleEmail = snap.historySyncGoogleEmail,
         )
         return backupJson.encodeToString(backup)
     }
@@ -2072,12 +2114,26 @@ class SettingsRepository internal constructor(
                 prefs[Keys.DEV_APK_SMB_UNC] = backup.devApkSmbUnc.trim()
                 prefs[Keys.DEV_APK_SMB_USERNAME] = backup.devApkSmbUsername.trim()
                 prefs[Keys.DEV_APK_SMB_ANONYMOUS] = backup.devApkSmbAnonymous
-                if (backup.historySyncPrimaryUnc.isNotBlank() || backup.historySyncSecondaryUnc.isNotBlank() || backup.historySyncEnabled) {
+                if (backup.historySyncPrimaryUnc.isNotBlank() ||
+                    backup.historySyncSecondaryUnc.isNotBlank() ||
+                    backup.historySyncWebDavUrl.isNotBlank() ||
+                    backup.historySyncGoogleClientId.isNotBlank() ||
+                    backup.historySyncEnabled
+                ) {
                     prefs[Keys.HISTORY_SYNC_ENABLED] = backup.historySyncEnabled
+                    prefs[Keys.HISTORY_SYNC_TRANSPORT] = runCatching {
+                        HistorySyncTransport.valueOf(backup.historySyncTransport).name
+                    }.getOrDefault(HistorySyncTransport.SMB.name)
                     prefs[Keys.HISTORY_SYNC_PRIMARY_UNC] = backup.historySyncPrimaryUnc.trim()
                     prefs[Keys.HISTORY_SYNC_SECONDARY_UNC] = backup.historySyncSecondaryUnc.trim()
                     prefs[Keys.HISTORY_SYNC_USERNAME] = backup.historySyncUsername.trim()
                     prefs[Keys.HISTORY_SYNC_ANONYMOUS] = backup.historySyncAnonymous
+                    prefs[Keys.HISTORY_SYNC_WEBDAV_URL] = backup.historySyncWebDavUrl.trim()
+                    prefs[Keys.HISTORY_SYNC_WEBDAV_USERNAME] = backup.historySyncWebDavUsername.trim()
+                    prefs[Keys.HISTORY_SYNC_GOOGLE_CLIENT_ID] = backup.historySyncGoogleClientId.trim()
+                    if (backup.historySyncGoogleEmail.isNotBlank()) {
+                        prefs[Keys.HISTORY_SYNC_GOOGLE_EMAIL] = backup.historySyncGoogleEmail.trim()
+                    }
                 }
                 prefs[Keys.LEGACY_MIGRATED] = true
                 if (backup.onboardingCompleted || importedProfiles.isNotEmpty() || importedLibraries.isNotEmpty() || backup.downloadFolderPath.isNotBlank()) {
@@ -2088,6 +2144,12 @@ class SettingsRepository internal constructor(
 
             if (backup.historySyncPassword.isNotEmpty()) {
                 secretStore.setPassword(HISTORY_SYNC_SMB_SECRET_ID, backup.historySyncPassword)
+            }
+            if (backup.historySyncWebDavPassword.isNotEmpty()) {
+                secretStore.setPassword(HISTORY_SYNC_WEBDAV_SECRET_ID, backup.historySyncWebDavPassword)
+            }
+            if (backup.historySyncGoogleClientSecret.isNotEmpty()) {
+                secretStore.setPassword(HISTORY_SYNC_GOOGLE_SECRET_ID, backup.historySyncGoogleClientSecret)
             }
             val remappedHistory = backup.playbackHistory
                 .filter { it.bookId.isNotBlank() }
@@ -2161,6 +2223,7 @@ class SettingsRepository internal constructor(
         }
         store.edit { prefs ->
             prefs[Keys.HISTORY_SYNC_ENABLED] = enabled
+            prefs[Keys.HISTORY_SYNC_TRANSPORT] = HistorySyncTransport.SMB.name
             prefs[Keys.HISTORY_SYNC_PRIMARY_UNC] = primaryUnc.trim()
             prefs[Keys.HISTORY_SYNC_SECONDARY_UNC] = secondaryUnc.trim()
             prefs[Keys.HISTORY_SYNC_USERNAME] = username.trim()
@@ -2168,7 +2231,66 @@ class SettingsRepository internal constructor(
         }
     }
 
+    suspend fun saveHistorySyncWebDavConfig(
+        enabled: Boolean,
+        url: String,
+        username: String,
+        password: String,
+    ) {
+        ensureInitialized()
+        if (password.isNotEmpty()) {
+            secretStore.setPassword(HISTORY_SYNC_WEBDAV_SECRET_ID, password)
+        }
+        store.edit { prefs ->
+            prefs[Keys.HISTORY_SYNC_ENABLED] = enabled
+            prefs[Keys.HISTORY_SYNC_TRANSPORT] = HistorySyncTransport.WEBDAV.name
+            prefs[Keys.HISTORY_SYNC_WEBDAV_URL] = url.trim()
+            prefs[Keys.HISTORY_SYNC_WEBDAV_USERNAME] = username.trim()
+        }
+    }
+
+    suspend fun saveHistorySyncGoogleConfig(
+        enabled: Boolean,
+        clientId: String,
+        clientSecret: String,
+    ) {
+        ensureInitialized()
+        if (clientSecret.isNotEmpty()) {
+            secretStore.setPassword(HISTORY_SYNC_GOOGLE_SECRET_ID, clientSecret.trim())
+        } else {
+            secretStore.deletePassword(HISTORY_SYNC_GOOGLE_SECRET_ID)
+        }
+        store.edit { prefs ->
+            prefs[Keys.HISTORY_SYNC_ENABLED] = enabled
+            prefs[Keys.HISTORY_SYNC_TRANSPORT] = HistorySyncTransport.GOOGLE_DRIVE.name
+            prefs[Keys.HISTORY_SYNC_GOOGLE_CLIENT_ID] = clientId.trim()
+        }
+    }
+
+    suspend fun saveHistorySyncGoogleSession(email: String, refreshToken: String) {
+        ensureInitialized()
+        if (refreshToken.isNotBlank()) {
+            secretStore.setPassword(HISTORY_SYNC_GOOGLE_REFRESH_ID, refreshToken.trim())
+        }
+        store.edit { prefs ->
+            prefs[Keys.HISTORY_SYNC_TRANSPORT] = HistorySyncTransport.GOOGLE_DRIVE.name
+            prefs[Keys.HISTORY_SYNC_GOOGLE_EMAIL] = email.trim()
+            prefs[Keys.HISTORY_SYNC_ENABLED] = true
+        }
+    }
+
+    suspend fun clearHistorySyncGoogleSession() {
+        ensureInitialized()
+        secretStore.deletePassword(HISTORY_SYNC_GOOGLE_REFRESH_ID)
+        store.edit { prefs ->
+            prefs[Keys.HISTORY_SYNC_GOOGLE_EMAIL] = ""
+        }
+    }
+
     fun getHistorySyncPassword(): String = secretStore.getPassword(HISTORY_SYNC_SMB_SECRET_ID)
+    fun getHistorySyncWebDavPassword(): String = secretStore.getPassword(HISTORY_SYNC_WEBDAV_SECRET_ID)
+    fun getHistorySyncGoogleClientSecret(): String = secretStore.getPassword(HISTORY_SYNC_GOOGLE_SECRET_ID)
+    fun getHistorySyncGoogleRefreshToken(): String = secretStore.getPassword(HISTORY_SYNC_GOOGLE_REFRESH_ID)
 
     suspend fun getOrCreateHistorySyncDeviceId(): String {
         ensureInitialized()
@@ -2204,6 +2326,9 @@ class SettingsRepository internal constructor(
     companion object {
         private const val DEV_APK_SMB_SECRET_ID = "dev_apk_smb"
         private const val HISTORY_SYNC_SMB_SECRET_ID = "history_sync_smb"
+        private const val HISTORY_SYNC_WEBDAV_SECRET_ID = "history_sync_webdav"
+        private const val HISTORY_SYNC_GOOGLE_SECRET_ID = "history_sync_google_secret"
+        private const val HISTORY_SYNC_GOOGLE_REFRESH_ID = "history_sync_google_refresh"
 
         internal fun remapHistoryBookId(bookId: String, libIdRemap: Map<String, String>): String {
             if (!bookId.startsWith("smb:") || libIdRemap.isEmpty()) return bookId

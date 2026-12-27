@@ -3177,6 +3177,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun getHistorySyncPassword(): String = container.settingsRepository.getHistorySyncPassword()
+    fun getHistorySyncWebDavPassword(): String = container.settingsRepository.getHistorySyncWebDavPassword()
+    fun getHistorySyncGoogleClientSecret(): String = container.settingsRepository.getHistorySyncGoogleClientSecret()
 
     fun saveHistorySyncConfig(
         enabled: Boolean,
@@ -3196,10 +3198,116 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 anonymous = anonymous,
             )
             _messages.tryEmit(
-                if (enabled) "Автосинхронизация истории сохранена" else "Автосинхронизация истории отключена",
+                if (enabled) "Автосинхронизация истории (SMB) сохранена" else "Автосинхронизация истории отключена",
             )
             if (enabled) {
                 container.historySyncManager.syncNow(pushLocal = true, pullRemote = true, forceHostProbe = true)
+            }
+        }
+    }
+
+    fun saveHistorySyncWebDavConfig(
+        enabled: Boolean,
+        url: String,
+        username: String,
+        password: String,
+    ) {
+        viewModelScope.launch {
+            container.settingsRepository.saveHistorySyncWebDavConfig(
+                enabled = enabled,
+                url = url,
+                username = username,
+                password = password,
+            )
+            _messages.tryEmit(
+                if (enabled) "Автосинхронизация истории (WebDAV) сохранена" else "Автосинхронизация истории отключена",
+            )
+            if (enabled) {
+                container.historySyncManager.syncNow(pushLocal = true, pullRemote = true, forceHostProbe = true)
+            }
+        }
+    }
+
+    fun testHistorySyncWebDav(
+        url: String,
+        username: String,
+        password: String,
+        onResult: (Boolean, String) -> Unit,
+    ) {
+        viewModelScope.launch {
+            val res = container.historySyncManager.testWebDav(url, username, password)
+            if (res.isSuccess) {
+                onResult(true, res.getOrDefault("WebDAV доступен"))
+            } else {
+                onResult(false, res.exceptionOrNull()?.message ?: "WebDAV недоступен")
+            }
+        }
+    }
+
+    fun saveHistorySyncGoogleConfig(
+        enabled: Boolean,
+        clientId: String,
+        clientSecret: String,
+    ) {
+        viewModelScope.launch {
+            container.settingsRepository.saveHistorySyncGoogleConfig(
+                enabled = enabled,
+                clientId = clientId,
+                clientSecret = clientSecret,
+            )
+            _messages.tryEmit(
+                if (enabled) "Настройки Google Drive сохранены" else "Автосинхронизация истории отключена",
+            )
+            if (enabled && container.settingsRepository.getHistorySyncGoogleRefreshToken().isNotBlank()) {
+                container.historySyncManager.syncNow(pushLocal = true, pullRemote = true, forceHostProbe = true)
+            }
+        }
+    }
+
+    fun signInHistorySyncGoogle(
+        clientId: String,
+        clientSecret: String,
+        openBrowser: (String) -> Unit,
+        onResult: (Boolean, String) -> Unit,
+    ) {
+        viewModelScope.launch {
+            val res = container.historySyncManager.signInGoogleDrive(
+                clientId = clientId,
+                clientSecret = clientSecret,
+                openBrowser = openBrowser,
+            )
+            if (res.isSuccess) {
+                val session = res.getOrThrow()
+                val label = session.email.ifBlank { "Google Account" }
+                onResult(true, "Вход выполнен: $label")
+                _messages.tryEmit("Google Drive подключён ($label)")
+                container.historySyncManager.syncNow(pushLocal = true, pullRemote = true, forceHostProbe = true)
+            } else {
+                val msg = res.exceptionOrNull()?.message ?: "Не удалось войти в Google"
+                onResult(false, msg)
+                _messages.tryEmit(msg)
+            }
+        }
+    }
+
+    fun signOutHistorySyncGoogle() {
+        viewModelScope.launch {
+            container.historySyncManager.signOutGoogleDrive()
+            _messages.tryEmit("Вышли из Google аккаунта")
+        }
+    }
+
+    fun testHistorySyncGoogle(
+        clientId: String,
+        clientSecret: String,
+        onResult: (Boolean, String) -> Unit,
+    ) {
+        viewModelScope.launch {
+            val res = container.historySyncManager.testGoogleDrive(clientId, clientSecret)
+            if (res.isSuccess) {
+                onResult(true, res.getOrDefault("Google Drive доступен"))
+            } else {
+                onResult(false, res.exceptionOrNull()?.message ?: "Google Drive недоступен")
             }
         }
     }

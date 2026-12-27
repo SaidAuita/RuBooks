@@ -77,8 +77,15 @@ A native **Kotlin / Compose Desktop** application with 1-to-1 feature parity wit
 
 ---
 
-## What's New (v1.92 → v1.94)
+## What's New (v1.92 → v1.95)
 
+* **Cloud History Sync via WebDAV (Yandex.Disk / Synology / Nextcloud), Google Drive (`appDataFolder`) & Android 8.0+ Support (`v1.95`)**:
+  * **3 automatic history & `1–5★` ratings sync transports** in **Settings → Playback History**:
+    * **WebDAV** — works anywhere without VPN or Google Cloud setup, including a 1-click **Yandex.Disk** preset (`https://webdav.yandex.ru/RuBooks_Sync`), Synology WebDAV, and Nextcloud;
+    * **Google Drive (`appDataFolder`)** — hidden app-private Drive storage via OAuth 2.0 PKCE (`127.0.0.1` loopback callback — a single Desktop Client ID works on both Windows 11 and Android 8.0+ without Play Services);
+    * **SMB (LAN)** — primary & fallback shares (e.g. Work & Home);
+    * 👉 [**Detailed Step-by-Step Sync Guide (`docs/SYNC_GUIDE.md`)**](docs/SYNC_GUIDE.md).
+  * **Lowered minimum Android version to Android 8.0+ (`minSdk = 26`)**: `UserDatabase` migrated to SQLite 3.18+ compatible upserts with legacy storage support on Android 8–10.
 * **Native Windows 11 Desktop Edition, Auto History Sync & Seamless Server Handoff (`v1.93–v1.94`)**:
   * **Windows 11 x64 Release** (`Portable.zip`, `Setup.exe`, `.msi`): full Schema v2 catalog/covers support, embedded torrent engine, hybrid audio player, system tray, and global Bluetooth headphone media keys (`Play/Pause/Stop/Next/Prev`);
   * **Automatic Cross-Device History & Ratings Sync (SMB)**: configure primary and fallback SMB sync folders (e.g. Work & Home) in **Settings → Playback History**; pausing playback or exiting automatically writes a conflict-free per-device state file (`state_<device>.json`), and launching on another device merges newer positions and `1–5★` ratings automatically;

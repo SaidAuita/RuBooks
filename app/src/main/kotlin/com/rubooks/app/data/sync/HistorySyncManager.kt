@@ -5,6 +5,7 @@ import com.rubooks.app.data.library.BookProgressRecord
 import com.rubooks.app.data.library.UserDatabase
 import com.rubooks.app.data.model.BookRatingRecord
 import com.rubooks.app.data.model.BookRatingResolver
+import com.rubooks.app.data.settings.HistorySyncTransport
 import com.rubooks.app.data.settings.SettingsRepository
 import com.rubooks.app.data.settings.SmbWatchConfig
 import com.rubooks.app.data.torrent.SmbWatchClient
@@ -69,18 +70,22 @@ data class HistorySyncResult(
 
 /**
  * Автоматическая двусторонняя синхронизация истории прослушивания и личных оценок между
- * Android и Windows 11 через общую SMB-папку (например, `\\192.168.0.22\Exchange\_Sync` на работе
- * и `\\192.168.1.4\Exchange\_Sync` дома).
+ * Android и Windows 11 через один из трёх транспортов:
+ * - **SMB** (домашняя/рабочая сетевая папка, с основной и резервной шарой);
+ * - **WebDAV** (Яндекс.Диск, Synology WebDAV, Nextcloud, OwnCloud и др.);
+ * - **Google Drive (`appDataFolder`)** (скрытая папка приложения в Google Диске через OAuth 2.0 PKCE).
  *
  * Архитектура без конфликтов записи:
- * - каждое устройство пишет только в свой файл `RuBooks/state_<deviceId>.json`;
- * - при чтении мержатся все `state_*.json` в папке по правилу Last-Write-Wins (`updatedAtMs`)
- *   отдельно для каждой книги, сопоставляя книги сквозным образом по `bookId`, `topicId` или `author|title`.
+ * - каждое устройство пишет только в свой файл `state_<deviceId>.json`;
+ * - при чтении мержатся все `state_*.json` по правилу Last-Write-Wins (`updatedAtMs`)
+ *   отдельно для каждой книги, сопоставляя книги по `bookId`, `topicId` или `author|title`.
  */
 class HistorySyncManager(
     private val settingsRepository: SettingsRepository,
     private val userDatabase: UserDatabase,
     private val smbWatchClient: SmbWatchClient,
+    private val webDavBackend: WebDavHistorySyncBackend = WebDavHistorySyncBackend(),
+    private val googleDriveBackend: GoogleDriveHistorySyncBackend = GoogleDriveHistorySyncBackend(),
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val syncMutex = Mutex()
@@ -162,6 +167,52 @@ class HistorySyncManager(
         Result.failure(IllegalStateException(errors.joinToString(" • ")))
     }
 
+    suspend fun testWebDav(
+        url: String,
+        username: String,
+        password: String,
+    ): Result<String> = withContext(Dispatchers.IO) {
+        webDavBackend.testConnection(url, username, password)
+    }
+
+    suspend fun signInGoogleDrive(
+        clientId: String,
+        clientSecret: String,
+        openBrowser: (String) -> Unit,
+    ): Result<GoogleAuthSession> = withContext(Dispatchers.IO) {
+        settingsRepository.saveHistorySyncGoogleConfig(
+            enabled = true,
+            clientId = clientId,
+            clientSecret = clientSecret,
+        )
+        val res = googleDriveBackend.signInInteractive(
+            clientId = clientId,
+            clientSecret = clientSecret,
+            openBrowser = openBrowser,
+        )
+        res.onSuccess { session ->
+            settingsRepository.saveHistorySyncGoogleSession(
+                email = session.email.ifBlank { "Google Account" },
+                refreshToken = session.refreshToken,
+            )
+        }
+        res
+    }
+
+    suspend fun signOutGoogleDrive() = withContext(Dispatchers.IO) {
+        googleDriveBackend.clearTokenCache()
+        settingsRepository.clearHistorySyncGoogleSession()
+        _status.value = _status.value.copy(lastMessage = "Вышли из Google аккаунта", lastError = null)
+    }
+
+    suspend fun testGoogleDrive(
+        clientId: String,
+        clientSecret: String,
+    ): Result<String> = withContext(Dispatchers.IO) {
+        val refresh = settingsRepository.getHistorySyncGoogleRefreshToken()
+        googleDriveBackend.testConnection(clientId, clientSecret, refresh)
+    }
+
     suspend fun syncNow(
         pushLocal: Boolean = true,
         pullRemote: Boolean = true,
@@ -169,130 +220,51 @@ class HistorySyncManager(
     ): Result<HistorySyncResult> = withContext(Dispatchers.IO) {
         syncMutex.withLock {
             val snap = settingsRepository.getSnapshot()
-            val pwd = settingsRepository.getHistorySyncPassword()
-            val configs = snap.toHistorySyncSmbConfigs(pwd)
-            if (configs.isEmpty()) {
-                val err = "Не указана SMB-папка синхронизации"
-                _status.value = _status.value.copy(isSyncing = false, lastError = err)
-                return@withLock Result.failure(IllegalStateException(err))
-            }
-
             _status.value = _status.value.copy(isSyncing = true, lastError = null)
             try {
-                val activeBaseCfg = resolveActiveConfig(configs, forceHostProbe)
-                    ?: run {
-                        val hosts = configs.joinToString(", ") { it.host }
-                        val err = "Папка синхронизации недоступна ($hosts)"
-                        _status.value = _status.value.copy(isSyncing = false, lastError = err)
-                        return@withLock Result.failure(IllegalStateException(err))
-                    }
-                val syncDirCfg = activeBaseCfg.copy(
-                    subPath = appendSubPath(activeBaseCfg.subPath, SYNC_SUBFOLDER),
-                )
                 val deviceId = settingsRepository.getOrCreateHistorySyncDeviceId()
                 val myFileName = "state_${deviceId}.json"
 
-                var pulledPositions = 0
-                var pulledRatings = 0
-                var peersFound = 0
+                val result = when (snap.historySyncTransport) {
+                    HistorySyncTransport.SMB -> syncViaSmb(snap, deviceId, myFileName, pushLocal, pullRemote, forceHostProbe)
+                    HistorySyncTransport.WEBDAV -> syncViaWebDav(snap, deviceId, myFileName, pushLocal, pullRemote)
+                    HistorySyncTransport.GOOGLE_DRIVE -> syncViaGoogleDrive(snap, deviceId, myFileName, pushLocal, pullRemote)
+                }
 
-                // 1. PULL: читаем состояния всех других устройств и мержим более свежие позиции/оценки
-                if (pullRemote) {
-                    val filesRes = smbWatchClient.listFilesInDirectory(syncDirCfg)
-                    val peerFiles = filesRes.getOrDefault(emptyList()).filter {
-                        it.fileName.startsWith("state_", ignoreCase = true) &&
-                            it.fileName.endsWith(".json", ignoreCase = true) &&
-                            !it.fileName.equals(myFileName, ignoreCase = true)
-                    }
-                    peersFound = peerFiles.size
-                    if (peerFiles.isNotEmpty()) {
-                        val localProgressMap = userDatabase.getAllProgress()
-                        val localRatingsMap = userDatabase.getAllBookRatings().associateBy { it.ratingKey }
-
-                        for (peer in peerFiles) {
-                            val raw = smbWatchClient.readTextFileFromShare(syncDirCfg, peer.relativePath, maxBytes = 4 * 1024 * 1024)
-                                .getOrNull() ?: continue
-                            val envelope = runCatching { json.decodeFromString<DeviceSyncEnvelope>(raw) }.getOrNull()
-                                ?: continue
-
-                            for (remotePos in envelope.positions) {
-                                if (mergeRemotePosition(remotePos, localProgressMap)) {
-                                    pulledPositions++
-                                }
-                            }
-                            for (remoteRating in envelope.ratings) {
-                                if (mergeRemoteRating(remoteRating, localRatingsMap)) {
-                                    pulledRatings++
-                                }
+                result.fold(
+                    onSuccess = { r ->
+                        val now = System.currentTimeMillis()
+                        val msg = buildString {
+                            append("Синхронизировано (${r.hostLabel})")
+                            if (r.pulledPositions > 0 || r.pulledRatings > 0) {
+                                append(" • обновлено: ")
+                                val parts = mutableListOf<String>()
+                                if (r.pulledPositions > 0) parts += "позиций ${r.pulledPositions}"
+                                if (r.pulledRatings > 0) parts += "оценок ${r.pulledRatings}"
+                                append(parts.joinToString(", "))
                             }
                         }
-                    }
-                }
-
-                // 2. PUSH: записываем актуальное состояние этого устройства в свой файл state_<deviceId>.json
-                var pushedPositions = 0
-                var pushedRatings = 0
-                if (pushLocal) {
-                    val freshProgress = userDatabase.getAllProgress().values
-                        .sortedByDescending { it.updatedAtMs }
-                        .take(MAX_SYNCED_BOOKS)
-                        .map { toSyncedPosition(it) }
-                    val freshRatings = userDatabase.getAllBookRatings()
-                        .sortedByDescending { it.updatedAtMs }
-                        .take(MAX_SYNCED_RATINGS)
-
-                    val envelope = DeviceSyncEnvelope(
-                        formatVersion = 1,
-                        deviceId = deviceId,
-                        deviceLabel = buildDeviceLabel(),
-                        exportedAtMs = System.currentTimeMillis(),
-                        positions = freshProgress,
-                        ratings = freshRatings,
-                    )
-                    val payloadBytes = json.encodeToString(envelope).toByteArray(Charsets.UTF_8)
-                    val writeRes = smbWatchClient.writeMagnetFile(syncDirCfg, myFileName, payloadBytes)
-                    if (writeRes.isFailure) {
-                        val msg = writeRes.exceptionOrNull()?.message ?: "Не удалось записать файл синхронизации"
+                        _status.value = HistorySyncStatus(
+                            isSyncing = false,
+                            lastSyncedAtMs = now,
+                            activeHostLabel = r.hostLabel,
+                            lastMessage = msg,
+                            lastError = null,
+                            lastMergedPositions = r.pulledPositions,
+                            lastMergedRatings = r.pulledRatings,
+                        )
+                        if (r.pulledPositions > 0 || r.pulledRatings > 0) {
+                            AppDebugLog.i(TAG, "History sync applied from ${r.hostLabel}: positions=${r.pulledPositions}, ratings=${r.pulledRatings}")
+                            onRemoteChangesApplied?.invoke()
+                        }
+                        Result.success(r)
+                    },
+                    onFailure = { err ->
+                        val msg = err.message ?: "Ошибка синхронизации истории"
+                        AppDebugLog.w(TAG, "History sync failed: $msg", err)
                         _status.value = _status.value.copy(isSyncing = false, lastError = msg)
-                        return@withLock Result.failure(IllegalStateException(msg))
-                    }
-                    pushedPositions = freshProgress.size
-                    pushedRatings = freshRatings.size
-                }
-
-                val now = System.currentTimeMillis()
-                val msg = buildString {
-                    append("Синхронизировано (${activeBaseCfg.host})")
-                    if (pulledPositions > 0 || pulledRatings > 0) {
-                        append(" • обновлено: ")
-                        val parts = mutableListOf<String>()
-                        if (pulledPositions > 0) parts += "позиций $pulledPositions"
-                        if (pulledRatings > 0) parts += "оценок $pulledRatings"
-                        append(parts.joinToString(", "))
-                    }
-                }
-                _status.value = HistorySyncStatus(
-                    isSyncing = false,
-                    lastSyncedAtMs = now,
-                    activeHostLabel = activeBaseCfg.formattedUncPath(),
-                    lastMessage = msg,
-                    lastError = null,
-                    lastMergedPositions = pulledPositions,
-                    lastMergedRatings = pulledRatings,
-                )
-                if (pulledPositions > 0 || pulledRatings > 0) {
-                    AppDebugLog.i(TAG, "History sync applied from ${activeBaseCfg.host}: positions=$pulledPositions, ratings=$pulledRatings")
-                    onRemoteChangesApplied?.invoke()
-                }
-                Result.success(
-                    HistorySyncResult(
-                        hostLabel = activeBaseCfg.host,
-                        pushedPositions = pushedPositions,
-                        pushedRatings = pushedRatings,
-                        pulledPositions = pulledPositions,
-                        pulledRatings = pulledRatings,
-                        peersFound = peersFound,
-                    ),
+                        Result.failure(err)
+                    },
                 )
             } catch (t: Throwable) {
                 val err = t.message ?: "Ошибка синхронизации истории"
@@ -301,6 +273,219 @@ class HistorySyncManager(
                 Result.failure(t)
             }
         }
+    }
+
+    private suspend fun syncViaSmb(
+        snap: com.rubooks.app.data.settings.AppSettings,
+        deviceId: String,
+        myFileName: String,
+        pushLocal: Boolean,
+        pullRemote: Boolean,
+        forceHostProbe: Boolean,
+    ): Result<HistorySyncResult> {
+        val pwd = settingsRepository.getHistorySyncPassword()
+        val configs = snap.toHistorySyncSmbConfigs(pwd)
+        if (configs.isEmpty()) {
+            return Result.failure(IllegalStateException("Не указана SMB-папка синхронизации"))
+        }
+        val activeBaseCfg = resolveActiveConfig(configs, forceHostProbe)
+            ?: return Result.failure(IllegalStateException("Папка синхронизации недоступна (${configs.joinToString(", ") { it.host }})"))
+
+        val syncDirCfg = activeBaseCfg.copy(
+            subPath = appendSubPath(activeBaseCfg.subPath, SYNC_SUBFOLDER),
+        )
+        var pulledPositions = 0
+        var pulledRatings = 0
+        var peersFound = 0
+
+        if (pullRemote) {
+            val peerFiles = smbWatchClient.listFilesInDirectory(syncDirCfg).getOrDefault(emptyList()).filter {
+                it.fileName.startsWith("state_", ignoreCase = true) &&
+                    it.fileName.endsWith(".json", ignoreCase = true) &&
+                    !it.fileName.equals(myFileName, ignoreCase = true)
+            }
+            peersFound = peerFiles.size
+            if (peerFiles.isNotEmpty()) {
+                val rawPayloads = peerFiles.mapNotNull { peer ->
+                    smbWatchClient.readTextFileFromShare(syncDirCfg, peer.relativePath, maxBytes = 4 * 1024 * 1024).getOrNull()
+                }
+                val (p, r) = mergePeerPayloads(rawPayloads)
+                pulledPositions = p
+                pulledRatings = r
+            }
+        }
+
+        var pushedPositions = 0
+        var pushedRatings = 0
+        if (pushLocal) {
+            val envelope = buildLocalEnvelope(deviceId)
+            val payloadBytes = json.encodeToString(envelope).toByteArray(Charsets.UTF_8)
+            val writeRes = smbWatchClient.writeMagnetFile(syncDirCfg, myFileName, payloadBytes)
+            if (writeRes.isFailure) {
+                return Result.failure(writeRes.exceptionOrNull() ?: IllegalStateException("Не удалось записать файл синхронизации"))
+            }
+            pushedPositions = envelope.positions.size
+            pushedRatings = envelope.ratings.size
+        }
+
+        return Result.success(
+            HistorySyncResult(
+                hostLabel = activeBaseCfg.host,
+                pushedPositions = pushedPositions,
+                pushedRatings = pushedRatings,
+                pulledPositions = pulledPositions,
+                pulledRatings = pulledRatings,
+                peersFound = peersFound,
+            ),
+        )
+    }
+
+    private suspend fun syncViaWebDav(
+        snap: com.rubooks.app.data.settings.AppSettings,
+        deviceId: String,
+        myFileName: String,
+        pushLocal: Boolean,
+        pullRemote: Boolean,
+    ): Result<HistorySyncResult> {
+        val url = webDavBackend.normalizeBaseUrl(snap.historySyncWebDavUrl)
+        if (url.isEmpty()) {
+            return Result.failure(IllegalStateException("Не указан URL папки WebDAV"))
+        }
+        val user = snap.historySyncWebDavUsername
+        val pwd = settingsRepository.getHistorySyncWebDavPassword()
+        val hostLabel = webDavBackend.hostLabel(url)
+
+        var pulledPositions = 0
+        var pulledRatings = 0
+        var peersFound = 0
+
+        if (pullRemote) {
+            val allFiles = webDavBackend.listStateFiles(url, user, pwd).getOrElse { return Result.failure(it) }
+            val peerNames = allFiles.filter { !it.equals(myFileName, ignoreCase = true) }
+            peersFound = peerNames.size
+            if (peerNames.isNotEmpty()) {
+                val rawPayloads = peerNames.mapNotNull { name ->
+                    webDavBackend.downloadText(url, name, user, pwd).getOrNull()
+                }
+                val (p, r) = mergePeerPayloads(rawPayloads)
+                pulledPositions = p
+                pulledRatings = r
+            }
+        }
+
+        var pushedPositions = 0
+        var pushedRatings = 0
+        if (pushLocal) {
+            val envelope = buildLocalEnvelope(deviceId)
+            val payloadText = json.encodeToString(envelope)
+            webDavBackend.uploadText(url, myFileName, payloadText, user, pwd).getOrElse { return Result.failure(it) }
+            pushedPositions = envelope.positions.size
+            pushedRatings = envelope.ratings.size
+        }
+
+        return Result.success(
+            HistorySyncResult(
+                hostLabel = hostLabel,
+                pushedPositions = pushedPositions,
+                pushedRatings = pushedRatings,
+                pulledPositions = pulledPositions,
+                pulledRatings = pulledRatings,
+                peersFound = peersFound,
+            ),
+        )
+    }
+
+    private suspend fun syncViaGoogleDrive(
+        snap: com.rubooks.app.data.settings.AppSettings,
+        deviceId: String,
+        myFileName: String,
+        pushLocal: Boolean,
+        pullRemote: Boolean,
+    ): Result<HistorySyncResult> {
+        val clientId = snap.historySyncGoogleClientId
+        val clientSecret = settingsRepository.getHistorySyncGoogleClientSecret()
+        val refreshToken = settingsRepository.getHistorySyncGoogleRefreshToken()
+        val accessToken = googleDriveBackend.getValidAccessToken(clientId, clientSecret, refreshToken)
+            .getOrElse { return Result.failure(it) }
+
+        val allFiles = googleDriveBackend.listStateFiles(accessToken).getOrElse { return Result.failure(it) }
+        val myExistingFile = allFiles.firstOrNull { it.name.equals(myFileName, ignoreCase = true) }
+        val peerFiles = allFiles.filter { !it.name.equals(myFileName, ignoreCase = true) }
+
+        var pulledPositions = 0
+        var pulledRatings = 0
+        if (pullRemote && peerFiles.isNotEmpty()) {
+            val rawPayloads = peerFiles.mapNotNull { file ->
+                googleDriveBackend.downloadText(accessToken, file.id).getOrNull()
+            }
+            val (p, r) = mergePeerPayloads(rawPayloads)
+            pulledPositions = p
+            pulledRatings = r
+        }
+
+        var pushedPositions = 0
+        var pushedRatings = 0
+        if (pushLocal) {
+            val envelope = buildLocalEnvelope(deviceId)
+            val payloadText = json.encodeToString(envelope)
+            googleDriveBackend.uploadText(accessToken, myFileName, payloadText, myExistingFile?.id)
+                .getOrElse { return Result.failure(it) }
+            pushedPositions = envelope.positions.size
+            pushedRatings = envelope.ratings.size
+        }
+
+        val label = snap.historySyncGoogleEmail.takeIf { it.isNotBlank() }?.let { "Google ($it)" } ?: "Google Drive"
+        return Result.success(
+            HistorySyncResult(
+                hostLabel = label,
+                pushedPositions = pushedPositions,
+                pushedRatings = pushedRatings,
+                pulledPositions = pulledPositions,
+                pulledRatings = pulledRatings,
+                peersFound = peerFiles.size,
+            ),
+        )
+    }
+
+    private suspend fun buildLocalEnvelope(deviceId: String): DeviceSyncEnvelope {
+        val freshProgress = userDatabase.getAllProgress().values
+            .sortedByDescending { it.updatedAtMs }
+            .take(MAX_SYNCED_BOOKS)
+            .map { toSyncedPosition(it) }
+        val freshRatings = userDatabase.getAllBookRatings()
+            .sortedByDescending { it.updatedAtMs }
+            .take(MAX_SYNCED_RATINGS)
+        return DeviceSyncEnvelope(
+            formatVersion = 1,
+            deviceId = deviceId,
+            deviceLabel = buildDeviceLabel(),
+            exportedAtMs = System.currentTimeMillis(),
+            positions = freshProgress,
+            ratings = freshRatings,
+        )
+    }
+
+    private suspend fun mergePeerPayloads(rawPayloads: List<String>): Pair<Int, Int> {
+        if (rawPayloads.isEmpty()) return 0 to 0
+        val localProgressMap = userDatabase.getAllProgress()
+        val localRatingsMap = userDatabase.getAllBookRatings().associateBy { it.ratingKey }
+        var pulledPositions = 0
+        var pulledRatings = 0
+
+        for (raw in rawPayloads) {
+            val envelope = runCatching { json.decodeFromString<DeviceSyncEnvelope>(raw) }.getOrNull() ?: continue
+            for (remotePos in envelope.positions) {
+                if (mergeRemotePosition(remotePos, localProgressMap)) {
+                    pulledPositions++
+                }
+            }
+            for (remoteRating in envelope.ratings) {
+                if (mergeRemoteRating(remoteRating, localRatingsMap)) {
+                    pulledRatings++
+                }
+            }
+        }
+        return pulledPositions to pulledRatings
     }
 
     private suspend fun resolveActiveConfig(
@@ -328,7 +513,6 @@ class HistorySyncManager(
     ): Boolean {
         if (remote.updatedAtMs <= 0L || (remote.chapterIndex == 0 && remote.positionMs <= 0L)) return false
 
-        // 1. Ищем локальное совпадение по bookId, topicId или нормализованным (author|title)
         val matchedLocal: BookProgressRecord? =
             localMap[remote.bookId]
                 ?: remote.topicId.takeIf { it.isNotBlank() }?.let { tid ->
@@ -359,7 +543,6 @@ class HistorySyncManager(
             return true
         }
 
-        // 2. Если книги ещё нет в локальной истории — сохраняем под каноническим topicId (если есть) или remote.bookId
         val targetBookId = remote.topicId.takeIf { it.isNotBlank() } ?: remote.bookId
         userDatabase.savePlaybackProgress(
             bookId = targetBookId,
