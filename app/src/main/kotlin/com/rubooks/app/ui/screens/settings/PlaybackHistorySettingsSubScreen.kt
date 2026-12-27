@@ -182,6 +182,8 @@ fun PlaybackHistorySettingsSubScreen(
     historySyncWebDavUsername: String = "",
     historySyncGoogleClientId: String = "",
     historySyncGoogleEmail: String = "",
+    historySyncAutoPrefetchLatest: Boolean = false,
+    onToggleHistorySyncAutoPrefetchLatest: (Boolean) -> Unit = {},
     getHistorySyncPassword: () -> String = { "" },
     getHistorySyncWebDavPassword: () -> String = { "" },
     getHistorySyncGoogleClientSecret: () -> String = { "" },
@@ -415,6 +417,8 @@ fun PlaybackHistorySettingsSubScreen(
             webDavUsername = historySyncWebDavUsername,
             googleClientId = historySyncGoogleClientId,
             googleEmail = historySyncGoogleEmail,
+            autoPrefetchLatest = historySyncAutoPrefetchLatest,
+            onToggleAutoPrefetchLatest = onToggleHistorySyncAutoPrefetchLatest,
             getPassword = getHistorySyncPassword,
             getWebDavPassword = getHistorySyncWebDavPassword,
             getGoogleClientSecret = getHistorySyncGoogleClientSecret,
@@ -753,6 +757,8 @@ private fun HistorySyncCard(
     webDavUsername: String,
     googleClientId: String,
     googleEmail: String,
+    autoPrefetchLatest: Boolean,
+    onToggleAutoPrefetchLatest: (Boolean) -> Unit,
     getPassword: () -> String,
     getWebDavPassword: () -> String,
     getGoogleClientSecret: () -> String,
@@ -902,6 +908,25 @@ private fun HistorySyncCard(
                     Switch(
                         checked = draftEnabled,
                         onCheckedChange = { draftEnabled = it },
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Автодокачка последней книги (по Wi-Fi)", style = MaterialTheme.typography.bodyMedium)
+                        Text(
+                            "Если на другом устройстве слушали книгу, которой здесь нет (и её нет на SMB), заранее докачает нужную и следующую главу",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Switch(
+                        checked = autoPrefetchLatest,
+                        onCheckedChange = onToggleAutoPrefetchLatest,
                     )
                 }
 

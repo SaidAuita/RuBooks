@@ -209,6 +209,7 @@ data class AppSettings(
     val historySyncWebDavUsername: String = "",
     val historySyncGoogleClientId: String = "",
     val historySyncGoogleEmail: String = "",
+    val historySyncAutoPrefetchLatest: Boolean = false,
     val historySyncDeviceId: String = "",
 ) {
     fun isHistorySyncConfigured(): Boolean = when (historySyncTransport) {
@@ -597,6 +598,7 @@ data class SettingsBackup(
     val historySyncGoogleClientId: String = "",
     val historySyncGoogleClientSecret: String = "",
     val historySyncGoogleEmail: String = "",
+    val historySyncAutoPrefetchLatest: Boolean = false,
 )
 
 data class SettingsImportSummary(
@@ -707,6 +709,7 @@ class SettingsRepository internal constructor(
         val HISTORY_SYNC_WEBDAV_USERNAME = stringPreferencesKey("history_sync_webdav_username")
         val HISTORY_SYNC_GOOGLE_CLIENT_ID = stringPreferencesKey("history_sync_google_client_id")
         val HISTORY_SYNC_GOOGLE_EMAIL = stringPreferencesKey("history_sync_google_email")
+        val HISTORY_SYNC_AUTO_PREFETCH_LATEST = booleanPreferencesKey("history_sync_auto_prefetch_latest")
         val HISTORY_SYNC_DEVICE_ID = stringPreferencesKey("history_sync_device_id")
 
         val LEGACY_DETECTION_KEYS = listOf(
@@ -951,6 +954,7 @@ class SettingsRepository internal constructor(
             historySyncWebDavUsername = prefs[Keys.HISTORY_SYNC_WEBDAV_USERNAME] ?: "",
             historySyncGoogleClientId = prefs[Keys.HISTORY_SYNC_GOOGLE_CLIENT_ID] ?: "",
             historySyncGoogleEmail = prefs[Keys.HISTORY_SYNC_GOOGLE_EMAIL] ?: "",
+            historySyncAutoPrefetchLatest = prefs[Keys.HISTORY_SYNC_AUTO_PREFETCH_LATEST] ?: false,
             historySyncDeviceId = prefs[Keys.HISTORY_SYNC_DEVICE_ID] ?: "",
         )
     }
@@ -1906,6 +1910,7 @@ class SettingsRepository internal constructor(
             historySyncGoogleClientId = snap.historySyncGoogleClientId,
             historySyncGoogleClientSecret = getHistorySyncGoogleClientSecret(),
             historySyncGoogleEmail = snap.historySyncGoogleEmail,
+            historySyncAutoPrefetchLatest = snap.historySyncAutoPrefetchLatest,
         )
         return backupJson.encodeToString(backup)
     }
@@ -2134,6 +2139,7 @@ class SettingsRepository internal constructor(
                     if (backup.historySyncGoogleEmail.isNotBlank()) {
                         prefs[Keys.HISTORY_SYNC_GOOGLE_EMAIL] = backup.historySyncGoogleEmail.trim()
                     }
+                    prefs[Keys.HISTORY_SYNC_AUTO_PREFETCH_LATEST] = backup.historySyncAutoPrefetchLatest
                 }
                 prefs[Keys.LEGACY_MIGRATED] = true
                 if (backup.onboardingCompleted || importedProfiles.isNotEmpty() || importedLibraries.isNotEmpty() || backup.downloadFolderPath.isNotBlank()) {
@@ -2284,6 +2290,13 @@ class SettingsRepository internal constructor(
         secretStore.deletePassword(HISTORY_SYNC_GOOGLE_REFRESH_ID)
         store.edit { prefs ->
             prefs[Keys.HISTORY_SYNC_GOOGLE_EMAIL] = ""
+        }
+    }
+
+    suspend fun setHistorySyncAutoPrefetchLatest(enabled: Boolean) {
+        ensureInitialized()
+        store.edit { prefs ->
+            prefs[Keys.HISTORY_SYNC_AUTO_PREFETCH_LATEST] = enabled
         }
     }
 

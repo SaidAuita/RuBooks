@@ -174,7 +174,6 @@ private fun RuBooksRoot(viewModel: MainViewModel) {
     val fetchingFromServerTopicIds by viewModel.fetchingFromServerTopicIds.collectAsStateWithLifecycle()
     val catalogDownloadState by viewModel.catalogDownloadState.collectAsStateWithLifecycle()
     val appUpdateState by viewModel.appUpdateState.collectAsStateWithLifecycle()
-    val historySyncStatus by viewModel.historySyncStatus.collectAsStateWithLifecycle()
     val liveSeederChecks by viewModel.liveSeederChecks.collectAsStateWithLifecycle()
     val checkingTopicIds by viewModel.checkingTopicIds.collectAsStateWithLifecycle()
     val batchCheckState by viewModel.batchCheckState.collectAsStateWithLifecycle()
@@ -1078,171 +1077,32 @@ private fun RuBooksRoot(viewModel: MainViewModel) {
                     onEnsureTorrentManifest = viewModel::ensureTorrentManifest,
                     )
                 }
-                3 -> SettingsNavRoot(
-                    stats = stats,
-                    settings = settings,
-                    downloadState = catalogDownloadState,
-                    playbackHistory = playbackHistory,
-                    resolveHistoryCoverModel = { rec ->
-                        viewModel.resolveCoverModelForHistory(rec) ?: historyCoverResolver(rec)
-                    },
-                    loadPositionCheckpoints = viewModel::loadPositionCheckpoints,
-                    onPlayHistoryAtPosition = { rec, ch, pos ->
-                        viewModel.playFromHistoryAtPosition(rec, ch, pos) {
-                            showFullPlayer = true
-                        }
-                    },
-                    onSelectHistoryFilterMonths = viewModel::setHistoryFilterMonths,
-                    onClearHistoryOlderThanDays = viewModel::clearHistoryOlderThanDays,
-                    onClearHistoryOlderThanMonths = viewModel::clearHistoryOlderThanMonths,
-                    onClearAllHistory = viewModel::clearAllHistory,
-                    historySyncStatus = historySyncStatus,
-                    getHistorySyncPassword = viewModel::getHistorySyncPassword,
-                    getHistorySyncWebDavPassword = viewModel::getHistorySyncWebDavPassword,
-                    getHistorySyncGoogleClientSecret = viewModel::getHistorySyncGoogleClientSecret,
-                    onSaveHistorySyncConfig = viewModel::saveHistorySyncConfig,
-                    onTestHistorySyncFolder = viewModel::testHistorySyncFolder,
-                    onSaveHistorySyncWebDavConfig = viewModel::saveHistorySyncWebDavConfig,
-                    onTestHistorySyncWebDav = viewModel::testHistorySyncWebDav,
-                    onSaveHistorySyncGoogleConfig = viewModel::saveHistorySyncGoogleConfig,
-                    onSignInHistorySyncGoogle = viewModel::signInHistorySyncGoogle,
-                    onSignOutHistorySyncGoogle = viewModel::signOutHistorySyncGoogle,
-                    onTestHistorySyncGoogle = viewModel::testHistorySyncGoogle,
-                    onSyncHistoryNow = viewModel::syncHistoryNow,
-                    bookRatings = bookRatings,
-                    onToggleShowBookRatings = viewModel::setShowBookRatings,
-                    resolveRatingCoverModel = viewModel::resolveCoverModelForRating,
-                    onChangeBookRating = { rec, newRating ->
-                        viewModel.saveBookRating(
-                            target = BookRatingTarget.fromRatingRecord(rec),
-                            rating = newRating,
-                            listenedAtMs = rec.listenedAtMs,
-                        )
-                    },
+                3 -> RuBooksSettingsTabHost(
+                    viewModel = viewModel,
+                    historyCoverResolver = historyCoverResolver,
+                    unseenAlertHitsCount = unseenAlertHitsCount,
+                    totalAlertHitsCount = alertHits.size,
+                    hasAllFilesAccess = hasAllFilesAccess,
+                    onOpenPlayer = { showFullPlayer = true },
                     onOpenEditBookRatingDialog = { rec, coverModel ->
                         ratingDialogTarget = BookRatingTarget.fromRatingRecord(rec, coverModel)
                     },
-                    onDeleteBookRating = viewModel::deleteBookRating,
-                    onClearAllBookRatings = viewModel::clearAllBookRatings,
-                    onOpenRatedBookInCatalog = { rec ->
-                        viewModel.openRatedBookDetails(rec)
-                    },
                     onSaveRatingsLlmExport = launchSaveRatingsLlmExport,
                     onShareRatingsLlmExport = launchShareRatingsLlmExport,
-                    unseenAlertHitsCount = unseenAlertHitsCount,
-                    totalAlertHitsCount = alertHits.size,
-                    onSuggestAlertValues = viewModel::suggestAlertValues,
-                    onAddAlertRule = viewModel::addAlertRule,
-                    onToggleAlertRule = viewModel::toggleAlertRule,
-                    onRemoveAlertRule = viewModel::removeAlertRule,
-                    onCheckRecentAlertsNow = viewModel::checkRecentAlertsNow,
-                    appUpdateState = appUpdateState,
-                    onCheckAppUpdate = { viewModel.checkAppUpdate(isAutomatic = false) },
-                    onDownloadAndInstallAppUpdate = viewModel::downloadAndInstallAppUpdate,
-                    onInstallDownloadedApk = viewModel::installDownloadedApk,
-                    onSetDeveloperModeEnabled = viewModel::setDeveloperModeEnabled,
-                    getDeveloperApkSmbPassword = viewModel::getDeveloperApkSmbPassword,
-                    onSaveDeveloperApkSmbConfig = viewModel::saveDeveloperApkSmbConfig,
-                    onTestDeveloperApkSmbFolder = viewModel::testDeveloperApkSmbFolder,
-                    serverVerification = serverVerification,
-                    verifyingServerId = verifyingServerId,
-                    libraryVerification = libraryVerification,
-                    verifyingLibraryId = verifyingLibraryId,
-                    hasAllFilesAccess = hasAllFilesAccess,
-                    getServerDraft = viewModel::getServerDraft,
-                    onClearServerVerification = viewModel::clearServerVerificationStatus,
-                    onClearInboxVerification = viewModel::clearInboxVerificationStatus,
-                    onClearCompletedVerification = viewModel::clearCompletedVerificationStatus,
-                    onTestServerDraft = viewModel::testServerDraft,
-                    onTestInboxDraft = viewModel::testServerInboxDraft,
-                    onTestCompletedDraft = viewModel::testServerCompletedDraft,
-                    onSaveServerDraft = viewModel::saveServerDraft,
-                    onVerifyServerProfile = viewModel::verifyServerProfile,
-                    onSelectActiveServer = viewModel::setActiveServer,
-                    onDuplicateServer = viewModel::duplicateServerProfile,
-                    onDeleteServer = viewModel::deleteServerProfile,
-                    getLibraryDraft = viewModel::getLibraryDraft,
-                    onClearLibraryVerification = viewModel::clearLibraryVerificationStatus,
-                    onTestLibraryDraft = viewModel::testLibraryDraft,
-                    onSaveLibraryDraft = viewModel::saveLibraryDraft,
-                    onVerifyLibraryProfile = viewModel::verifyLibraryProfile,
-                    onToggleLibraryEnabled = viewModel::setLibraryEnabled,
-                    onDuplicateLibrary = viewModel::duplicateLibraryProfile,
-                    onDeleteLibrary = viewModel::deleteLibraryProfile,
-                    onToggleAutoSwitch = viewModel::setAutoSwitchServersByNetwork,
-                    onRunAutoSwitchNow = viewModel::runAutoSwitchNow,
                     onPickWatchFolder = { watchFolderPicker.launch(null) },
-                    onClearWatchFolder = viewModel::clearLocalWatchFolder,
                     onImportDatabase = { dbPicker.launch(arrayOf("*/*")) },
                     onImportCoversDb = { coversDbPicker.launch(arrayOf("*/*")) },
-                    onSyncAllDatabasesOneClick = viewModel::syncAllDatabasesOneClick,
-                    onCheckCatalogUpdate = viewModel::checkCatalogReleaseUpdate,
-                    onApplyIncrementalUpdates = viewModel::applyIncrementalCatalogUpdates,
-                    onDownloadCatalogWithCovers = { viewModel.downloadCatalogFromGitHub(includeCovers = true) },
-                    onDownloadCatalogOnly = { viewModel.downloadCatalogFromGitHub(includeCovers = false) },
-                    onDownloadCatalogFromTorrent = { magnet, withCovers ->
-                        viewModel.downloadCatalogFromTorrent(magnetOverride = magnet, includeCovers = withCovers)
-                    },
-                    onCancelCatalogDownload = viewModel::cancelCatalogDownload,
-                    onDownloadCoversOnly = viewModel::downloadCoversOnlyFromGitHub,
-                    onDeleteCoversDb = viewModel::deleteCoversDb,
-                    onToggleShowCovers = viewModel::setShowCovers,
-                    onToggleNetworkCoverBypass = viewModel::setNetworkCoverBypass,
-                    onPreferredCoversQualityChange = viewModel::setPreferredCoversQuality,
-                    onToggleCatalogAutoCheck = viewModel::setCatalogAutoCheckEnabled,
-                    onCatalogUpdateIntervalChange = viewModel::setCatalogUpdateInterval,
-                    onToggleCatalogAutoApplyUpdates = viewModel::setCatalogAutoApplyUpdates,
-                    onCatalogMirrorModeChange = viewModel::setCatalogMirrorMode,
-                    onReloadCatalog = viewModel::refreshAll,
                     onPickDownloadFolder = { downloadFolderPicker.launch(null) },
-                    onResetDownloadFolderDefault = viewModel::resetDownloadFolderToDefault,
                     onAddLibraryFolder = { libraryFolderPicker.launch(null) },
-                    onRemoveLibraryFolder = viewModel::removeExtraLibraryFolder,
                     onRequestAllFilesAccess = openAllFilesPermission,
-                    onSeederFreshnessChange = viewModel::setSeederFreshnessHours,
-                    onToggleWifiOnly = viewModel::setWifiOnly,
-                    onToggleWarmUpLocalDht = viewModel::setWarmUpLocalDhtOnStart,
-                    getLocalDhtStatus = viewModel::getLocalDhtStatus,
-                    onTorrentSeedingModeChange = viewModel::setTorrentSeedingMode,
-                    onIntegrationModeChange = viewModel::setDownloadIntegrationMode,
-                    onSavePathTemplate = viewModel::savePathTemplate,
-                    onDeletePathTemplate = viewModel::deletePathTemplate,
-                    onDefaultAudioTemplateChange = viewModel::setDefaultAudioTemplateId,
-                    onPhoneAudioTemplateChange = viewModel::setPhoneAudioTemplateId,
-                    onMissingPolicyChange = viewModel::setMissingValuePolicy,
-                    onLoadSamplePreviewBooks = viewModel::loadSampleCatalogBooksForPreview,
-                    onSearchCatalogPreviewBooks = viewModel::searchCatalogBooksForPreview,
-                    onLoadRawFieldsForPreview = viewModel::loadRawFieldsForPreview,
-                    onGetManagedApiPassword = viewModel::getManagedServerApiPassword,
-                    onGetManagedSmbPassword = viewModel::getManagedServerSmbPassword,
-                    onSaveManagedServer = viewModel::saveManagedServer,
-                    onDeleteManagedServer = viewModel::deleteManagedServer,
-                    onSelectActiveManagedServer = viewModel::setActiveManagedServer,
-                    onTestManagedServer = viewModel::testManagedServerConnection,
-                    managedTasks = managedTasks,
-                    isSyncingManagedTasks = isSyncingManagedTasks,
-                    onSyncManagedTasks = { viewModel.syncManagedTasks() },
-                    onRetryManagedTask = viewModel::retryManagedTask,
-                    onPauseManagedTask = viewModel::pauseManagedTask,
-                    onResumeManagedTask = viewModel::resumeManagedTask,
-                    onPlayManagedTask = { uid ->
-                        viewModel.playManagedTaskFromSmb(uid) {
-                            showFullPlayer = true
-                        }
-                    },
-                    onCopyManagedTask = viewModel::copyManagedTaskToPhone,
                     onGoToPhoneLibrary = {
                         librarySubTab = 0
                         selectedTab = 2
                         viewModel.refreshLibrary()
                     },
-                    onRemoveManagedTask = viewModel::removeManagedTaskRecord,
-                    onRunManagedServerDiagnostics = viewModel::runManagedServerDiagnostics,
-                    onOpenBatchTorrentLink = viewModel::openBatchTorrentLinkDialog,
                     onExportSettings = launchExportSettings,
                     onImportSettings = launchImportSettings,
                     onExportDebugLog = launchExportDebugLog,
-                    onReopenOnboarding = viewModel::reopenOnboarding,
                     requestedSection = requestedSettingsSection,
                     onConsumeRequestedSection = { requestedSettingsSection = null },
                 )
@@ -1402,6 +1262,11 @@ private fun RuBooksRoot(viewModel: MainViewModel) {
         )
     }
 
+    RuBooksMissingSyncedBookHost(
+        viewModel = viewModel,
+        onOpenPlayer = { showFullPlayer = true },
+    )
+
     if (showFullPlayer && playerState.hasActiveBook) {
         FullPlayerSheet(
             state = playerState,
@@ -1462,4 +1327,225 @@ private fun RuBooksRoot(viewModel: MainViewModel) {
         )
     }
     }
+}
+
+@Composable
+private fun RuBooksMissingSyncedBookHost(
+    viewModel: MainViewModel,
+    onOpenPlayer: () -> Unit,
+) {
+    val missingSyncedBookPrompt by viewModel.missingSyncedBookPrompt.collectAsStateWithLifecycle()
+    missingSyncedBookPrompt?.let { prompt ->
+        com.rubooks.app.ui.components.MissingSyncedBookDialog(
+            prompt = prompt,
+            onDismiss = viewModel::dismissMissingSyncedBookPrompt,
+            onDownloadFromChapterAndPlay = {
+                viewModel.downloadSyncedBookFromChapter(prompt, fullBook = false, onReady = onOpenPlayer)
+            },
+            onDownloadFullBookAndPlay = {
+                viewModel.downloadSyncedBookFromChapter(prompt, fullBook = true, onReady = onOpenPlayer)
+            },
+            onSendToServer = {
+                viewModel.sendSyncedBookToServer(prompt)
+            },
+        )
+    }
+}
+
+@Composable
+private fun RuBooksSettingsTabHost(
+    viewModel: MainViewModel,
+    historyCoverResolver: (com.rubooks.app.data.library.BookProgressRecord) -> Any?,
+    unseenAlertHitsCount: Int,
+    totalAlertHitsCount: Int,
+    hasAllFilesAccess: Boolean,
+    onOpenPlayer: () -> Unit,
+    onOpenEditBookRatingDialog: (com.rubooks.app.data.model.BookRatingRecord, Any?) -> Unit,
+    onSaveRatingsLlmExport: (com.rubooks.app.data.model.BookRatingsExportFormat) -> Unit,
+    onShareRatingsLlmExport: (com.rubooks.app.data.model.BookRatingsExportFormat) -> Unit,
+    onPickWatchFolder: () -> Unit,
+    onImportDatabase: () -> Unit,
+    onImportCoversDb: () -> Unit,
+    onPickDownloadFolder: () -> Unit,
+    onAddLibraryFolder: () -> Unit,
+    onRequestAllFilesAccess: () -> Unit,
+    onGoToPhoneLibrary: () -> Unit,
+    onExportSettings: () -> Unit,
+    onImportSettings: () -> Unit,
+    onExportDebugLog: () -> Unit,
+    requestedSection: SettingsSection?,
+    onConsumeRequestedSection: () -> Unit,
+) {
+    val stats by viewModel.catalogStats.collectAsStateWithLifecycle()
+    val settings by viewModel.settings.collectAsStateWithLifecycle()
+    val downloadState by viewModel.catalogDownloadState.collectAsStateWithLifecycle()
+    val playbackHistory by viewModel.playbackHistory.collectAsStateWithLifecycle()
+    val bookRatings by viewModel.bookRatings.collectAsStateWithLifecycle()
+    val appUpdateState by viewModel.appUpdateState.collectAsStateWithLifecycle()
+    val serverVerification by viewModel.serverVerificationState.collectAsStateWithLifecycle()
+    val verifyingServerId by viewModel.verifyingServerId.collectAsStateWithLifecycle()
+    val libraryVerification by viewModel.libraryVerificationState.collectAsStateWithLifecycle()
+    val verifyingLibraryId by viewModel.verifyingLibraryId.collectAsStateWithLifecycle()
+    val managedTasks by viewModel.managedTasks.collectAsStateWithLifecycle()
+    val isSyncingManagedTasks by viewModel.isSyncingManagedTasks.collectAsStateWithLifecycle()
+    val historySyncStatus by viewModel.historySyncStatus.collectAsStateWithLifecycle()
+    SettingsNavRoot(
+        stats = stats,
+        settings = settings,
+        downloadState = downloadState,
+        playbackHistory = playbackHistory,
+        resolveHistoryCoverModel = { rec ->
+            viewModel.resolveCoverModelForHistory(rec) ?: historyCoverResolver(rec)
+        },
+        loadPositionCheckpoints = viewModel::loadPositionCheckpoints,
+        onPlayHistoryAtPosition = { rec, ch, pos ->
+            viewModel.playFromHistoryAtPosition(rec, ch, pos, onReady = onOpenPlayer)
+        },
+        onSelectHistoryFilterMonths = viewModel::setHistoryFilterMonths,
+        onClearHistoryOlderThanDays = viewModel::clearHistoryOlderThanDays,
+        onClearHistoryOlderThanMonths = viewModel::clearHistoryOlderThanMonths,
+        onClearAllHistory = viewModel::clearAllHistory,
+        historySyncStatus = historySyncStatus,
+        getHistorySyncPassword = viewModel::getHistorySyncPassword,
+        getHistorySyncWebDavPassword = viewModel::getHistorySyncWebDavPassword,
+        getHistorySyncGoogleClientSecret = viewModel::getHistorySyncGoogleClientSecret,
+        onSaveHistorySyncConfig = viewModel::saveHistorySyncConfig,
+        onTestHistorySyncFolder = viewModel::testHistorySyncFolder,
+        onSaveHistorySyncWebDavConfig = viewModel::saveHistorySyncWebDavConfig,
+        onTestHistorySyncWebDav = viewModel::testHistorySyncWebDav,
+        onSaveHistorySyncGoogleConfig = viewModel::saveHistorySyncGoogleConfig,
+        onSignInHistorySyncGoogle = viewModel::signInHistorySyncGoogle,
+        onSignOutHistorySyncGoogle = viewModel::signOutHistorySyncGoogle,
+        onTestHistorySyncGoogle = viewModel::testHistorySyncGoogle,
+        onToggleHistorySyncAutoPrefetchLatest = viewModel::setHistorySyncAutoPrefetchLatest,
+        onSyncHistoryNow = viewModel::syncHistoryNow,
+        bookRatings = bookRatings,
+        onToggleShowBookRatings = viewModel::setShowBookRatings,
+        resolveRatingCoverModel = viewModel::resolveCoverModelForRating,
+        onChangeBookRating = { rec, newRating ->
+            viewModel.saveBookRating(
+                target = BookRatingTarget.fromRatingRecord(rec),
+                rating = newRating,
+                listenedAtMs = rec.listenedAtMs,
+            )
+        },
+        onOpenEditBookRatingDialog = onOpenEditBookRatingDialog,
+        onDeleteBookRating = viewModel::deleteBookRating,
+        onClearAllBookRatings = viewModel::clearAllBookRatings,
+        onOpenRatedBookInCatalog = { rec -> viewModel.openRatedBookDetails(rec) },
+        onSaveRatingsLlmExport = onSaveRatingsLlmExport,
+        onShareRatingsLlmExport = onShareRatingsLlmExport,
+        unseenAlertHitsCount = unseenAlertHitsCount,
+        totalAlertHitsCount = totalAlertHitsCount,
+        onSuggestAlertValues = viewModel::suggestAlertValues,
+        onAddAlertRule = viewModel::addAlertRule,
+        onToggleAlertRule = viewModel::toggleAlertRule,
+        onRemoveAlertRule = viewModel::removeAlertRule,
+        onCheckRecentAlertsNow = viewModel::checkRecentAlertsNow,
+        appUpdateState = appUpdateState,
+        onCheckAppUpdate = { viewModel.checkAppUpdate(isAutomatic = false) },
+        onDownloadAndInstallAppUpdate = viewModel::downloadAndInstallAppUpdate,
+        onInstallDownloadedApk = viewModel::installDownloadedApk,
+        onSetDeveloperModeEnabled = viewModel::setDeveloperModeEnabled,
+        getDeveloperApkSmbPassword = viewModel::getDeveloperApkSmbPassword,
+        onSaveDeveloperApkSmbConfig = viewModel::saveDeveloperApkSmbConfig,
+        onTestDeveloperApkSmbFolder = viewModel::testDeveloperApkSmbFolder,
+        serverVerification = serverVerification,
+        verifyingServerId = verifyingServerId,
+        libraryVerification = libraryVerification,
+        verifyingLibraryId = verifyingLibraryId,
+        hasAllFilesAccess = hasAllFilesAccess,
+        getServerDraft = viewModel::getServerDraft,
+        onClearServerVerification = viewModel::clearServerVerificationStatus,
+        onClearInboxVerification = viewModel::clearInboxVerificationStatus,
+        onClearCompletedVerification = viewModel::clearCompletedVerificationStatus,
+        onTestServerDraft = viewModel::testServerDraft,
+        onTestInboxDraft = viewModel::testServerInboxDraft,
+        onTestCompletedDraft = viewModel::testServerCompletedDraft,
+        onSaveServerDraft = viewModel::saveServerDraft,
+        onVerifyServerProfile = viewModel::verifyServerProfile,
+        onSelectActiveServer = viewModel::setActiveServer,
+        onDuplicateServer = viewModel::duplicateServerProfile,
+        onDeleteServer = viewModel::deleteServerProfile,
+        getLibraryDraft = viewModel::getLibraryDraft,
+        onClearLibraryVerification = viewModel::clearLibraryVerificationStatus,
+        onTestLibraryDraft = viewModel::testLibraryDraft,
+        onSaveLibraryDraft = viewModel::saveLibraryDraft,
+        onVerifyLibraryProfile = viewModel::verifyLibraryProfile,
+        onToggleLibraryEnabled = viewModel::setLibraryEnabled,
+        onDuplicateLibrary = viewModel::duplicateLibraryProfile,
+        onDeleteLibrary = viewModel::deleteLibraryProfile,
+        onToggleAutoSwitch = viewModel::setAutoSwitchServersByNetwork,
+        onRunAutoSwitchNow = viewModel::runAutoSwitchNow,
+        onPickWatchFolder = onPickWatchFolder,
+        onClearWatchFolder = viewModel::clearLocalWatchFolder,
+        onImportDatabase = onImportDatabase,
+        onImportCoversDb = onImportCoversDb,
+        onSyncAllDatabasesOneClick = viewModel::syncAllDatabasesOneClick,
+        onCheckCatalogUpdate = viewModel::checkCatalogReleaseUpdate,
+        onApplyIncrementalUpdates = viewModel::applyIncrementalCatalogUpdates,
+        onDownloadCatalogWithCovers = { viewModel.downloadCatalogFromGitHub(includeCovers = true) },
+        onDownloadCatalogOnly = { viewModel.downloadCatalogFromGitHub(includeCovers = false) },
+        onDownloadCatalogFromTorrent = { magnet, withCovers ->
+            viewModel.downloadCatalogFromTorrent(magnetOverride = magnet, includeCovers = withCovers)
+        },
+        onCancelCatalogDownload = viewModel::cancelCatalogDownload,
+        onDownloadCoversOnly = viewModel::downloadCoversOnlyFromGitHub,
+        onDeleteCoversDb = viewModel::deleteCoversDb,
+        onToggleShowCovers = viewModel::setShowCovers,
+        onToggleNetworkCoverBypass = viewModel::setNetworkCoverBypass,
+        onPreferredCoversQualityChange = viewModel::setPreferredCoversQuality,
+        onToggleCatalogAutoCheck = viewModel::setCatalogAutoCheckEnabled,
+        onCatalogUpdateIntervalChange = viewModel::setCatalogUpdateInterval,
+        onToggleCatalogAutoApplyUpdates = viewModel::setCatalogAutoApplyUpdates,
+        onCatalogMirrorModeChange = viewModel::setCatalogMirrorMode,
+        onReloadCatalog = viewModel::refreshAll,
+        onPickDownloadFolder = onPickDownloadFolder,
+        onResetDownloadFolderDefault = viewModel::resetDownloadFolderToDefault,
+        onAddLibraryFolder = onAddLibraryFolder,
+        onRemoveLibraryFolder = viewModel::removeExtraLibraryFolder,
+        onRequestAllFilesAccess = onRequestAllFilesAccess,
+        onSeederFreshnessChange = viewModel::setSeederFreshnessHours,
+        onToggleWifiOnly = viewModel::setWifiOnly,
+        onToggleWarmUpLocalDht = viewModel::setWarmUpLocalDhtOnStart,
+        getLocalDhtStatus = viewModel::getLocalDhtStatus,
+        onTorrentSeedingModeChange = viewModel::setTorrentSeedingMode,
+        onIntegrationModeChange = viewModel::setDownloadIntegrationMode,
+        onSavePathTemplate = viewModel::savePathTemplate,
+        onDeletePathTemplate = viewModel::deletePathTemplate,
+        onDefaultAudioTemplateChange = viewModel::setDefaultAudioTemplateId,
+        onPhoneAudioTemplateChange = viewModel::setPhoneAudioTemplateId,
+        onMissingPolicyChange = viewModel::setMissingValuePolicy,
+        onLoadSamplePreviewBooks = viewModel::loadSampleCatalogBooksForPreview,
+        onSearchCatalogPreviewBooks = viewModel::searchCatalogBooksForPreview,
+        onLoadRawFieldsForPreview = viewModel::loadRawFieldsForPreview,
+        onGetManagedApiPassword = viewModel::getManagedServerApiPassword,
+        onGetManagedSmbPassword = viewModel::getManagedServerSmbPassword,
+        onSaveManagedServer = viewModel::saveManagedServer,
+        onDeleteManagedServer = viewModel::deleteManagedServer,
+        onSelectActiveManagedServer = viewModel::setActiveManagedServer,
+        onTestManagedServer = viewModel::testManagedServerConnection,
+        managedTasks = managedTasks,
+        isSyncingManagedTasks = isSyncingManagedTasks,
+        onSyncManagedTasks = { viewModel.syncManagedTasks() },
+        onRetryManagedTask = viewModel::retryManagedTask,
+        onPauseManagedTask = viewModel::pauseManagedTask,
+        onResumeManagedTask = viewModel::resumeManagedTask,
+        onPlayManagedTask = { uid ->
+            viewModel.playManagedTaskFromSmb(uid) {
+                onOpenPlayer()
+            }
+        },
+        onCopyManagedTask = viewModel::copyManagedTaskToPhone,
+        onGoToPhoneLibrary = onGoToPhoneLibrary,
+        onRemoveManagedTask = viewModel::removeManagedTaskRecord,
+        onRunManagedServerDiagnostics = viewModel::runManagedServerDiagnostics,
+        onOpenBatchTorrentLink = viewModel::openBatchTorrentLinkDialog,
+        onExportSettings = onExportSettings,
+        onImportSettings = onImportSettings,
+        onExportDebugLog = onExportDebugLog,
+        onReopenOnboarding = viewModel::reopenOnboarding,
+        requestedSection = requestedSection,
+        onConsumeRequestedSection = onConsumeRequestedSection,
+    )
 }

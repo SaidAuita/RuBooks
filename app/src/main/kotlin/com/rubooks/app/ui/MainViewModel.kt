@@ -217,6 +217,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _appUpdateState = MutableStateFlow(com.rubooks.app.data.model.AppUpdateState())
     val appUpdateState: StateFlow<com.rubooks.app.data.model.AppUpdateState> = _appUpdateState.asStateFlow()
+    data class MissingSyncedBookPrompt(
+        val record: BookProgressRecord,
+        val catalogBook: CatalogBook?,
+        val hasServerConfigured: Boolean,
+    )
+
+    private val _missingSyncedBookPrompt = MutableStateFlow<MissingSyncedBookPrompt?>(null)
+    val missingSyncedBookPrompt: StateFlow<MissingSyncedBookPrompt?> = _missingSyncedBookPrompt.asStateFlow()
+
+    private var pendingSyncedAutoPlayJob: Job? = null
+    private val autoPrefetchedTopicIdsThisSession = java.util.Collections.synchronizedSet(HashSet<String>())
+
     val historySyncStatus: StateFlow<com.rubooks.app.data.sync.HistorySyncStatus> =
         container.historySyncManager.status
 
@@ -318,9 +330,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         container.playerController.onPlaybackPausedOrPersisted = {
             container.historySyncManager.scheduleAutoPush()
         }
-        container.historySyncManager.onRemoteChangesApplied = {
+        container.historySyncManager.onRemoteChangesApplied = { latestRemote ->
             refreshPlaybackHistory()
             refreshBookRatings()
+            if (latestRemote != null) {
+                maybeAutoPrefetchLatestSyncedBook(latestRemote)
+            }
         }
         container.historySyncManager.triggerAutoPullIfDue(minIntervalMs = 0L)
         container.torrentEngine.ensureStarted()
@@ -1447,39 +1462,294 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     }
                 }
 
-                _messages.tryEmit("Книга не найдена на сервере или в кэше. Подключитесь к Wi-Fi и обновите список")
+                val localFallback = findMatchingLocalBook(record)
+                if (localFallback != null) {
+                    val chapterIdx = record.lastChapterIndex.coerceIn(0, (localFallback.chapters.size - 1).coerceAtLeast(0))
+                    container.playerController.playLocalBook(
+                        book = localFallback,
+                        startChapter = chapterIdx,
+                        startPositionMs = record.lastPositionMs.coerceAtLeast(0L),
+                        autoPlay = true,
+                    )
+                    onReady()
+                    return@launch
+                }
+
+                showMissingSyncedBookPrompt(record)
                 return@launch
             }
 
-            if (_localBooks.value.isEmpty()) {
-                val snap = container.settingsRepository.getSnapshot()
-                _localBooks.value = container.libraryScanner.scanBooks(
-                    extraFolders = snap.extraLibraryFolders.toList(),
-                    downloadFolderPath = snap.downloadFolderPath,
+            val localMatch = findMatchingLocalBook(record)
+            if (localMatch != null) {
+                val chapterIdx = record.lastChapterIndex.coerceIn(0, (localMatch.chapters.size - 1).coerceAtLeast(0))
+                val posMs = record.lastPositionMs.coerceAtLeast(0L)
+                container.playerController.playLocalBook(
+                    book = localMatch,
+                    startChapter = chapterIdx,
+                    startPositionMs = posMs,
+                    autoPlay = true,
                 )
-            }
-            val currentLocal = _localBooks.value
-            val localMatch = currentLocal.firstOrNull {
-                it.id == record.bookId || it.folderPath == record.folderPath || it.matchedTopicId == record.bookId
-            } ?: currentLocal.firstOrNull {
-                record.title.isNotBlank() &&
-                    it.title.equals(record.title, ignoreCase = true) &&
-                    (record.author.isBlank() || it.author.equals(record.author, ignoreCase = true))
-            }
-
-            if (localMatch == null) {
-                _messages.tryEmit("Книга не найдена на устройстве")
+                onReady()
                 return@launch
             }
-            val chapterIdx = record.lastChapterIndex.coerceIn(0, (localMatch.chapters.size - 1).coerceAtLeast(0))
-            val posMs = record.lastPositionMs.coerceAtLeast(0L)
-            container.playerController.playLocalBook(
-                book = localMatch,
-                startChapter = chapterIdx,
-                startPositionMs = posMs,
-                autoPlay = true,
+
+            // 1. Автопоиск на подключённом SMB-сервере (Готовые книги / Полки)
+            val remoteMatch = findMatchingRemoteBook(record)
+            if (remoteMatch != null) {
+                playRemoteServerBook(
+                    remote = remoteMatch,
+                    overrideChapterIndex = record.lastChapterIndex,
+                    overridePositionMs = record.lastPositionMs,
+                )
+                onReady()
+                return@launch
+            }
+
+            // 2. Если книга уже в активных торрентах и нужная глава готова — запускаем сразу
+            val topicId = extractTopicIdForHistory(record)
+            val activeTorrent = downloads.value.firstOrNull { item ->
+                (topicId != null && item.topicId == topicId) ||
+                    (record.title.isNotBlank() && item.title.equals(record.title, ignoreCase = true))
+            }
+            if (activeTorrent != null &&
+                (activeTorrent.state == com.rubooks.app.data.model.TorrentStateLabel.COMPLETED ||
+                    activeTorrent.audioFiles.getOrNull(record.lastChapterIndex)?.isComplete == true)
+            ) {
+                playFromTorrent(activeTorrent)
+                onReady()
+                return@launch
+            }
+
+            // 3. Показываем умный диалог докачки именно с нужной главы
+            showMissingSyncedBookPrompt(record)
+        }
+    }
+
+    private suspend fun findMatchingLocalBook(record: BookProgressRecord): LocalBook? {
+        if (_localBooks.value.isEmpty()) {
+            val snap = container.settingsRepository.getSnapshot()
+            _localBooks.value = container.libraryScanner.scanBooks(
+                extraFolders = snap.extraLibraryFolders.toList(),
+                downloadFolderPath = snap.downloadFolderPath,
             )
-            onReady()
+        }
+        val currentLocal = _localBooks.value
+        val topicId = extractTopicIdForHistory(record)
+        val normTitle = BookRatingResolver.normalizeToken(record.title)
+        val normAuthor = BookRatingResolver.normalizeToken(record.author)
+        return currentLocal.firstOrNull {
+            it.id == record.bookId ||
+                (record.folderPath.isNotBlank() && it.folderPath == record.folderPath) ||
+                (topicId != null && it.matchedTopicId == topicId)
+        } ?: currentLocal.firstOrNull {
+            normTitle.isNotBlank() &&
+                BookRatingResolver.normalizeToken(it.title) == normTitle &&
+                (normAuthor.isBlank() || BookRatingResolver.normalizeToken(it.author) == normAuthor)
+        }
+    }
+
+    private fun findMatchingRemoteBook(record: BookProgressRecord): RemoteServerBook? {
+        val topicId = extractTopicIdForHistory(record)
+        val normTitle = BookRatingResolver.normalizeToken(record.title)
+        val normAuthor = BookRatingResolver.normalizeToken(record.author)
+        val allRemotes = buildList {
+            addAll(remoteServerBooks.value)
+            libraryStates.value.values.forEach { addAll(it.books) }
+        }
+        return allRemotes.firstOrNull { r ->
+            (topicId != null && r.matchedTopicId == topicId)
+        } ?: allRemotes.firstOrNull { r ->
+            val rTitle = r.matchedTitle?.takeIf { it.isNotBlank() } ?: r.name
+            val rAuthor = r.matchedAuthor.orEmpty()
+            normTitle.isNotBlank() &&
+                BookRatingResolver.normalizeToken(rTitle) == normTitle &&
+                (normAuthor.isBlank() || rAuthor.isBlank() || BookRatingResolver.normalizeToken(rAuthor) == normAuthor)
+        }
+    }
+
+    private fun extractTopicIdForHistory(record: BookProgressRecord): String? {
+        val id = record.bookId.trim()
+        if (id.isNotEmpty() && id.all(Char::isDigit)) return id
+        return BookRatingResolver.canonicalTopicId(id)
+    }
+
+    private suspend fun resolveCatalogBookForHistory(record: BookProgressRecord): CatalogBook? {
+        val topicId = extractTopicIdForHistory(record)
+        if (!topicId.isNullOrBlank()) {
+            container.catalogRepository.getBookById(topicId)?.let { return it }
+        }
+        if (record.title.isNotBlank()) {
+            val candidates: List<CatalogBook> = runCatching {
+                container.catalogRepository.searchBooks(query = record.title, limit = 8).books
+            }.getOrDefault(emptyList())
+            val normTitle = BookRatingResolver.normalizeToken(record.title)
+            val normAuthor = BookRatingResolver.normalizeToken(record.author)
+            return candidates.firstOrNull { b ->
+                BookRatingResolver.normalizeToken(b.title) == normTitle &&
+                    (normAuthor.isBlank() || BookRatingResolver.normalizeToken(b.author) == normAuthor)
+            } ?: candidates.firstOrNull()
+        }
+        return null
+    }
+
+    private suspend fun showMissingSyncedBookPrompt(record: BookProgressRecord) {
+        val snap = container.settingsRepository.getSnapshot()
+        val hasServer = snap.managedServers.isNotEmpty() || snap.smbHost.isNotBlank()
+        val catalogBook = resolveCatalogBookForHistory(record)
+        _missingSyncedBookPrompt.value = MissingSyncedBookPrompt(
+            record = record,
+            catalogBook = catalogBook,
+            hasServerConfigured = hasServer,
+        )
+    }
+
+    fun dismissMissingSyncedBookPrompt() {
+        _missingSyncedBookPrompt.value = null
+    }
+
+    fun downloadSyncedBookFromChapter(
+        prompt: MissingSyncedBookPrompt,
+        fullBook: Boolean,
+        onReady: () -> Unit = {},
+    ) {
+        val book = prompt.catalogBook ?: return
+        _missingSyncedBookPrompt.value = null
+        val targetChapter = prompt.record.lastChapterIndex.coerceAtLeast(0)
+        val targetPosMs = prompt.record.lastPositionMs.coerceAtLeast(0L)
+        viewModelScope.launch {
+            val selected = if (fullBook) null else setOf(targetChapter, targetChapter + 1)
+            val res = container.torrentEngine.startBookDownload(
+                book = book,
+                firstChapterOnly = false,
+                selectedChaptersOverride = selected,
+            )
+            if (res.isFailure) {
+                _messages.tryEmit(res.exceptionOrNull()?.message ?: "Не удалось запустить загрузку")
+                return@launch
+            }
+            val hash = res.getOrThrow()
+            container.userDatabase.savePlaybackProgress(
+                bookId = book.topicId,
+                title = book.title,
+                author = book.author,
+                folderPath = "",
+                coverPath = null,
+                chapterIndex = targetChapter,
+                positionMs = targetPosMs,
+                totalChapters = prompt.record.totalChapters,
+                updatedAtMs = prompt.record.updatedAtMs.coerceAtLeast(System.currentTimeMillis()),
+                checkpointSource = "sync",
+            )
+            val modeMsg = if (fullBook) {
+                "Загрузка «${book.title.take(26)}» начата — плеер запустится с главы ${targetChapter + 1}, как только она будет готова"
+            } else {
+                "Докачиваю главы ${targetChapter + 1}–${targetChapter + 2} «${book.title.take(26)}» — плеер запустится автоматически"
+            }
+            _messages.tryEmit(modeMsg)
+            watchAndAutoPlaySyncedChapter(
+                infoHash = hash,
+                topicId = book.topicId,
+                performer = book.performer,
+                targetChapter = targetChapter,
+                onReady = onReady,
+            )
+        }
+    }
+
+    fun sendSyncedBookToServer(prompt: MissingSyncedBookPrompt) {
+        val book = prompt.catalogBook ?: return
+        _missingSyncedBookPrompt.value = null
+        viewModelScope.launch {
+            val snap = container.settingsRepository.getSnapshot()
+            if (snap.managedServers.isNotEmpty()) {
+                dispatchBookToManagedServer(book)
+            } else {
+                sendToHomeWatchFolder(book)
+            }
+        }
+    }
+
+    private fun watchAndAutoPlaySyncedChapter(
+        infoHash: String,
+        topicId: String,
+        performer: String,
+        targetChapter: Int,
+        onReady: () -> Unit,
+    ) {
+        pendingSyncedAutoPlayJob?.cancel()
+        pendingSyncedAutoPlayJob = viewModelScope.launch {
+            val startedAt = System.currentTimeMillis()
+            downloads.collect { items ->
+                if (System.currentTimeMillis() - startedAt > 15 * 60_000L) {
+                    pendingSyncedAutoPlayJob?.cancel()
+                    return@collect
+                }
+                val item = items.firstOrNull {
+                    it.infoHash.equals(infoHash, ignoreCase = true) || it.topicId == topicId
+                } ?: return@collect
+                val targetReady = item.state == com.rubooks.app.data.model.TorrentStateLabel.COMPLETED ||
+                    item.audioFiles.getOrNull(targetChapter)?.isComplete == true
+                if (targetReady) {
+                    container.playerController.playOrUpdateFromTorrent(item, performer)
+                    onReady()
+                    pendingSyncedAutoPlayJob?.cancel()
+                }
+            }
+        }
+    }
+
+    private fun isUnmeteredOrDesktopNetwork(): Boolean {
+        val os = System.getProperty("os.name").orEmpty()
+        if (os.contains("win", ignoreCase = true)) return true
+        return runCatching {
+            val cm = getApplication<Application>().getSystemService(android.content.Context.CONNECTIVITY_SERVICE)
+                as? android.net.ConnectivityManager ?: return@runCatching false
+            !cm.isActiveNetworkMetered
+        }.getOrDefault(false)
+    }
+
+    private fun maybeAutoPrefetchLatestSyncedBook(pos: com.rubooks.app.data.sync.SyncedBookPosition) {
+        viewModelScope.launch {
+            val snap = container.settingsRepository.getSnapshot()
+            if (!snap.historySyncEnabled || !snap.historySyncAutoPrefetchLatest) return@launch
+            if (!isUnmeteredOrDesktopNetwork()) return@launch
+            val topicId = pos.topicId.trim().takeIf { it.isNotEmpty() && it.all(Char::isDigit) } ?: return@launch
+            if (!autoPrefetchedTopicIdsThisSession.add(topicId)) return@launch
+
+            val record = BookProgressRecord(
+                bookId = topicId,
+                title = pos.title,
+                author = pos.author,
+                folderPath = "",
+                coverPath = null,
+                lastChapterIndex = pos.chapterIndex,
+                lastPositionMs = pos.positionMs,
+                totalChapters = pos.totalChapters,
+                updatedAtMs = pos.updatedAtMs,
+            )
+            // Если книга уже есть локально, на SMB или уже качается — не трогаем
+            if (findMatchingLocalBook(record) != null) return@launch
+            if (findMatchingRemoteBook(record) != null) return@launch
+            if (downloads.value.any { it.topicId == topicId }) return@launch
+
+            val book = container.catalogRepository.getBookById(topicId) ?: return@launch
+            if (book.magnetUrl.isNullOrBlank()) return@launch
+
+            val ch = pos.chapterIndex.coerceAtLeast(0)
+            val res = container.torrentEngine.startBookDownload(
+                book = book,
+                firstChapterOnly = false,
+                selectedChaptersOverride = setOf(ch, ch + 1),
+            )
+            if (res.isSuccess) {
+                _messages.tryEmit("Автодокачка по синхронизации: «${book.title.take(26)}» (главы ${ch + 1}–${ch + 2})")
+            }
+        }
+    }
+
+    fun setHistorySyncAutoPrefetchLatest(enabled: Boolean) {
+        viewModelScope.launch {
+            container.settingsRepository.setHistorySyncAutoPrefetchLatest(enabled)
         }
     }
 

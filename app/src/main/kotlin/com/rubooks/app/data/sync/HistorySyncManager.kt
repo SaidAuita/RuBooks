@@ -66,6 +66,7 @@ data class HistorySyncResult(
     val pulledPositions: Int,
     val pulledRatings: Int,
     val peersFound: Int,
+    val latestMergedPosition: SyncedBookPosition? = null,
 )
 
 /**
@@ -104,7 +105,7 @@ class HistorySyncManager(
     private var lastAutoPullAtMs: Long = 0L
     private var pendingPushJob: Job? = null
 
-    var onRemoteChangesApplied: (() -> Unit)? = null
+    var onRemoteChangesApplied: ((SyncedBookPosition?) -> Unit)? = null
 
     fun scheduleAutoPush(debounceMs: Long = 1_500L) {
         pendingPushJob?.cancel()
@@ -255,7 +256,7 @@ class HistorySyncManager(
                         )
                         if (r.pulledPositions > 0 || r.pulledRatings > 0) {
                             AppDebugLog.i(TAG, "History sync applied from ${r.hostLabel}: positions=${r.pulledPositions}, ratings=${r.pulledRatings}")
-                            onRemoteChangesApplied?.invoke()
+                            onRemoteChangesApplied?.invoke(r.latestMergedPosition)
                         }
                         Result.success(r)
                     },
@@ -297,6 +298,7 @@ class HistorySyncManager(
         var pulledPositions = 0
         var pulledRatings = 0
         var peersFound = 0
+        var latestMerged: SyncedBookPosition? = null
 
         if (pullRemote) {
             val peerFiles = smbWatchClient.listFilesInDirectory(syncDirCfg).getOrDefault(emptyList()).filter {
@@ -309,9 +311,10 @@ class HistorySyncManager(
                 val rawPayloads = peerFiles.mapNotNull { peer ->
                     smbWatchClient.readTextFileFromShare(syncDirCfg, peer.relativePath, maxBytes = 4 * 1024 * 1024).getOrNull()
                 }
-                val (p, r) = mergePeerPayloads(rawPayloads)
-                pulledPositions = p
-                pulledRatings = r
+                val merged = mergePeerPayloads(rawPayloads)
+                pulledPositions = merged.pulledPositions
+                pulledRatings = merged.pulledRatings
+                latestMerged = merged.latestMergedPosition
             }
         }
 
@@ -336,6 +339,7 @@ class HistorySyncManager(
                 pulledPositions = pulledPositions,
                 pulledRatings = pulledRatings,
                 peersFound = peersFound,
+                latestMergedPosition = latestMerged,
             ),
         )
     }
@@ -358,6 +362,7 @@ class HistorySyncManager(
         var pulledPositions = 0
         var pulledRatings = 0
         var peersFound = 0
+        var latestMerged: SyncedBookPosition? = null
 
         if (pullRemote) {
             val allFiles = webDavBackend.listStateFiles(url, user, pwd).getOrElse { return Result.failure(it) }
@@ -367,9 +372,10 @@ class HistorySyncManager(
                 val rawPayloads = peerNames.mapNotNull { name ->
                     webDavBackend.downloadText(url, name, user, pwd).getOrNull()
                 }
-                val (p, r) = mergePeerPayloads(rawPayloads)
-                pulledPositions = p
-                pulledRatings = r
+                val merged = mergePeerPayloads(rawPayloads)
+                pulledPositions = merged.pulledPositions
+                pulledRatings = merged.pulledRatings
+                latestMerged = merged.latestMergedPosition
             }
         }
 
@@ -391,6 +397,7 @@ class HistorySyncManager(
                 pulledPositions = pulledPositions,
                 pulledRatings = pulledRatings,
                 peersFound = peersFound,
+                latestMergedPosition = latestMerged,
             ),
         )
     }
@@ -414,13 +421,15 @@ class HistorySyncManager(
 
         var pulledPositions = 0
         var pulledRatings = 0
+        var latestMerged: SyncedBookPosition? = null
         if (pullRemote && peerFiles.isNotEmpty()) {
             val rawPayloads = peerFiles.mapNotNull { file ->
                 googleDriveBackend.downloadText(accessToken, file.id).getOrNull()
             }
-            val (p, r) = mergePeerPayloads(rawPayloads)
-            pulledPositions = p
-            pulledRatings = r
+            val merged = mergePeerPayloads(rawPayloads)
+            pulledPositions = merged.pulledPositions
+            pulledRatings = merged.pulledRatings
+            latestMerged = merged.latestMergedPosition
         }
 
         var pushedPositions = 0
@@ -443,6 +452,7 @@ class HistorySyncManager(
                 pulledPositions = pulledPositions,
                 pulledRatings = pulledRatings,
                 peersFound = peerFiles.size,
+                latestMergedPosition = latestMerged,
             ),
         )
     }
@@ -465,18 +475,28 @@ class HistorySyncManager(
         )
     }
 
-    private suspend fun mergePeerPayloads(rawPayloads: List<String>): Pair<Int, Int> {
-        if (rawPayloads.isEmpty()) return 0 to 0
+    private data class MergeOutcome(
+        val pulledPositions: Int,
+        val pulledRatings: Int,
+        val latestMergedPosition: SyncedBookPosition?,
+    )
+
+    private suspend fun mergePeerPayloads(rawPayloads: List<String>): MergeOutcome {
+        if (rawPayloads.isEmpty()) return MergeOutcome(0, 0, null)
         val localProgressMap = userDatabase.getAllProgress()
         val localRatingsMap = userDatabase.getAllBookRatings().associateBy { it.ratingKey }
         var pulledPositions = 0
         var pulledRatings = 0
+        var latestMerged: SyncedBookPosition? = null
 
         for (raw in rawPayloads) {
             val envelope = runCatching { json.decodeFromString<DeviceSyncEnvelope>(raw) }.getOrNull() ?: continue
             for (remotePos in envelope.positions) {
                 if (mergeRemotePosition(remotePos, localProgressMap)) {
                     pulledPositions++
+                    if (latestMerged == null || remotePos.updatedAtMs > latestMerged.updatedAtMs) {
+                        latestMerged = remotePos
+                    }
                 }
             }
             for (remoteRating in envelope.ratings) {
@@ -485,7 +505,7 @@ class HistorySyncManager(
                 }
             }
         }
-        return pulledPositions to pulledRatings
+        return MergeOutcome(pulledPositions, pulledRatings, latestMerged)
     }
 
     private suspend fun resolveActiveConfig(

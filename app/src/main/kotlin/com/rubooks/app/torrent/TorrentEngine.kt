@@ -767,6 +767,7 @@ class TorrentEngine(
     suspend fun startBookDownload(
         book: CatalogBook,
         firstChapterOnly: Boolean = false,
+        selectedChaptersOverride: Set<Int>? = null,
     ): Result<String> {
         val magnet = book.magnetUrl?.takeIf { it.isNotBlank() }
             ?: return Result.failure(IllegalStateException("У книги отсутствует magnet-ссылка"))
@@ -799,6 +800,8 @@ class TorrentEngine(
             mkdirs()
         }
 
+        val effectiveSelected = selectedChaptersOverride?.filter { it >= 0 }?.toSet()?.takeIf { it.isNotEmpty() }
+            ?: if (firstChapterOnly) TorrentPauseStateHelper.PREVIEW_CHAPTER_INDICES else null
         val record = SavedTorrentRecord(
             infoHash = hash,
             topicId = book.topicId,
@@ -807,8 +810,8 @@ class TorrentEngine(
             coverUrl = book.coverUrl,
             magnetUrl = magnet,
             savePath = bookDir.absolutePath,
-            firstChapterOnly = firstChapterOnly,
-            selectedChaptersCsv = if (firstChapterOnly) TorrentPauseStateHelper.encodeSelectedChaptersCsv(TorrentPauseStateHelper.PREVIEW_CHAPTER_INDICES) else null,
+            firstChapterOnly = firstChapterOnly && selectedChaptersOverride == null,
+            selectedChaptersCsv = effectiveSelected?.let { TorrentPauseStateHelper.encodeSelectedChaptersCsv(it) },
         )
         metadataMap[hash] = record
         pausedHashes.remove(hash)
@@ -828,7 +831,7 @@ class TorrentEngine(
                 applySequentialAndPrioritiesIfNeeded(
                     hash,
                     existing,
-                    if (firstChapterOnly) TorrentPauseStateHelper.PREVIEW_CHAPTER_INDICES else null,
+                    effectiveSelected,
                 )
                 resumeHandle(existing)
             }

@@ -365,6 +365,7 @@ private fun RuBooksDesktopRoot(
     val catalogDownloadState by viewModel.catalogDownloadState.collectAsState()
     val appUpdateState by viewModel.appUpdateState.collectAsState()
     val historySyncStatus by viewModel.historySyncStatus.collectAsState()
+    val missingSyncedBookPrompt by viewModel.missingSyncedBookPrompt.collectAsState()
     val liveSeederChecks by viewModel.liveSeederChecks.collectAsState()
     val checkingTopicIds by viewModel.checkingTopicIds.collectAsState()
     val batchCheckState by viewModel.batchCheckState.collectAsState()
@@ -1267,6 +1268,7 @@ private fun RuBooksDesktopRoot(
                             onSignInHistorySyncGoogle = viewModel::signInHistorySyncGoogle,
                             onSignOutHistorySyncGoogle = viewModel::signOutHistorySyncGoogle,
                             onTestHistorySyncGoogle = viewModel::testHistorySyncGoogle,
+                            onToggleHistorySyncAutoPrefetchLatest = viewModel::setHistorySyncAutoPrefetchLatest,
                             onSyncHistoryNow = viewModel::syncHistoryNow,
                             bookRatings = bookRatings,
                             onToggleShowBookRatings = viewModel::setShowBookRatings,
@@ -1559,6 +1561,26 @@ private fun RuBooksDesktopRoot(
                 onDeleteRecord = viewModel::deleteHistoryItem,
                 onClearOlderThanDays = viewModel::clearHistoryOlderThanDays,
                 onClearAll = viewModel::clearAllHistory,
+            )
+        }
+
+        missingSyncedBookPrompt?.let { prompt ->
+            com.rubooks.app.ui.components.MissingSyncedBookDialog(
+                prompt = prompt,
+                onDismiss = viewModel::dismissMissingSyncedBookPrompt,
+                onDownloadFromChapterAndPlay = {
+                    viewModel.downloadSyncedBookFromChapter(prompt, fullBook = false) {
+                        showFullPlayer = true
+                    }
+                },
+                onDownloadFullBookAndPlay = {
+                    viewModel.downloadSyncedBookFromChapter(prompt, fullBook = true) {
+                        showFullPlayer = true
+                    }
+                },
+                onSendToServer = {
+                    viewModel.sendSyncedBookToServer(prompt)
+                },
             )
         }
 

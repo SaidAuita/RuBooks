@@ -77,8 +77,12 @@ A native **Kotlin / Compose Desktop** application with 1-to-1 feature parity wit
 
 ---
 
-## What's New (v1.92 → v1.95)
+## What's New (v1.92 → v1.96)
 
+* **Smart Auto-Handling of Missing Synced Books (`v1.96`)**:
+  * **Bidirectional Local ↔ SMB Auto-Matching**: opening a synced book that isn't stored locally automatically searches connected SMB shares (and vice versa) and starts streaming at the exact chapter & second;
+  * **1-Click Targeted Chapter Download + Auto-Play**: if missing both locally and on SMB, a smart dialog offers *Download from chapter N & play* (downloads chapters `N` & `N+1` instead of starting from chapter 1, then auto-starts playback at the exact second), *Download full book*, or *Send to server*;
+  * **Optional Background Auto-Prefetch (Wi-Fi only)**: toggleable **Auto-prefetch latest synced book (Wi-Fi)** switch inside Sync settings ([docs/SYNC_GUIDE.md](docs/SYNC_GUIDE.md)).
 * **Cloud History Sync via WebDAV (Yandex.Disk / Synology / Nextcloud), Google Drive (`appDataFolder`) & Android 8.0+ Support (`v1.95`)**:
   * **3 automatic history & `1–5★` ratings sync transports** in **Settings → Playback History**:
     * **WebDAV** — works anywhere without VPN or Google Cloud setup, including a 1-click **Yandex.Disk** preset (`https://webdav.yandex.ru/RuBooks_Sync`), Synology WebDAV, and Nextcloud;
