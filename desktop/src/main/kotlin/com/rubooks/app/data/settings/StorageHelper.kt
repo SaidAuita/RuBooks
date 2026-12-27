@@ -38,6 +38,8 @@ object StorageAccessHelper {
         }
     }
 
+    fun hasAllFilesAccess(context: Context): Boolean = true
+
     fun resolveMediaStoreSpec(dir: File): MediaStoreRootSpec? = null
 
     fun canWriteViaMediaStore(dir: File): Boolean = false

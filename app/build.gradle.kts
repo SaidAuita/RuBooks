@@ -22,7 +22,7 @@ android {
 
     defaultConfig {
         applicationId = "com.rubooks.app"
-        minSdk = 30
+        minSdk = 26
         targetSdk = 36
         versionCode = 194
         versionName = "1.94"

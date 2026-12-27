@@ -273,7 +273,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var autoCheckAttemptedThisSession = false
     private var appAutoCheckAttemptedThisSession = false
     private var initialResumeHandled = false
-    private var lastKnownAllFilesAccess = Environment.isExternalStorageManager()
+    private var lastKnownAllFilesAccess = StorageAccessHelper.hasAllFilesAccess(application)
     private val libraryRefreshMutex = Mutex()
 
     init {

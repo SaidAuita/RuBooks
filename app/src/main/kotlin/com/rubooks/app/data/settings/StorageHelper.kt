@@ -1,12 +1,16 @@
 package com.rubooks.app.data.settings
 
+import android.Manifest
 import android.content.ContentUris
 import android.content.ContentValues
 import android.content.Context
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
+import androidx.annotation.RequiresApi
+import androidx.core.content.ContextCompat
 import com.rubooks.app.data.diagnostics.AppDebugLog
 import com.rubooks.app.data.library.AudioFileFormats
 import java.io.File
@@ -51,6 +55,21 @@ object StorageAccessHelper {
     }
 
     /**
+     * Checks whether the app has broad filesystem write access:
+     * - Android 11+ (API 30+): `Environment.isExternalStorageManager()`
+     * - Android 8–10 (API 26–29): `WRITE_EXTERNAL_STORAGE` permission granted
+     */
+    fun hasAllFilesAccess(context: Context): Boolean =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            Environment.isExternalStorageManager()
+        } else {
+            ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.WRITE_EXTERNAL_STORAGE,
+            ) == PackageManager.PERMISSION_GRANTED
+        }
+
+    /**
      * Resolves whether [dir] lives inside an Android public collection writable via MediaStore on API 29+.
      */
     fun resolveMediaStoreSpec(dir: File): MediaStoreRootSpec? {
@@ -77,6 +96,7 @@ object StorageAccessHelper {
      * Creates and commits a media file under [destDir] via Android MediaStore (`IS_PENDING`),
      * avoiding `EPERM` on `.tmp` files when `MANAGE_EXTERNAL_STORAGE` is not granted.
      */
+    @RequiresApi(Build.VERSION_CODES.Q)
     fun writeFileViaMediaStore(
         context: Context,
         rootSpec: MediaStoreRootSpec,
@@ -170,12 +190,15 @@ object StorageAccessHelper {
         if (runCatching { file.delete() }.getOrDefault(false)) return true
         if (!file.exists()) return true
         val path = file.absolutePath
-        for (uri in listOf(
-            MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
-            MediaStore.Downloads.EXTERNAL_CONTENT_URI,
-            MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
-            MediaStore.Files.getContentUri("external"),
-        )) {
+        val uris = buildList {
+            add(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                add(MediaStore.Downloads.EXTERNAL_CONTENT_URI)
+            }
+            add(MediaStore.Images.Media.EXTERNAL_CONTENT_URI)
+            add(MediaStore.Files.getContentUri("external"))
+        }
+        for (uri in uris) {
             val rows = runCatching {
                 context.contentResolver.delete(uri, "_data = ?", arrayOf(path))
             }.getOrDefault(0)
@@ -233,12 +256,14 @@ object StorageAccessHelper {
     fun collectMediaStoreUrisForFiles(context: Context, files: List<File>): List<Uri> {
         if (files.isEmpty()) return emptyList()
         val resolver = context.contentResolver
-        val collections = listOf(
-            MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
-            MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
-            MediaStore.Downloads.EXTERNAL_CONTENT_URI,
-            MediaStore.Files.getContentUri("external"),
-        )
+        val collections = buildList {
+            add(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI)
+            add(MediaStore.Images.Media.EXTERNAL_CONTENT_URI)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                add(MediaStore.Downloads.EXTERNAL_CONTENT_URI)
+            }
+            add(MediaStore.Files.getContentUri("external"))
+        }
         val result = LinkedHashSet<Uri>()
         for (file in files) {
             if (!file.exists()) continue

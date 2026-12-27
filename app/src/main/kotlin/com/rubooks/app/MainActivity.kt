@@ -116,7 +116,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
-        viewModel.onActivityResumed(Environment.isExternalStorageManager())
+        viewModel.onActivityResumed(com.rubooks.app.data.settings.StorageAccessHelper.hasAllFilesAccess(this))
     }
 }
 
@@ -242,12 +242,14 @@ private fun RuBooksRoot(viewModel: MainViewModel) {
     }
 
     val lifecycleOwner = LocalLifecycleOwner.current
-    var hasAllFilesAccess by remember { mutableStateOf(Environment.isExternalStorageManager()) }
+    var hasAllFilesAccess by remember {
+        mutableStateOf(com.rubooks.app.data.settings.StorageAccessHelper.hasAllFilesAccess(context))
+    }
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
                 Lifecycle.Event.ON_RESUME -> {
-                    hasAllFilesAccess = Environment.isExternalStorageManager()
+                    hasAllFilesAccess = com.rubooks.app.data.settings.StorageAccessHelper.hasAllFilesAccess(context)
                 }
                 Lifecycle.Event.ON_START -> viewModel.onAppForegrounded()
                 Lifecycle.Event.ON_STOP -> viewModel.onAppBackgrounded()
@@ -258,17 +260,35 @@ private fun RuBooksRoot(viewModel: MainViewModel) {
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    val openAllFilesPermission: () -> Unit = {
-        val intent = Intent(
-            Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
-            Uri.parse("package:${context.packageName}"),
-        )
-        context.startActivity(intent)
-    }
-
     val permissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions(),
-    ) { }
+    ) {
+        hasAllFilesAccess = com.rubooks.app.data.settings.StorageAccessHelper.hasAllFilesAccess(context)
+        viewModel.onActivityResumed(hasAllFilesAccess)
+    }
+
+    val openAllFilesPermission: () -> Unit = {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val intent = Intent(
+                Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                Uri.parse("package:${context.packageName}"),
+            )
+            context.startActivity(intent)
+        } else {
+            val legacyPerms = arrayOf(
+                Manifest.permission.READ_EXTERNAL_STORAGE,
+                Manifest.permission.WRITE_EXTERNAL_STORAGE,
+            )
+            val alreadyGranted = legacyPerms.all {
+                ContextCompat.checkSelfPermission(context, it) == PackageManager.PERMISSION_GRANTED
+            }
+            if (alreadyGranted) {
+                hasAllFilesAccess = true
+            } else {
+                permissionLauncher.launch(legacyPerms)
+            }
+        }
+    }
 
     LaunchedEffect(settings.isLoaded, settings.onboardingCompleted, onboardingReopened) {
         if (!settings.isLoaded || !settings.onboardingCompleted || onboardingReopened) {
@@ -284,6 +304,15 @@ private fun RuBooksRoot(viewModel: MainViewModel) {
                 }
                 if (ContextCompat.checkSelfPermission(context, Manifest.permission.READ_MEDIA_IMAGES) != PackageManager.PERMISSION_GRANTED) {
                     add(Manifest.permission.READ_MEDIA_IMAGES)
+                }
+            } else {
+                if (ContextCompat.checkSelfPermission(context, Manifest.permission.READ_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED) {
+                    add(Manifest.permission.READ_EXTERNAL_STORAGE)
+                }
+                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R &&
+                    ContextCompat.checkSelfPermission(context, Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED
+                ) {
+                    add(Manifest.permission.WRITE_EXTERNAL_STORAGE)
                 }
             }
         }

@@ -126,7 +126,7 @@ object AppDebugLog {
         appendLine()
 
         appendLine("=== Permissions & Storage ===")
-        val allFiles = Environment.isExternalStorageManager()
+        val allFiles = StorageAccessHelper.hasAllFilesAccess(context)
         val readAudio = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             ContextCompat.checkSelfPermission(context, Manifest.permission.READ_MEDIA_AUDIO) == PackageManager.PERMISSION_GRANTED
         } else {

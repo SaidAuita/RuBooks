@@ -6,7 +6,7 @@
 
 [Русский](README.md) | **English**
 
-A cross-platform **Android 11+** & **Windows 11 (x64)** application for searching, downloading, and listening to audiobooks featuring an offline catalog database, an embedded streaming torrent engine, a full-screen audio player, automatic cross-device playback history sync, multi-server torrent routing, and read-only SMB network libraries ("Shelves").
+A cross-platform **Android 8.0+** & **Windows 11 (x64)** application for searching, downloading, and listening to audiobooks featuring an offline catalog database, an embedded streaming torrent engine, a full-screen audio player, automatic cross-device playback history sync, multi-server torrent routing, and read-only SMB network libraries ("Shelves").
 
 > [!NOTE]
 > The offline catalog base `BASE` ([`rubooks_catalog.db`](https://github.com/SaidAuita/RuBooks/releases/tag/BASE), **104,330** entries / **104,264** cards / **103,615** with `magnet` links, `~289 MiB`) and **76,818** covers (`covers.db` 240 px `~277 MiB` / `covers_400q25.db` HiRes 400 px `~753 MiB`) receive incremental updates from [**`UPDATES`**](https://github.com/SaidAuita/RuBooks/releases/tag/UPDATES) directly inside the app. The **Catalog** header shows the real total record count in your local DB (by default ~715 older topics without a `magnet` link are filtered out). The app also works completely standalone without any remote server.
@@ -196,7 +196,7 @@ A native **Kotlin / Compose Desktop** application with 1-to-1 feature parity wit
 
 ## Installation & Quick Start
 
-1. Download **`RuBooks-v1.89.apk`** from [GitHub Releases](https://github.com/SaidAuita/RuBooks/releases) and install it on Android 11+ (built-in updater in **Settings → About** handles subsequent updates automatically; **`v1.88+` is required** for the Schema v2 catalog and cover databases).
+1. Download **`RuBooks-v1.89.apk`** from [GitHub Releases](https://github.com/SaidAuita/RuBooks/releases) and install it on Android 8.0+ (built-in updater in **Settings → About** handles subsequent updates automatically; **`v1.88+` is required** for the Schema v2 catalog and cover databases).
 2. Run the initial setup wizard to pick your download folder and optionally connect a server or use **Phone only** mode.
 3. On the **Catalog** tab, download **`Catalog DB + Covers`** (or DB only) directly from Releases, or import `.db` files manually via USB/SMB.
 

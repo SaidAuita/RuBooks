@@ -639,37 +639,59 @@ class UserDatabase(context: Context) : SQLiteOpenHelper(context, "rubooks_user.d
                 )
             }
         }
-        db.execSQL(
-            """
-            INSERT INTO book_progress(
-                book_id, title, author, folder_path, cover_path,
-                last_chapter_index, last_position_ms, total_chapters, updated_at
+        if (rowExists(db, "book_progress", "book_id", bookId)) {
+            db.execSQL(
+                """
+                UPDATE book_progress SET
+                    title = ?,
+                    author = ?,
+                    folder_path = ?,
+                    cover_path = COALESCE(?, cover_path),
+                    last_chapter_index = ?,
+                    last_position_ms = ?,
+                    total_chapters = ?,
+                    updated_at = ?
+                WHERE book_id = ?
+                """.trimIndent(),
+                arrayOf<Any?>(
+                    title,
+                    author,
+                    folderPath,
+                    coverPath,
+                    chapterIndex,
+                    positionMs,
+                    totalChapters,
+                    nowMs,
+                    bookId,
+                ),
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-            ON CONFLICT(book_id) DO UPDATE SET
-                title = excluded.title,
-                author = excluded.author,
-                folder_path = excluded.folder_path,
-                cover_path = COALESCE(excluded.cover_path, book_progress.cover_path),
-                last_chapter_index = excluded.last_chapter_index,
-                last_position_ms = excluded.last_position_ms,
-                total_chapters = excluded.total_chapters,
-                updated_at = excluded.updated_at
-            """.trimIndent(),
-            arrayOf<Any?>(
-                bookId,
-                title,
-                author,
-                folderPath,
-                coverPath,
-                chapterIndex,
-                positionMs,
-                totalChapters,
-                nowMs,
-            ),
-        )
+        } else {
+            db.execSQL(
+                """
+                INSERT INTO book_progress(
+                    book_id, title, author, folder_path, cover_path,
+                    last_chapter_index, last_position_ms, total_chapters, updated_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """.trimIndent(),
+                arrayOf<Any?>(
+                    bookId,
+                    title,
+                    author,
+                    folderPath,
+                    coverPath,
+                    chapterIndex,
+                    positionMs,
+                    totalChapters,
+                    nowMs,
+                ),
+            )
+        }
         _progressChanged.tryEmit(Unit)
     }
+
+    private fun rowExists(db: SQLiteDatabase, table: String, pkColumn: String, pkValue: String): Boolean =
+        db.rawQuery("SELECT 1 FROM $table WHERE $pkColumn = ? LIMIT 1", arrayOf(pkValue)).use { it.moveToFirst() }
 
     private fun readSingleProgressLocked(db: SQLiteDatabase, bookId: String): BookProgressRecord? {
         return db.rawQuery(
@@ -959,21 +981,24 @@ class UserDatabase(context: Context) : SQLiteOpenHelper(context, "rubooks_user.d
         val db = writableDatabase
         db.beginTransaction()
         try {
-            val sql = """
+            val updateSql = """
+                UPDATE book_progress SET
+                    title = ?,
+                    author = ?,
+                    folder_path = ?,
+                    cover_path = COALESCE(?, cover_path),
+                    last_chapter_index = ?,
+                    last_position_ms = ?,
+                    total_chapters = ?,
+                    updated_at = ?
+                WHERE book_id = ?
+            """.trimIndent()
+            val insertSql = """
                 INSERT INTO book_progress(
                     book_id, title, author, folder_path, cover_path,
                     last_chapter_index, last_position_ms, total_chapters, updated_at
                 )
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-                ON CONFLICT(book_id) DO UPDATE SET
-                    title = excluded.title,
-                    author = excluded.author,
-                    folder_path = excluded.folder_path,
-                    cover_path = COALESCE(excluded.cover_path, book_progress.cover_path),
-                    last_chapter_index = excluded.last_chapter_index,
-                    last_position_ms = excluded.last_position_ms,
-                    total_chapters = excluded.total_chapters,
-                    updated_at = excluded.updated_at
             """.trimIndent()
             for (rec in records) {
                 if (rec.bookId.isBlank()) continue
@@ -1008,20 +1033,37 @@ class UserDatabase(context: Context) : SQLiteOpenHelper(context, "rubooks_user.d
                     } else {
                         rec.updatedAtMs.coerceAtLeast(0L)
                     }
-                    db.execSQL(
-                        sql,
-                        arrayOf<Any?>(
-                            rec.bookId,
-                            rec.title,
-                            rec.author,
-                            rec.folderPath,
-                            rec.coverPath,
-                            rec.lastChapterIndex.coerceAtLeast(0),
-                            rec.lastPositionMs.coerceAtLeast(0L),
-                            rec.totalChapters.coerceAtLeast(0),
-                            effectiveUpdatedAt,
-                        ),
-                    )
+                    if (existing != null) {
+                        db.execSQL(
+                            updateSql,
+                            arrayOf<Any?>(
+                                rec.title,
+                                rec.author,
+                                rec.folderPath,
+                                rec.coverPath,
+                                rec.lastChapterIndex.coerceAtLeast(0),
+                                rec.lastPositionMs.coerceAtLeast(0L),
+                                rec.totalChapters.coerceAtLeast(0),
+                                effectiveUpdatedAt,
+                                rec.bookId,
+                            ),
+                        )
+                    } else {
+                        db.execSQL(
+                            insertSql,
+                            arrayOf<Any?>(
+                                rec.bookId,
+                                rec.title,
+                                rec.author,
+                                rec.folderPath,
+                                rec.coverPath,
+                                rec.lastChapterIndex.coerceAtLeast(0),
+                                rec.lastPositionMs.coerceAtLeast(0L),
+                                rec.totalChapters.coerceAtLeast(0),
+                                effectiveUpdatedAt,
+                            ),
+                        )
+                    }
                     applied++
                 }
             }
@@ -1098,35 +1140,53 @@ class UserDatabase(context: Context) : SQLiteOpenHelper(context, "rubooks_user.d
         val db = writableDatabase
         db.beginTransaction()
         try {
-            db.execSQL(
-                """
-                INSERT INTO book_progress(
-                    book_id, title, author, folder_path, cover_path,
-                    last_chapter_index, last_position_ms, total_chapters, updated_at
+            if (rowExists(db, "book_progress", "book_id", newBookId)) {
+                db.execSQL(
+                    """
+                    UPDATE book_progress SET
+                        title = ?,
+                        author = ?,
+                        folder_path = ?,
+                        last_chapter_index = ?,
+                        last_position_ms = ?,
+                        total_chapters = ?,
+                        updated_at = ?
+                    WHERE book_id = ? AND ? >= updated_at
+                    """.trimIndent(),
+                    arrayOf<Any?>(
+                        title.ifBlank { best.title },
+                        author.ifBlank { best.author },
+                        newFolderPath,
+                        best.lastChapterIndex,
+                        best.lastPositionMs,
+                        best.totalChapters,
+                        best.updatedAtMs,
+                        newBookId,
+                        best.updatedAtMs,
+                    ),
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-                ON CONFLICT(book_id) DO UPDATE SET
-                    title = excluded.title,
-                    author = excluded.author,
-                    folder_path = excluded.folder_path,
-                    last_chapter_index = excluded.last_chapter_index,
-                    last_position_ms = excluded.last_position_ms,
-                    total_chapters = excluded.total_chapters,
-                    updated_at = excluded.updated_at
-                WHERE excluded.updated_at >= book_progress.updated_at
-                """.trimIndent(),
-                arrayOf<Any?>(
-                    newBookId,
-                    title.ifBlank { best.title },
-                    author.ifBlank { best.author },
-                    newFolderPath,
-                    null,
-                    best.lastChapterIndex,
-                    best.lastPositionMs,
-                    best.totalChapters,
-                    best.updatedAtMs,
-                ),
-            )
+            } else {
+                db.execSQL(
+                    """
+                    INSERT INTO book_progress(
+                        book_id, title, author, folder_path, cover_path,
+                        last_chapter_index, last_position_ms, total_chapters, updated_at
+                    )
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """.trimIndent(),
+                    arrayOf<Any?>(
+                        newBookId,
+                        title.ifBlank { best.title },
+                        author.ifBlank { best.author },
+                        newFolderPath,
+                        null,
+                        best.lastChapterIndex,
+                        best.lastPositionMs,
+                        best.totalChapters,
+                        best.updatedAtMs,
+                    ),
+                )
+            }
             matchedOldIds.filter { it != newBookId }.forEach { oldId ->
                 db.delete("book_progress", "book_id = ?", arrayOf(oldId))
             }
@@ -1162,37 +1222,65 @@ class UserDatabase(context: Context) : SQLiteOpenHelper(context, "rubooks_user.d
     }
 
     suspend fun saveTorrent(record: SavedTorrentRecord) = withContext(Dispatchers.IO) {
-        writableDatabase.execSQL(
-            """
-            INSERT INTO saved_torrents(info_hash, topic_id, title, author, cover_url, magnet_url, save_path, is_finished, is_paused, first_chapter_only, selected_chapters_csv, created_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            ON CONFLICT(info_hash) DO UPDATE SET
-                topic_id = COALESCE(excluded.topic_id, saved_torrents.topic_id),
-                title = excluded.title,
-                author = excluded.author,
-                cover_url = COALESCE(excluded.cover_url, saved_torrents.cover_url),
-                magnet_url = excluded.magnet_url,
-                save_path = excluded.save_path,
-                is_finished = CASE WHEN excluded.is_finished = 1 THEN 1 ELSE saved_torrents.is_finished END,
-                is_paused = excluded.is_paused,
-                first_chapter_only = excluded.first_chapter_only,
-                selected_chapters_csv = excluded.selected_chapters_csv
-            """.trimIndent(),
-            arrayOf<Any?>(
-                record.infoHash,
-                record.topicId,
-                record.title,
-                record.author,
-                record.coverUrl,
-                record.magnetUrl,
-                record.savePath,
-                if (record.isFinished) 1 else 0,
-                if (record.isPaused) 1 else 0,
-                if (record.firstChapterOnly) 1 else 0,
-                record.selectedChaptersCsv,
-                System.currentTimeMillis(),
-            ),
-        )
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            if (rowExists(db, "saved_torrents", "info_hash", record.infoHash)) {
+                db.execSQL(
+                    """
+                    UPDATE saved_torrents SET
+                        topic_id = COALESCE(?, topic_id),
+                        title = ?,
+                        author = ?,
+                        cover_url = COALESCE(?, cover_url),
+                        magnet_url = ?,
+                        save_path = ?,
+                        is_finished = CASE WHEN ? = 1 THEN 1 ELSE is_finished END,
+                        is_paused = ?,
+                        first_chapter_only = ?,
+                        selected_chapters_csv = ?
+                    WHERE info_hash = ?
+                    """.trimIndent(),
+                    arrayOf<Any?>(
+                        record.topicId,
+                        record.title,
+                        record.author,
+                        record.coverUrl,
+                        record.magnetUrl,
+                        record.savePath,
+                        if (record.isFinished) 1 else 0,
+                        if (record.isPaused) 1 else 0,
+                        if (record.firstChapterOnly) 1 else 0,
+                        record.selectedChaptersCsv,
+                        record.infoHash,
+                    ),
+                )
+            } else {
+                db.execSQL(
+                    """
+                    INSERT INTO saved_torrents(info_hash, topic_id, title, author, cover_url, magnet_url, save_path, is_finished, is_paused, first_chapter_only, selected_chapters_csv, created_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """.trimIndent(),
+                    arrayOf<Any?>(
+                        record.infoHash,
+                        record.topicId,
+                        record.title,
+                        record.author,
+                        record.coverUrl,
+                        record.magnetUrl,
+                        record.savePath,
+                        if (record.isFinished) 1 else 0,
+                        if (record.isPaused) 1 else 0,
+                        if (record.firstChapterOnly) 1 else 0,
+                        record.selectedChaptersCsv,
+                        System.currentTimeMillis(),
+                    ),
+                )
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
     }
 
     suspend fun markTorrentFinished(infoHash: String) = withContext(Dispatchers.IO) {
@@ -1267,27 +1355,43 @@ class UserDatabase(context: Context) : SQLiteOpenHelper(context, "rubooks_user.d
         magnetFileName: String,
     ) = withContext(Dispatchers.IO) {
         val now = System.currentTimeMillis()
-        writableDatabase.execSQL(
-            """
-            INSERT INTO home_books(
-                topic_id, title, author, cover_url, magnet_file_name, status, sent_at, updated_at
-            )
-            VALUES (?, ?, ?, ?, ?, 'SENT', ?, ?)
-            ON CONFLICT(topic_id) DO UPDATE SET
-                title = excluded.title,
-                author = excluded.author,
-                cover_url = COALESCE(excluded.cover_url, home_books.cover_url),
-                magnet_file_name = excluded.magnet_file_name,
-                status = CASE
-                    WHEN home_books.status = 'COPIED_TO_PHONE' THEN 'COPIED_TO_PHONE'
-                    WHEN home_books.status = 'READY_ON_SERVER' THEN 'READY_ON_SERVER'
-                    ELSE 'SENT'
-                END,
-                sent_at = excluded.sent_at,
-                updated_at = excluded.updated_at
-            """.trimIndent(),
-            arrayOf<Any?>(topicId, title, author, coverUrl, magnetFileName, now, now),
-        )
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            if (rowExists(db, "home_books", "topic_id", topicId)) {
+                db.execSQL(
+                    """
+                    UPDATE home_books SET
+                        title = ?,
+                        author = ?,
+                        cover_url = COALESCE(?, cover_url),
+                        magnet_file_name = ?,
+                        status = CASE
+                            WHEN status = 'COPIED_TO_PHONE' THEN 'COPIED_TO_PHONE'
+                            WHEN status = 'READY_ON_SERVER' THEN 'READY_ON_SERVER'
+                            ELSE 'SENT'
+                        END,
+                        sent_at = ?,
+                        updated_at = ?
+                    WHERE topic_id = ?
+                    """.trimIndent(),
+                    arrayOf<Any?>(title, author, coverUrl, magnetFileName, now, now, topicId),
+                )
+            } else {
+                db.execSQL(
+                    """
+                    INSERT INTO home_books(
+                        topic_id, title, author, cover_url, magnet_file_name, status, sent_at, updated_at
+                    )
+                    VALUES (?, ?, ?, ?, ?, 'SENT', ?, ?)
+                    """.trimIndent(),
+                    arrayOf<Any?>(topicId, title, author, coverUrl, magnetFileName, now, now),
+                )
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
     }
 
     suspend fun updateHomeBookState(
@@ -1356,14 +1460,8 @@ class UserDatabase(context: Context) : SQLiteOpenHelper(context, "rubooks_user.d
     suspend fun saveSeederCheck(check: SavedSeederCheck) = withContext(Dispatchers.IO) {
         writableDatabase.execSQL(
             """
-            INSERT INTO live_seeder_checks(topic_id, seeders, leechers, source, checked_at_ms, has_error)
+            INSERT OR REPLACE INTO live_seeder_checks(topic_id, seeders, leechers, source, checked_at_ms, has_error)
             VALUES (?, ?, ?, ?, ?, ?)
-            ON CONFLICT(topic_id) DO UPDATE SET
-                seeders = excluded.seeders,
-                leechers = excluded.leechers,
-                source = excluded.source,
-                checked_at_ms = excluded.checked_at_ms,
-                has_error = excluded.has_error
             """.trimIndent(),
             arrayOf<Any?>(
                 check.topicId,
@@ -1458,72 +1556,116 @@ class UserDatabase(context: Context) : SQLiteOpenHelper(context, "rubooks_user.d
 
     suspend fun upsertManagedTask(record: ManagedTorrentTaskRecord) = withContext(Dispatchers.IO) {
         val encodedFiles = dbJson.encodeToString(record.files)
-        writableDatabase.execSQL(
-            """
-            INSERT INTO managed_torrent_tasks(
-                task_uid, topic_id, server_id, client_type, remote_task_id, info_hash,
-                title, author, genre, book_type, cover_url, magnet_url,
-                template_id, relative_path, target_save_path, content_path, smb_relative_path,
-                files_json, total_bytes, downloaded_bytes, progress, download_speed, upload_speed,
-                num_seeds, num_peers, status, is_dispatched, error_message,
-                created_at_ms, completed_at_ms, updated_at_ms, local_path
-            )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            ON CONFLICT(task_uid) DO UPDATE SET
-                remote_task_id = CASE WHEN excluded.remote_task_id != '' THEN excluded.remote_task_id ELSE managed_torrent_tasks.remote_task_id END,
-                info_hash = CASE WHEN excluded.info_hash != '' THEN excluded.info_hash ELSE managed_torrent_tasks.info_hash END,
-                content_path = CASE WHEN excluded.content_path != '' THEN excluded.content_path ELSE managed_torrent_tasks.content_path END,
-                smb_relative_path = CASE WHEN excluded.smb_relative_path != '' THEN excluded.smb_relative_path ELSE managed_torrent_tasks.smb_relative_path END,
-                files_json = CASE WHEN excluded.files_json != '[]' THEN excluded.files_json ELSE managed_torrent_tasks.files_json END,
-                total_bytes = CASE WHEN excluded.total_bytes > 0 THEN excluded.total_bytes ELSE managed_torrent_tasks.total_bytes END,
-                downloaded_bytes = excluded.downloaded_bytes,
-                progress = excluded.progress,
-                download_speed = excluded.download_speed,
-                upload_speed = excluded.upload_speed,
-                num_seeds = excluded.num_seeds,
-                num_peers = excluded.num_peers,
-                status = excluded.status,
-                is_dispatched = excluded.is_dispatched,
-                error_message = excluded.error_message,
-                completed_at_ms = CASE WHEN excluded.completed_at_ms > 0 THEN excluded.completed_at_ms ELSE managed_torrent_tasks.completed_at_ms END,
-                updated_at_ms = excluded.updated_at_ms,
-                local_path = CASE WHEN excluded.local_path != '' THEN excluded.local_path ELSE managed_torrent_tasks.local_path END
-            """.trimIndent(),
-            arrayOf<Any?>(
-                record.taskUid,
-                record.topicId,
-                record.serverId,
-                record.clientType.name,
-                record.remoteTaskId,
-                record.infoHash.lowercase(),
-                record.title,
-                record.author,
-                record.genre,
-                record.bookType.name,
-                record.coverUrl,
-                record.magnetUrl,
-                record.templateId,
-                record.relativePath,
-                record.targetSavePath,
-                record.contentPath,
-                record.smbRelativePath,
-                encodedFiles,
-                record.totalBytes,
-                record.downloadedBytes,
-                record.progress.toDouble(),
-                record.downloadSpeedBps,
-                record.uploadSpeedBps,
-                record.numSeeds,
-                record.numPeers,
-                record.status.name,
-                if (record.isDispatched) 1 else 0,
-                record.errorMessage,
-                record.createdAtMs,
-                record.completedAtMs,
-                record.updatedAtMs,
-                record.localPath,
-            ),
-        )
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            if (rowExists(db, "managed_torrent_tasks", "task_uid", record.taskUid)) {
+                db.execSQL(
+                    """
+                    UPDATE managed_torrent_tasks SET
+                        remote_task_id = CASE WHEN ? != '' THEN ? ELSE remote_task_id END,
+                        info_hash = CASE WHEN ? != '' THEN ? ELSE info_hash END,
+                        content_path = CASE WHEN ? != '' THEN ? ELSE content_path END,
+                        smb_relative_path = CASE WHEN ? != '' THEN ? ELSE smb_relative_path END,
+                        files_json = CASE WHEN ? != '[]' THEN ? ELSE files_json END,
+                        total_bytes = CASE WHEN ? > 0 THEN ? ELSE total_bytes END,
+                        downloaded_bytes = ?,
+                        progress = ?,
+                        download_speed = ?,
+                        upload_speed = ?,
+                        num_seeds = ?,
+                        num_peers = ?,
+                        status = ?,
+                        is_dispatched = ?,
+                        error_message = ?,
+                        completed_at_ms = CASE WHEN ? > 0 THEN ? ELSE completed_at_ms END,
+                        updated_at_ms = ?,
+                        local_path = CASE WHEN ? != '' THEN ? ELSE local_path END
+                    WHERE task_uid = ?
+                    """.trimIndent(),
+                    arrayOf<Any?>(
+                        record.remoteTaskId,
+                        record.remoteTaskId,
+                        record.infoHash.lowercase(),
+                        record.infoHash.lowercase(),
+                        record.contentPath,
+                        record.contentPath,
+                        record.smbRelativePath,
+                        record.smbRelativePath,
+                        encodedFiles,
+                        encodedFiles,
+                        record.totalBytes,
+                        record.totalBytes,
+                        record.downloadedBytes,
+                        record.progress.toDouble(),
+                        record.downloadSpeedBps,
+                        record.uploadSpeedBps,
+                        record.numSeeds,
+                        record.numPeers,
+                        record.status.name,
+                        if (record.isDispatched) 1 else 0,
+                        record.errorMessage,
+                        record.completedAtMs,
+                        record.completedAtMs,
+                        record.updatedAtMs,
+                        record.localPath,
+                        record.localPath,
+                        record.taskUid,
+                    ),
+                )
+            } else {
+                db.execSQL(
+                    """
+                    INSERT INTO managed_torrent_tasks(
+                        task_uid, topic_id, server_id, client_type, remote_task_id, info_hash,
+                        title, author, genre, book_type, cover_url, magnet_url,
+                        template_id, relative_path, target_save_path, content_path, smb_relative_path,
+                        files_json, total_bytes, downloaded_bytes, progress, download_speed, upload_speed,
+                        num_seeds, num_peers, status, is_dispatched, error_message,
+                        created_at_ms, completed_at_ms, updated_at_ms, local_path
+                    )
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """.trimIndent(),
+                    arrayOf<Any?>(
+                        record.taskUid,
+                        record.topicId,
+                        record.serverId,
+                        record.clientType.name,
+                        record.remoteTaskId,
+                        record.infoHash.lowercase(),
+                        record.title,
+                        record.author,
+                        record.genre,
+                        record.bookType.name,
+                        record.coverUrl,
+                        record.magnetUrl,
+                        record.templateId,
+                        record.relativePath,
+                        record.targetSavePath,
+                        record.contentPath,
+                        record.smbRelativePath,
+                        encodedFiles,
+                        record.totalBytes,
+                        record.downloadedBytes,
+                        record.progress.toDouble(),
+                        record.downloadSpeedBps,
+                        record.uploadSpeedBps,
+                        record.numSeeds,
+                        record.numPeers,
+                        record.status.name,
+                        if (record.isDispatched) 1 else 0,
+                        record.errorMessage,
+                        record.createdAtMs,
+                        record.completedAtMs,
+                        record.updatedAtMs,
+                        record.localPath,
+                    ),
+                )
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
     }
 
     suspend fun getManagedTasks(): List<ManagedTorrentTaskRecord> = withContext(Dispatchers.IO) {
@@ -1718,45 +1860,76 @@ class UserDatabase(context: Context) : SQLiteOpenHelper(context, "rubooks_user.d
     }
 
     private fun upsertBookRatingLocked(db: SQLiteDatabase, record: BookRatingRecord) {
-        db.execSQL(
-            """
-            INSERT INTO book_ratings(
-                rating_key, topic_id, rating, title, author, performer, genres, series,
-                release_year, duration, cover_path, listened_at, rated_at, updated_at
+        if (rowExists(db, "book_ratings", "rating_key", record.ratingKey)) {
+            db.execSQL(
+                """
+                UPDATE book_ratings SET
+                    topic_id = COALESCE(?, topic_id),
+                    rating = ?,
+                    title = CASE WHEN ? != '' THEN ? ELSE title END,
+                    author = CASE WHEN ? != '' THEN ? ELSE author END,
+                    performer = CASE WHEN ? != '' THEN ? ELSE performer END,
+                    genres = CASE WHEN ? != '' THEN ? ELSE genres END,
+                    series = CASE WHEN ? != '' THEN ? ELSE series END,
+                    release_year = CASE WHEN ? != '' THEN ? ELSE release_year END,
+                    duration = CASE WHEN ? != '' THEN ? ELSE duration END,
+                    cover_path = COALESCE(?, cover_path),
+                    listened_at = ?,
+                    rated_at = CASE WHEN rated_at > 0 THEN rated_at ELSE ? END,
+                    updated_at = ?
+                WHERE rating_key = ?
+                """.trimIndent(),
+                arrayOf<Any?>(
+                    record.topicId,
+                    record.rating.coerceIn(1, 5),
+                    record.title,
+                    record.title,
+                    record.author,
+                    record.author,
+                    record.performer,
+                    record.performer,
+                    record.genres,
+                    record.genres,
+                    record.series,
+                    record.series,
+                    record.releaseYear,
+                    record.releaseYear,
+                    record.duration,
+                    record.duration,
+                    record.coverPath,
+                    record.listenedAtMs.coerceAtLeast(0L),
+                    record.ratedAtMs.coerceAtLeast(0L),
+                    record.updatedAtMs.coerceAtLeast(0L),
+                    record.ratingKey,
+                ),
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            ON CONFLICT(rating_key) DO UPDATE SET
-                topic_id = COALESCE(excluded.topic_id, book_ratings.topic_id),
-                rating = excluded.rating,
-                title = CASE WHEN excluded.title != '' THEN excluded.title ELSE book_ratings.title END,
-                author = CASE WHEN excluded.author != '' THEN excluded.author ELSE book_ratings.author END,
-                performer = CASE WHEN excluded.performer != '' THEN excluded.performer ELSE book_ratings.performer END,
-                genres = CASE WHEN excluded.genres != '' THEN excluded.genres ELSE book_ratings.genres END,
-                series = CASE WHEN excluded.series != '' THEN excluded.series ELSE book_ratings.series END,
-                release_year = CASE WHEN excluded.release_year != '' THEN excluded.release_year ELSE book_ratings.release_year END,
-                duration = CASE WHEN excluded.duration != '' THEN excluded.duration ELSE book_ratings.duration END,
-                cover_path = COALESCE(excluded.cover_path, book_ratings.cover_path),
-                listened_at = excluded.listened_at,
-                rated_at = CASE WHEN book_ratings.rated_at > 0 THEN book_ratings.rated_at ELSE excluded.rated_at END,
-                updated_at = excluded.updated_at
-            """.trimIndent(),
-            arrayOf<Any?>(
-                record.ratingKey,
-                record.topicId,
-                record.rating.coerceIn(1, 5),
-                record.title,
-                record.author,
-                record.performer,
-                record.genres,
-                record.series,
-                record.releaseYear,
-                record.duration,
-                record.coverPath,
-                record.listenedAtMs.coerceAtLeast(0L),
-                record.ratedAtMs.coerceAtLeast(0L),
-                record.updatedAtMs.coerceAtLeast(0L),
-            ),
-        )
+        } else {
+            db.execSQL(
+                """
+                INSERT INTO book_ratings(
+                    rating_key, topic_id, rating, title, author, performer, genres, series,
+                    release_year, duration, cover_path, listened_at, rated_at, updated_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """.trimIndent(),
+                arrayOf<Any?>(
+                    record.ratingKey,
+                    record.topicId,
+                    record.rating.coerceIn(1, 5),
+                    record.title,
+                    record.author,
+                    record.performer,
+                    record.genres,
+                    record.series,
+                    record.releaseYear,
+                    record.duration,
+                    record.coverPath,
+                    record.listenedAtMs.coerceAtLeast(0L),
+                    record.ratedAtMs.coerceAtLeast(0L),
+                    record.updatedAtMs.coerceAtLeast(0L),
+                ),
+            )
+        }
     }
 
     suspend fun deleteBookRating(ratingKey: String) = withContext(Dispatchers.IO) {
