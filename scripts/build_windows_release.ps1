@@ -31,8 +31,9 @@ if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 $winOutDir = Join-Path $root "releases\windows"
 New-Item -ItemType Directory -Force -Path $winOutDir | Out-Null
 
-# Очистка старых артефактов Windows
+# Очистка старых артефактов и папок Windows
 Get-ChildItem -Path $winOutDir -Filter "RuBooks-v*-Win11*" -File -ErrorAction SilentlyContinue | Remove-Item -Force
+Get-ChildItem -Path $winOutDir -Filter "RuBooks-v*" -Directory -ErrorAction SilentlyContinue | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
 
 $builtAppDir = Join-Path $root "desktop\build\compose\binaries\main-release\app\RuBooks"
 $builtMsi = Get-ChildItem (Join-Path $root "desktop\build\compose\binaries\main-release\msi") -Filter "*.msi" | Select-Object -First 1
@@ -42,21 +43,18 @@ if (-not (Test-Path (Join-Path $builtAppDir "RuBooks.exe"))) {
     throw "Packaged RuBooks.exe not found in $builtAppDir"
 }
 
-# 1. Копируем готовую автономную папку RuBooks\RuBooks.exe (со встроенной JRE 25)
-$readyAppDir = Join-Path $winOutDir "RuBooks"
-$copiedReadyDir = $readyAppDir
-try {
-    if (Test-Path $readyAppDir) {
-        Remove-Item $readyAppDir -Recurse -Force -ErrorAction Stop
-    }
-    Copy-Item -Path $builtAppDir -Destination $readyAppDir -Recurse -Force -ErrorAction Stop
-} catch {
-    $altReadyDir = Join-Path $winOutDir "RuBooks-v$version"
-    Write-Warning "Folder $readyAppDir is locked by running RuBooks.exe - writing unpacked build to $altReadyDir instead."
-    if (Test-Path $altReadyDir) { Remove-Item $altReadyDir -Recurse -Force -ErrorAction SilentlyContinue }
-    Copy-Item -Path $builtAppDir -Destination $altReadyDir -Recurse -Force
-    $copiedReadyDir = $altReadyDir
+# 1. Закрываем запущенный RuBooks.exe (если занят) и всегда пишем в одну папку RuBooks\RuBooks.exe
+$running = Get-Process -Name "RuBooks" -ErrorAction SilentlyContinue
+if ($running) {
+    Write-Host "Stopping running RuBooks.exe before updating $winOutDir\RuBooks..."
+    $running | Stop-Process -Force -ErrorAction SilentlyContinue
+    Start-Sleep -Milliseconds 800
 }
+$readyAppDir = Join-Path $winOutDir "RuBooks"
+if (Test-Path $readyAppDir) {
+    Remove-Item $readyAppDir -Recurse -Force
+}
+Copy-Item -Path $builtAppDir -Destination $readyAppDir -Recurse -Force
 
 # 2. Упаковываем Portable ZIP (с файлом-маркером .portable для автономного хранения данных рядом с RuBooks.exe)
 $portableStaging = Join-Path $root "desktop\build\compose\tmp\portable_staging"

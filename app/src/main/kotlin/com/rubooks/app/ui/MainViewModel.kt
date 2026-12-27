@@ -1480,7 +1480,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
 
             val localMatch = findMatchingLocalBook(record)
-            if (localMatch != null) {
+            // Если локальная копия содержит нужную главу — запускаем её сразу
+            if (localMatch != null && localMatch.chapters.size > record.lastChapterIndex) {
                 val chapterIdx = record.lastChapterIndex.coerceIn(0, (localMatch.chapters.size - 1).coerceAtLeast(0))
                 val posMs = record.lastPositionMs.coerceAtLeast(0L)
                 container.playerController.playLocalBook(
@@ -1493,13 +1494,27 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 return@launch
             }
 
-            // 1. Автопоиск на подключённом SMB-сервере (Готовые книги / Полки)
+            // 1. Автопоиск на подключённом SMB-сервере (Готовые книги / Полки) —
+            //    особенно важно, если локально скачана только 1–2 пробные главы, а на сервере вся книга!
             val remoteMatch = findMatchingRemoteBook(record)
-            if (remoteMatch != null) {
+            if (remoteMatch != null && (localMatch == null || remoteMatch.files.size > localMatch.chapters.size)) {
                 playRemoteServerBook(
                     remote = remoteMatch,
                     overrideChapterIndex = record.lastChapterIndex,
                     overridePositionMs = record.lastPositionMs,
+                )
+                onReady()
+                return@launch
+            }
+
+            // Если локальная копия есть, но в ней меньше глав, чем в синхронизированной позиции —
+            // не сбрасываем тихо на главу 1 (чтобы не затереть прогресс!), а предлагаем докачать нужную главу.
+            if (localMatch != null && record.lastChapterIndex == 0) {
+                container.playerController.playLocalBook(
+                    book = localMatch,
+                    startChapter = 0,
+                    startPositionMs = record.lastPositionMs.coerceAtLeast(0L),
+                    autoPlay = true,
                 )
                 onReady()
                 return@launch
@@ -1751,6 +1766,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             container.settingsRepository.setHistorySyncAutoPrefetchLatest(enabled)
         }
+    }
+
+    fun markHistorySyncSeen() {
+        container.historySyncManager.markRemoteSyncSeen()
     }
 
     fun deleteHistoryItem(bookId: String) {

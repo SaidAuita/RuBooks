@@ -57,6 +57,7 @@ data class HistorySyncStatus(
     val lastError: String? = null,
     val lastMergedPositions: Int = 0,
     val lastMergedRatings: Int = 0,
+    val hasUnseenRemoteUpdate: Boolean = false,
 )
 
 data class HistorySyncResult(
@@ -106,6 +107,13 @@ class HistorySyncManager(
     private var pendingPushJob: Job? = null
 
     var onRemoteChangesApplied: ((SyncedBookPosition?) -> Unit)? = null
+
+    fun markRemoteSyncSeen() {
+        val cur = _status.value
+        if (cur.hasUnseenRemoteUpdate) {
+            _status.value = cur.copy(hasUnseenRemoteUpdate = false)
+        }
+    }
 
     fun scheduleAutoPush(debounceMs: Long = 1_500L) {
         pendingPushJob?.cancel()
@@ -245,6 +253,7 @@ class HistorySyncManager(
                                 append(parts.joinToString(", "))
                             }
                         }
+                        val gotRemoteChanges = r.pulledPositions > 0 || r.pulledRatings > 0
                         _status.value = HistorySyncStatus(
                             isSyncing = false,
                             lastSyncedAtMs = now,
@@ -253,8 +262,9 @@ class HistorySyncManager(
                             lastError = null,
                             lastMergedPositions = r.pulledPositions,
                             lastMergedRatings = r.pulledRatings,
+                            hasUnseenRemoteUpdate = _status.value.hasUnseenRemoteUpdate || gotRemoteChanges,
                         )
-                        if (r.pulledPositions > 0 || r.pulledRatings > 0) {
+                        if (gotRemoteChanges) {
                             AppDebugLog.i(TAG, "History sync applied from ${r.hostLabel}: positions=${r.pulledPositions}, ratings=${r.pulledRatings}")
                             onRemoteChangesApplied?.invoke(r.latestMergedPosition)
                         }
@@ -483,16 +493,28 @@ class HistorySyncManager(
 
     private suspend fun mergePeerPayloads(rawPayloads: List<String>): MergeOutcome {
         if (rawPayloads.isEmpty()) return MergeOutcome(0, 0, null)
-        val localProgressMap = userDatabase.getAllProgress()
-        val localRatingsMap = userDatabase.getAllBookRatings().associateBy { it.ratingKey }
+        val localProgressMap = userDatabase.getAllProgress().toMutableMap()
+        val localRatingsMap = userDatabase.getAllBookRatings().associateBy { it.ratingKey }.toMutableMap()
         var pulledPositions = 0
         var pulledRatings = 0
         var latestMerged: SyncedBookPosition? = null
 
         for (raw in rawPayloads) {
             val envelope = runCatching { json.decodeFromString<DeviceSyncEnvelope>(raw) }.getOrNull() ?: continue
-            for (remotePos in envelope.positions) {
-                if (mergeRemotePosition(remotePos, localProgressMap)) {
+            // Сортируем от старых к новым или дедуплицируем по книге — в любом случае побеждает самый свежий updatedAtMs
+            val dedupedPositions = envelope.positions
+                .groupBy { pos ->
+                    pos.normalizedKey.takeIf { it.isNotBlank() }
+                        ?: pos.topicId.takeIf { it.isNotBlank() }
+                        ?: pos.bookId
+                }
+                .values
+                .map { group -> group.maxBy { it.updatedAtMs } }
+
+            for (remotePos in dedupedPositions) {
+                val applied = mergeRemotePosition(remotePos, localProgressMap)
+                if (applied != null) {
+                    localProgressMap[applied.bookId] = applied
                     pulledPositions++
                     if (latestMerged == null || remotePos.updatedAtMs > latestMerged.updatedAtMs) {
                         latestMerged = remotePos
@@ -501,6 +523,7 @@ class HistorySyncManager(
             }
             for (remoteRating in envelope.ratings) {
                 if (mergeRemoteRating(remoteRating, localRatingsMap)) {
+                    localRatingsMap[remoteRating.ratingKey] = remoteRating
                     pulledRatings++
                 }
             }
@@ -529,38 +552,53 @@ class HistorySyncManager(
 
     private suspend fun mergeRemotePosition(
         remote: SyncedBookPosition,
-        localMap: Map<String, BookProgressRecord>,
-    ): Boolean {
-        if (remote.updatedAtMs <= 0L || (remote.chapterIndex == 0 && remote.positionMs <= 0L)) return false
+        localMap: MutableMap<String, BookProgressRecord>,
+    ): BookProgressRecord? {
+        if (remote.updatedAtMs <= 0L || (remote.chapterIndex == 0 && remote.positionMs <= 0L)) return null
 
-        val matchedLocal: BookProgressRecord? =
-            localMap[remote.bookId]
-                ?: remote.topicId.takeIf { it.isNotBlank() }?.let { tid ->
-                    localMap[tid] ?: localMap.values.firstOrNull { extractTopicId(it) == tid }
-                }
-                ?: remote.normalizedKey.takeIf { it.isNotBlank() }?.let { normKey ->
-                    localMap.values.firstOrNull { buildNormalizedKey(it.author, it.title) == normKey }
-                }
+        // Находим ВСЕ локальные записи этой же книги (например, и `6131600`, и `smb:...`),
+        // чтобы при наличии нескольких записей обновить все и не оставлять устаревшие дубли.
+        val matchingLocals = localMap.values.filter { local ->
+            local.bookId == remote.bookId ||
+                (remote.topicId.isNotBlank() && (local.bookId == remote.topicId || extractTopicId(local) == remote.topicId)) ||
+                (remote.normalizedKey.isNotBlank() && buildNormalizedKey(local.author, local.title) == remote.normalizedKey)
+        }
 
-        if (matchedLocal != null) {
-            if (remote.updatedAtMs <= matchedLocal.updatedAtMs + 1_000L) return false
-            val sameChapter = matchedLocal.lastChapterIndex == remote.chapterIndex
-            val samePos = abs(matchedLocal.lastPositionMs - remote.positionMs) < 2_000L
-            if (sameChapter && samePos) return false
+        if (matchingLocals.isNotEmpty()) {
+            var latestApplied: BookProgressRecord? = null
+            for (matchedLocal in matchingLocals) {
+                if (remote.updatedAtMs <= matchedLocal.updatedAtMs + 1_000L) continue
+                val sameChapter = matchedLocal.lastChapterIndex == remote.chapterIndex
+                val samePos = abs(matchedLocal.lastPositionMs - remote.positionMs) < 2_000L
+                if (sameChapter && samePos) continue
 
-            userDatabase.savePlaybackProgress(
-                bookId = matchedLocal.bookId,
-                title = matchedLocal.title.ifBlank { remote.title },
-                author = matchedLocal.author.ifBlank { remote.author },
-                folderPath = matchedLocal.folderPath,
-                coverPath = matchedLocal.coverPath,
-                chapterIndex = remote.chapterIndex,
-                positionMs = remote.positionMs,
-                totalChapters = if (matchedLocal.totalChapters > 0) matchedLocal.totalChapters else remote.totalChapters,
-                updatedAtMs = remote.updatedAtMs,
-                checkpointSource = "sync",
-            )
-            return true
+                val updatedTitle = matchedLocal.title.ifBlank { remote.title }
+                val updatedAuthor = matchedLocal.author.ifBlank { remote.author }
+                val updatedTotal = if (matchedLocal.totalChapters > 0) matchedLocal.totalChapters else remote.totalChapters
+                userDatabase.savePlaybackProgress(
+                    bookId = matchedLocal.bookId,
+                    title = updatedTitle,
+                    author = updatedAuthor,
+                    folderPath = matchedLocal.folderPath,
+                    coverPath = matchedLocal.coverPath,
+                    chapterIndex = remote.chapterIndex,
+                    positionMs = remote.positionMs,
+                    totalChapters = updatedTotal,
+                    updatedAtMs = remote.updatedAtMs,
+                    checkpointSource = "sync",
+                )
+                val updated = matchedLocal.copy(
+                    title = updatedTitle,
+                    author = updatedAuthor,
+                    lastChapterIndex = remote.chapterIndex,
+                    lastPositionMs = remote.positionMs,
+                    totalChapters = updatedTotal,
+                    updatedAtMs = remote.updatedAtMs,
+                )
+                localMap[updated.bookId] = updated
+                latestApplied = updated
+            }
+            return latestApplied
         }
 
         val targetBookId = remote.topicId.takeIf { it.isNotBlank() } ?: remote.bookId
@@ -576,7 +614,19 @@ class HistorySyncManager(
             updatedAtMs = remote.updatedAtMs,
             checkpointSource = "sync",
         )
-        return true
+        val created = BookProgressRecord(
+            bookId = targetBookId,
+            title = remote.title,
+            author = remote.author,
+            folderPath = "",
+            coverPath = null,
+            lastChapterIndex = remote.chapterIndex,
+            lastPositionMs = remote.positionMs,
+            totalChapters = remote.totalChapters,
+            updatedAtMs = remote.updatedAtMs,
+        )
+        localMap[created.bookId] = created
+        return created
     }
 
     private suspend fun mergeRemoteRating(

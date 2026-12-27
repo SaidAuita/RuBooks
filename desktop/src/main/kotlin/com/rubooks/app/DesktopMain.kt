@@ -700,6 +700,7 @@ private fun RuBooksDesktopRoot(
                                     Spacer(Modifier.width(6.dp))
                                     IconButton(
                                         onClick = {
+                                            viewModel.markHistorySyncSeen()
                                             viewModel.refreshPlaybackHistory()
                                             showHistorySheet = true
                                         },
@@ -707,7 +708,12 @@ private fun RuBooksDesktopRoot(
                                     ) {
                                         Icon(
                                             imageVector = Icons.Rounded.History,
-                                            contentDescription = "История прослушиваний",
+                                            contentDescription = if (historySyncStatus.hasUnseenRemoteUpdate) {
+                                                "История прослушиваний (получены обновления по синхронизации)"
+                                            } else {
+                                                "История прослушиваний"
+                                            },
+                                            tint = if (historySyncStatus.hasUnseenRemoteUpdate) Color(0xFFFFC107) else LocalContentColor.current,
                                             modifier = Modifier.size(21.dp),
                                         )
                                     }

@@ -536,19 +536,14 @@ private fun RuBooksRoot(viewModel: MainViewModel) {
                                 overflow = TextOverflow.Ellipsis,
                             )
                             Spacer(Modifier.width(6.dp))
-                            IconButton(
+                            TopBarHistoryButton(
+                                viewModel = viewModel,
                                 onClick = {
+                                    viewModel.markHistorySyncSeen()
                                     viewModel.refreshPlaybackHistory()
                                     showHistorySheet = true
                                 },
-                                modifier = Modifier.size(32.dp),
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.History,
-                                    contentDescription = "История прослушиваний",
-                                    modifier = Modifier.size(21.dp),
-                                )
-                            }
+                            )
                             if (selectedTab == 0 && hasConfiguredAlerts) {
                                 Spacer(Modifier.width(10.dp))
                                 Box(
@@ -1326,6 +1321,30 @@ private fun RuBooksRoot(viewModel: MainViewModel) {
             onDismiss = { ratingDialogTarget = null },
         )
     }
+    }
+}
+
+@Composable
+private fun TopBarHistoryButton(
+    viewModel: MainViewModel,
+    onClick: () -> Unit,
+) {
+    val syncStatus by viewModel.historySyncStatus.collectAsStateWithLifecycle()
+    val highlightYellow = Color(0xFFFFC107)
+    IconButton(
+        onClick = onClick,
+        modifier = Modifier.size(32.dp),
+    ) {
+        Icon(
+            imageVector = Icons.Rounded.History,
+            contentDescription = if (syncStatus.hasUnseenRemoteUpdate) {
+                "История прослушиваний (получены обновления по синхронизации)"
+            } else {
+                "История прослушиваний"
+            },
+            tint = if (syncStatus.hasUnseenRemoteUpdate) highlightYellow else LocalContentColor.current,
+            modifier = Modifier.size(21.dp),
+        )
     }
 }
 

@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -405,125 +406,132 @@ fun PlaybackHistorySettingsSubScreen(
         )
     }
 
-    Column(modifier = Modifier.fillMaxSize()) {
-        HistorySyncCard(
-            enabled = historySyncEnabled,
-            transport = historySyncTransport,
-            primaryUnc = historySyncPrimaryUnc,
-            secondaryUnc = historySyncSecondaryUnc,
-            username = historySyncUsername,
-            anonymous = historySyncAnonymous,
-            webDavUrl = historySyncWebDavUrl,
-            webDavUsername = historySyncWebDavUsername,
-            googleClientId = historySyncGoogleClientId,
-            googleEmail = historySyncGoogleEmail,
-            autoPrefetchLatest = historySyncAutoPrefetchLatest,
-            onToggleAutoPrefetchLatest = onToggleHistorySyncAutoPrefetchLatest,
-            getPassword = getHistorySyncPassword,
-            getWebDavPassword = getHistorySyncWebDavPassword,
-            getGoogleClientSecret = getHistorySyncGoogleClientSecret,
-            status = historySyncStatus,
-            onSaveSmb = onSaveHistorySyncConfig,
-            onTestSmb = onTestHistorySyncFolder,
-            onSaveWebDav = onSaveHistorySyncWebDavConfig,
-            onTestWebDav = onTestHistorySyncWebDav,
-            onSaveGoogle = onSaveHistorySyncGoogleConfig,
-            onSignInGoogle = onSignInHistorySyncGoogle,
-            onSignOutGoogle = onSignOutHistorySyncGoogle,
-            onTestGoogle = onTestHistorySyncGoogle,
-            onSyncNow = onSyncHistoryNow,
-        )
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(start = 16.dp, end = 8.dp, top = 8.dp, bottom = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
+    LazyColumn(
+        modifier = Modifier
+            .fillMaxSize()
+            .imePadding(),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 32.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        item(key = "history_sync_card") {
+            HistorySyncCard(
+                enabled = historySyncEnabled,
+                transport = historySyncTransport,
+                primaryUnc = historySyncPrimaryUnc,
+                secondaryUnc = historySyncSecondaryUnc,
+                username = historySyncUsername,
+                anonymous = historySyncAnonymous,
+                webDavUrl = historySyncWebDavUrl,
+                webDavUsername = historySyncWebDavUsername,
+                googleClientId = historySyncGoogleClientId,
+                googleEmail = historySyncGoogleEmail,
+                autoPrefetchLatest = historySyncAutoPrefetchLatest,
+                onToggleAutoPrefetchLatest = onToggleHistorySyncAutoPrefetchLatest,
+                getPassword = getHistorySyncPassword,
+                getWebDavPassword = getHistorySyncWebDavPassword,
+                getGoogleClientSecret = getHistorySyncGoogleClientSecret,
+                status = historySyncStatus,
+                onSaveSmb = onSaveHistorySyncConfig,
+                onTestSmb = onTestHistorySyncFolder,
+                onSaveWebDav = onSaveHistorySyncWebDavConfig,
+                onTestWebDav = onTestHistorySyncWebDav,
+                onSaveGoogle = onSaveHistorySyncGoogleConfig,
+                onSignInGoogle = onSignInHistorySyncGoogle,
+                onSignOutGoogle = onSignOutHistorySyncGoogle,
+                onTestGoogle = onTestHistorySyncGoogle,
+                onSyncNow = onSyncHistoryNow,
+            )
+        }
+        item(key = "history_filter_row") {
             Row(
                 modifier = Modifier
-                    .weight(1f)
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    .fillMaxWidth()
+                    .padding(top = 2.dp),
                 verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                filterTabs.forEach { (months, label) ->
-                    val selected = selectedFilterMonths == months
-                    FilterChip(
-                        selected = selected,
-                        onClick = { onSelectFilterMonths(months) },
-                        label = { Text(label, maxLines = 1) },
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    filterTabs.forEach { (months, label) ->
+                        val selected = selectedFilterMonths == months
+                        FilterChip(
+                            selected = selected,
+                            onClick = { onSelectFilterMonths(months) },
+                            label = { Text(label, maxLines = 1) },
+                        )
+                    }
+                }
+                IconButton(
+                    onClick = { showCleanupPicker = true },
+                    enabled = history.isNotEmpty(),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.DeleteSweep,
+                        contentDescription = "Стереть историю",
+                        tint = if (history.isNotEmpty()) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f),
                     )
                 }
-            }
-            IconButton(
-                onClick = { showCleanupPicker = true },
-                enabled = history.isNotEmpty(),
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.DeleteSweep,
-                    contentDescription = "Стереть историю",
-                    tint = if (history.isNotEmpty()) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f),
-                )
             }
         }
 
         if (filteredHistory.isEmpty()) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(24.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
+            item(key = "history_empty_state") {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 32.dp, horizontal = 8.dp),
+                    contentAlignment = Alignment.Center,
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.History,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(40.dp),
-                    )
-                    Text(
-                        text = if (history.isEmpty()) {
-                            "История прослушивания пока пуста"
-                        } else {
-                            "За последние $selectedFilterMonths мес. записей нет"
-                        },
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                    Text(
-                        text = if (history.isEmpty()) {
-                            "Здесь будут отображаться прослушанные книги и сохранённые позиции для восстановления."
-                        } else {
-                            "Всего в истории книг: ${history.size}. Переключите фильтр на «Все», чтобы увидеть старые записи."
-                        },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    if (history.isNotEmpty() && selectedFilterMonths != 0) {
-                        OutlinedButton(onClick = { onSelectFilterMonths(0) }) {
-                            Text("Показать все")
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.History,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(40.dp),
+                        )
+                        Text(
+                            text = if (history.isEmpty()) {
+                                "История прослушивания пока пуста"
+                            } else {
+                                "За последние $selectedFilterMonths мес. записей нет"
+                            },
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Text(
+                            text = if (history.isEmpty()) {
+                                "Здесь будут отображаться прослушанные книги и сохранённые позиции для восстановления."
+                            } else {
+                                "Всего в истории книг: ${history.size}. Переключите фильтр на «Все», чтобы увидеть старые записи."
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        if (history.isNotEmpty() && selectedFilterMonths != 0) {
+                            OutlinedButton(onClick = { onSelectFilterMonths(0) }) {
+                                Text("Показать все")
+                            }
                         }
                     }
                 }
             }
         } else {
-            LazyColumn(
-                modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                item {
-                    Text(
-                        text = "Показано книг: ${filteredHistory.size} из ${history.size}. Выберите книгу, чтобы открыть сохранённые позиции.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                items(filteredHistory, key = { it.bookId }) { record ->
+            item(key = "history_count_caption") {
+                Text(
+                    text = "Показано книг: ${filteredHistory.size} из ${history.size}. Выберите книгу, чтобы открыть сохранённые позиции.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            items(filteredHistory, key = { it.bookId }) { record ->
                     val coverModel = remember(record.bookId, record.coverPath) {
                         resolveCoverModel(record)
                             ?: record.coverPath?.takeIf { it.isNotBlank() }?.let(::File)?.takeIf { it.exists() }
@@ -625,7 +633,6 @@ fun PlaybackHistorySettingsSubScreen(
                     }
                 }
             }
-        }
     }
 
     if (showCleanupPicker) {
@@ -816,9 +823,7 @@ private fun HistorySyncCard(
     Card(
         shape = RoundedCornerShape(14.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)),
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 6.dp),
+        modifier = Modifier.fillMaxWidth(),
     ) {
         Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(
@@ -836,7 +841,11 @@ private fun HistorySyncCard(
                     Icon(
                         imageVector = Icons.Rounded.Sync,
                         contentDescription = null,
-                        tint = if (enabled) okGreen else MaterialTheme.colorScheme.onSurfaceVariant,
+                        tint = when {
+                            status.hasUnseenRemoteUpdate -> Color(0xFFFFC107)
+                            enabled -> okGreen
+                            else -> MaterialTheme.colorScheme.onSurfaceVariant
+                        },
                         modifier = Modifier.size(20.dp),
                     )
                     Column(modifier = Modifier.weight(1f)) {
@@ -984,26 +993,21 @@ private fun HistorySyncCard(
                             )
                         }
                         if (!draftAnon) {
-                            Row(
+                            OutlinedTextField(
+                                value = draftUser,
+                                onValueChange = { draftUser = it },
+                                label = { Text("Логин SMB") },
+                                singleLine = true,
                                 modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                OutlinedTextField(
-                                    value = draftUser,
-                                    onValueChange = { draftUser = it },
-                                    label = { Text("Логин SMB") },
-                                    singleLine = true,
-                                    modifier = Modifier.weight(1f),
-                                )
-                                OutlinedTextField(
-                                    value = draftPwd,
-                                    onValueChange = { draftPwd = it },
-                                    label = { Text("Пароль") },
-                                    singleLine = true,
-                                    visualTransformation = PasswordVisualTransformation(),
-                                    modifier = Modifier.weight(1f),
-                                )
-                            }
+                            )
+                            OutlinedTextField(
+                                value = draftPwd,
+                                onValueChange = { draftPwd = it },
+                                label = { Text("Пароль SMB") },
+                                singleLine = true,
+                                visualTransformation = PasswordVisualTransformation(),
+                                modifier = Modifier.fillMaxWidth(),
+                            )
                         }
                     }
 
@@ -1037,26 +1041,21 @@ private fun HistorySyncCard(
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth(),
                         )
-                        Row(
+                        OutlinedTextField(
+                            value = draftWebDavUser,
+                            onValueChange = { draftWebDavUser = it; testResult = null },
+                            label = { Text("Логин / Email") },
+                            singleLine = true,
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            OutlinedTextField(
-                                value = draftWebDavUser,
-                                onValueChange = { draftWebDavUser = it; testResult = null },
-                                label = { Text("Логин / Email") },
-                                singleLine = true,
-                                modifier = Modifier.weight(1f),
-                            )
-                            OutlinedTextField(
-                                value = draftWebDavPwd,
-                                onValueChange = { draftWebDavPwd = it; testResult = null },
-                                label = { Text("Пароль приложения") },
-                                singleLine = true,
-                                visualTransformation = PasswordVisualTransformation(),
-                                modifier = Modifier.weight(1f),
-                            )
-                        }
+                        )
+                        OutlinedTextField(
+                            value = draftWebDavPwd,
+                            onValueChange = { draftWebDavPwd = it; testResult = null },
+                            label = { Text("Пароль приложения") },
+                            singleLine = true,
+                            visualTransformation = PasswordVisualTransformation(),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
                     }
 
                     HistorySyncTransport.GOOGLE_DRIVE -> {

@@ -10,6 +10,7 @@ import com.hierynomus.mserref.NtStatus
 import com.hierynomus.msfscc.FileAttributes
 import com.hierynomus.msfscc.fileinformation.FileIdBothDirectoryInformation
 import com.hierynomus.mssmb2.SMB2CreateDisposition
+import com.hierynomus.mssmb2.SMB2Dialect
 import com.hierynomus.mssmb2.SMB2CreateOptions
 import com.hierynomus.mssmb2.SMB2ShareAccess
 import com.hierynomus.mssmb2.SMBApiException
@@ -161,11 +162,15 @@ class SmbWatchClient {
         _streamTelemetry.value = telemetry
     }
 
-    private fun buildClient(): SMBClient = SMBClient(sharedSmbConfig)
+    private fun isAnonymousConfig(config: SmbWatchConfig): Boolean =
+        config.anonymous || (config.username.isBlank() && config.password.isEmpty())
+
+    private fun buildClient(config: SmbWatchConfig): SMBClient =
+        SMBClient(if (isAnonymousConfig(config)) anonymousSmbConfig else sharedSmbConfig)
 
     private fun buildAuth(config: SmbWatchConfig): AuthenticationContext {
-        if (config.anonymous || (config.username.isBlank() && config.password.isEmpty())) {
-            return AuthenticationContext.anonymous()
+        if (isAnonymousConfig(config)) {
+            return AuthenticationContext.guest()
         }
         return AuthenticationContext(
             config.username.trim(),
@@ -174,22 +179,63 @@ class SmbWatchClient {
         )
     }
 
+    private fun openAuthenticatedSession(
+        client: SMBClient,
+        resolvedHost: String,
+        config: SmbWatchConfig,
+    ): Pair<Connection, Session> {
+        if (!isAnonymousConfig(config)) {
+            val conn = client.connect(resolvedHost)
+            return try {
+                conn to conn.authenticate(buildAuth(config))
+            } catch (t: Throwable) {
+                runCatching { conn.close() }
+                throw t
+            }
+        }
+        val attempts = listOf(AuthenticationContext.guest(), AuthenticationContext.anonymous())
+        var lastErr: Throwable? = null
+        for (auth in attempts) {
+            var conn: Connection? = null
+            try {
+                conn = client.connect(resolvedHost)
+                val session = conn.authenticate(auth)
+                return conn to session
+            } catch (t: Throwable) {
+                runCatching { conn?.close() }
+                lastErr = t
+            }
+        }
+        val msg = lastErr?.message.orEmpty()
+        if (msg.contains("getEncoded", ignoreCase = true) ||
+            msg.contains("STATUS_LOGON_FAILURE", ignoreCase = true) ||
+            msg.contains("STATUS_ACCESS_DENIED", ignoreCase = true) ||
+            msg.contains("STATUS_ACCOUNT_RESTRICTION", ignoreCase = true)
+        ) {
+            throw IllegalStateException(
+                "Сервер ${config.host} отклонил гостевой/анонимный вход — отключите «Без пароля» и укажите логин/пароль SMB",
+                lastErr,
+            )
+        }
+        throw lastErr ?: IllegalStateException("Не удалось подключиться к SMB ${config.host}")
+    }
+
     private inline fun <T> withDiskShare(
         config: SmbWatchConfig,
         block: (disk: DiskShare, subDir: String, resolvedHost: String) -> T,
     ): T {
         require(config.isValid) { "SMB не настроен: укажите сервер и общую папку в Настройках" }
         val resolvedHost = resolveHostAddress(config.host.trim())
-        val auth = buildAuth(config)
         val shareName = config.share.trim().trim('\\', '/')
         val subDir = normalizeSubPath(config.subPath)
-        val client = buildClient()
+        val client = buildClient(config)
         var connection: Connection? = null
         var session: Session? = null
         var share: DiskShare? = null
         return try {
-            connection = client.connect(resolvedHost)
-            session = connection.authenticate(auth)
+            val (conn, sess) = openAuthenticatedSession(client, resolvedHost, config)
+            connection = conn
+            session = sess
             share = session.connectShare(shareName) as? DiskShare
                 ?: error("Ресурс «$shareName» не является файловой SMB-шарой")
             block(share, subDir, resolvedHost)
@@ -770,11 +816,9 @@ class SmbWatchClient {
         closePooledLocked()
 
         val resolvedHost = resolveHostAddress(config.host.trim())
-        val auth = buildAuth(config)
-        val client = buildClient()
+        val client = buildClient(config)
         try {
-            val connection = client.connect(resolvedHost)
-            val session = connection.authenticate(auth)
+            val (connection, session) = openAuthenticatedSession(client, resolvedHost, config)
             val disk = session.connectShare(shareName) as? DiskShare
                 ?: error("Ресурс «$shareName» не является файловой SMB-шарой")
             pooledKey = key
@@ -1374,6 +1418,17 @@ class SmbWatchClient {
         private val sharedSmbConfig by lazy {
             SmbConfig.builder()
                 .withSecurityProvider(sharedSecurityProvider)
+                .withTimeout(8, TimeUnit.SECONDS)
+                .withSoTimeout(12, TimeUnit.SECONDS)
+                .withMultiProtocolNegotiate(true)
+                .build()
+        }
+        private val anonymousSmbConfig by lazy {
+            SmbConfig.builder()
+                .withSecurityProvider(sharedSecurityProvider)
+                .withDialects(SMB2Dialect.SMB_2_1, SMB2Dialect.SMB_2_0_2)
+                .withSigningRequired(false)
+                .withEncryptData(false)
                 .withTimeout(8, TimeUnit.SECONDS)
                 .withSoTimeout(12, TimeUnit.SECONDS)
                 .withMultiProtocolNegotiate(true)
