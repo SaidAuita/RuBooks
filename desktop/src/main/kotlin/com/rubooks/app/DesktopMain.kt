@@ -713,7 +713,7 @@ private fun RuBooksDesktopRoot(
                                             } else {
                                                 "История прослушиваний"
                                             },
-                                            tint = if (historySyncStatus.hasUnseenRemoteUpdate) Color(0xFFFFC107) else LocalContentColor.current,
+                                            tint = if (historySyncStatus.hasUnseenRemoteUpdate) Color(0xFFFFC107) else MaterialTheme.colorScheme.onSurface,
                                             modifier = Modifier.size(21.dp),
                                         )
                                     }

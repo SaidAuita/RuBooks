@@ -1342,7 +1342,7 @@ private fun TopBarHistoryButton(
             } else {
                 "История прослушиваний"
             },
-            tint = if (syncStatus.hasUnseenRemoteUpdate) highlightYellow else LocalContentColor.current,
+            tint = if (syncStatus.hasUnseenRemoteUpdate) highlightYellow else MaterialTheme.colorScheme.onSurface,
             modifier = Modifier.size(21.dp),
         )
     }
