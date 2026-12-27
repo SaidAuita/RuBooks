@@ -706,16 +706,27 @@ private fun RuBooksDesktopRoot(
                                         },
                                         modifier = Modifier.size(32.dp),
                                     ) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.History,
-                                            contentDescription = if (historySyncStatus.hasUnseenRemoteUpdate) {
-                                                "История прослушиваний (получены обновления по синхронизации)"
-                                            } else {
-                                                "История прослушиваний"
-                                            },
-                                            tint = if (historySyncStatus.hasUnseenRemoteUpdate) Color(0xFFFFC107) else MaterialTheme.colorScheme.onSurface,
-                                            modifier = Modifier.size(21.dp),
-                                        )
+                                        Box(contentAlignment = Alignment.Center) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.History,
+                                                contentDescription = if (historySyncStatus.hasUnseenRemoteUpdate) {
+                                                    "История прослушиваний (получены обновления по синхронизации)"
+                                                } else {
+                                                    "История прослушиваний"
+                                                },
+                                                tint = if (historySyncStatus.hasUnseenRemoteUpdate) Color(0xFFFFC107) else MaterialTheme.colorScheme.onSurface,
+                                                modifier = Modifier.size(21.dp),
+                                            )
+                                            if (historySyncStatus.hasUnseenRemoteUpdate) {
+                                                androidx.compose.material3.Surface(
+                                                    shape = androidx.compose.foundation.shape.CircleShape,
+                                                    color = Color(0xFFFFC107),
+                                                    modifier = Modifier
+                                                        .align(Alignment.TopEnd)
+                                                        .size(7.dp),
+                                                ) {}
+                                            }
+                                        }
                                     }
                                     if (selectedTab == 0 && hasConfiguredAlerts) {
                                         Spacer(Modifier.width(10.dp))

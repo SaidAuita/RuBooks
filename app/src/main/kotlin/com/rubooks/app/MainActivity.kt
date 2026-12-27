@@ -1335,16 +1335,27 @@ private fun TopBarHistoryButton(
         onClick = onClick,
         modifier = Modifier.size(32.dp),
     ) {
-        Icon(
-            imageVector = Icons.Rounded.History,
-            contentDescription = if (syncStatus.hasUnseenRemoteUpdate) {
-                "История прослушиваний (получены обновления по синхронизации)"
-            } else {
-                "История прослушиваний"
-            },
-            tint = if (syncStatus.hasUnseenRemoteUpdate) highlightYellow else MaterialTheme.colorScheme.onSurface,
-            modifier = Modifier.size(21.dp),
-        )
+        Box(contentAlignment = Alignment.Center) {
+            Icon(
+                imageVector = Icons.Rounded.History,
+                contentDescription = if (syncStatus.hasUnseenRemoteUpdate) {
+                    "История прослушиваний (получены обновления по синхронизации)"
+                } else {
+                    "История прослушиваний"
+                },
+                tint = if (syncStatus.hasUnseenRemoteUpdate) highlightYellow else MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier.size(21.dp),
+            )
+            if (syncStatus.hasUnseenRemoteUpdate) {
+                androidx.compose.material3.Surface(
+                    shape = androidx.compose.foundation.shape.CircleShape,
+                    color = highlightYellow,
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .size(7.dp),
+                ) {}
+            }
+        }
     }
 }
 

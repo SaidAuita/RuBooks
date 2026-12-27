@@ -16,19 +16,20 @@ if ($gradleText -match 'versionName\s*=\s*"([^"]+)"') {
 }
 $versionCode = if ($gradleText -match 'versionCode\s*=\s*(\d+)') { $Matches[1] } else { "197" }
 
-# Автосинхронизация версии в desktop/BuildConfig.kt и desktop/build.gradle.kts
+# Автосинхронизация версии в desktop/BuildConfig.kt и desktop/build.gradle.kts (строго UTF-8 без BOM)
+$utf8NoBom = New-Object System.Text.UTF8Encoding($false)
 $desktopBuildConfig = Join-Path $root "desktop\src\main\kotlin\com\rubooks\app\BuildConfig.kt"
 if (Test-Path $desktopBuildConfig) {
-    $bc = Get-Content $desktopBuildConfig -Raw
+    $bc = [System.IO.File]::ReadAllText($desktopBuildConfig, $utf8NoBom)
     $bc = $bc -replace 'VERSION_CODE:\s*Int\s*=\s*\d+', "VERSION_CODE: Int = $versionCode"
     $bc = $bc -replace 'VERSION_NAME:\s*String\s*=\s*"[^"]+"', "VERSION_NAME: String = `"$version`""
-    Set-Content -Path $desktopBuildConfig -Value $bc -NoNewline -Encoding UTF8
+    [System.IO.File]::WriteAllText($desktopBuildConfig, $bc, $utf8NoBom)
 }
 $desktopGradle = Join-Path $root "desktop\build.gradle.kts"
 if (Test-Path $desktopGradle) {
-    $dg = Get-Content $desktopGradle -Raw
+    $dg = [System.IO.File]::ReadAllText($desktopGradle, $utf8NoBom)
     $dg = $dg -replace 'packageVersion\s*=\s*"[^"]+"', "packageVersion = `"$version.0`""
-    Set-Content -Path $desktopGradle -Value $dg -NoNewline -Encoding UTF8
+    [System.IO.File]::WriteAllText($desktopGradle, $dg, $utf8NoBom)
 }
 
 Write-Host "=== Building RuBooks Windows 11 Release v$version ==="

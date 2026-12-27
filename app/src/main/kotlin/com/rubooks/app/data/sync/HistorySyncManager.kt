@@ -125,7 +125,7 @@ class HistorySyncManager(
         }
     }
 
-    fun triggerAutoPullIfDue(minIntervalMs: Long = 15_000L) {
+    fun triggerAutoPullIfDue(minIntervalMs: Long = 5_000L) {
         val now = System.currentTimeMillis()
         if (now - lastAutoPullAtMs < minIntervalMs) return
         scope.launch {
