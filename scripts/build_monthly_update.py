@@ -142,13 +142,13 @@ def detect_default_catalog_dir() -> Path:
     candidates = [
         here.parent.parent / "catalog",
         here.parent / "catalog",
-        Path(r"w:\_CODE_BIG\Audiobook_base\catalog"),
+        Path(r"Z:\_CODE_BIG\Audiobook_base\catalog"),
         Path(r"c:\_CODE\Android\jabook\catalog"),
     ]
     for p in candidates:
         if (p / "rubooks_catalog.db").is_file() or (p / "jabook_catalog.db").is_file():
             return p
-    return Path(r"w:\_CODE_BIG\Audiobook_base\catalog")
+    return Path(r"Z:\_CODE_BIG\Audiobook_base\catalog")
 
 
 def _flatten_to_rgb(img: Image.Image) -> Image.Image:

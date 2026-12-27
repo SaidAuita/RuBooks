@@ -4,7 +4,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.isSystemInDarkTheme
+import com.rubooks.app.ui.theme.isAppDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -24,9 +24,12 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.DeleteSweep
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.PhoneAndroid
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material.icons.rounded.Wifi
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -42,9 +45,12 @@ import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedIconButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -161,12 +167,22 @@ fun PlaybackHistorySettingsSubScreen(
     resolveCoverModel: (BookProgressRecord) -> Any? = { null },
     loadCheckpoints: suspend (String) -> List<BookPositionCheckpoint>,
     onPlayAtPosition: (BookProgressRecord, Int, Long) -> Unit,
+    historySyncEnabled: Boolean = false,
+    historySyncPrimaryUnc: String = "",
+    historySyncSecondaryUnc: String = "",
+    historySyncUsername: String = "",
+    historySyncAnonymous: Boolean = true,
+    getHistorySyncPassword: () -> String = { "" },
+    historySyncStatus: com.rubooks.app.data.sync.HistorySyncStatus = com.rubooks.app.data.sync.HistorySyncStatus(),
+    onSaveHistorySyncConfig: (enabled: Boolean, primaryUnc: String, secondaryUnc: String, username: String, password: String, anonymous: Boolean) -> Unit = { _, _, _, _, _, _ -> },
+    onTestHistorySyncFolder: (primaryUnc: String, secondaryUnc: String, username: String, password: String, anonymous: Boolean, onResult: (Boolean, String) -> Unit) -> Unit = { _, _, _, _, _, _ -> },
+    onSyncHistoryNow: () -> Unit = {},
 ) {
     var selectedBook by remember { mutableStateOf<BookProgressRecord?>(null) }
     var showCleanupPicker by remember { mutableStateOf(false) }
     var pendingConfirm by remember { mutableStateOf<PendingHistoryCleanup?>(null) }
 
-    val isDark = isSystemInDarkTheme()
+    val isDark = isAppDarkTheme()
     val startedGreen = if (isDark) Color(0xFF81C784) else Color(0xFF2E7D32)
     val dateFmt = remember { SimpleDateFormat("dd.MM.yyyy HH:mm", Locale.forLanguageTag("ru-RU")) }
 
@@ -370,6 +386,18 @@ fun PlaybackHistorySettingsSubScreen(
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
+        HistorySmbSyncCard(
+            enabled = historySyncEnabled,
+            primaryUnc = historySyncPrimaryUnc,
+            secondaryUnc = historySyncSecondaryUnc,
+            username = historySyncUsername,
+            anonymous = historySyncAnonymous,
+            getPassword = getHistorySyncPassword,
+            status = historySyncStatus,
+            onSave = onSaveHistorySyncConfig,
+            onTest = onTestHistorySyncFolder,
+            onSyncNow = onSyncHistoryNow,
+        )
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -679,5 +707,216 @@ fun PlaybackHistorySettingsSubScreen(
                 }
             },
         )
+    }
+}
+
+@Composable
+private fun HistorySmbSyncCard(
+    enabled: Boolean,
+    primaryUnc: String,
+    secondaryUnc: String,
+    username: String,
+    anonymous: Boolean,
+    getPassword: () -> String,
+    status: com.rubooks.app.data.sync.HistorySyncStatus,
+    onSave: (Boolean, String, String, String, String, Boolean) -> Unit,
+    onTest: (String, String, String, String, Boolean, (Boolean, String) -> Unit) -> Unit,
+    onSyncNow: () -> Unit,
+) {
+    var expanded by remember { mutableStateOf(false) }
+    var draftEnabled by remember(enabled) { mutableStateOf(enabled) }
+    var draftPrimary by remember(primaryUnc) { mutableStateOf(primaryUnc) }
+    var draftSecondary by remember(secondaryUnc) { mutableStateOf(secondaryUnc) }
+    var draftUser by remember(username) { mutableStateOf(username) }
+    var draftPwd by remember(primaryUnc, username) { mutableStateOf(getPassword()) }
+    var draftAnon by remember(anonymous) { mutableStateOf(anonymous) }
+    var isTesting by remember { mutableStateOf(false) }
+    var testResult by remember { mutableStateOf<Pair<Boolean, String>?>(null) }
+
+    val isDark = isAppDarkTheme()
+    val okGreen = if (isDark) Color(0xFF81C784) else Color(0xFF2E7D32)
+    val timeFmt = remember { SimpleDateFormat("HH:mm", Locale.forLanguageTag("ru-RU")) }
+
+    Card(
+        shape = RoundedCornerShape(14.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 6.dp),
+    ) {
+        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { expanded = !expanded },
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Row(
+                    modifier = Modifier.weight(1f),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Sync,
+                        contentDescription = null,
+                        tint = if (enabled) okGreen else MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(20.dp),
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = if (enabled) "Синхронизация истории (SMB) • Вкл" else "Синхронизация истории (SMB)",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        val sub = when {
+                            status.isSyncing -> "Синхронизация..."
+                            !status.lastError.isNullOrBlank() -> status.lastError
+                            status.lastSyncedAtMs > 0L ->
+                                "${status.lastMessage ?: "Синхронизировано"} в ${timeFmt.format(Date(status.lastSyncedAtMs))}"
+                            primaryUnc.isNotBlank() -> primaryUnc
+                            else -> "Автообмен позициями и оценками при паузе (телефон ↔ ПК)"
+                        }
+                        Text(
+                            text = sub,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = when {
+                                !status.lastError.isNullOrBlank() -> MaterialTheme.colorScheme.error
+                                status.lastSyncedAtMs > 0L -> okGreen
+                                else -> MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+                if (enabled && (primaryUnc.isNotBlank() || secondaryUnc.isNotBlank())) {
+                    IconButton(
+                        onClick = onSyncNow,
+                        enabled = !status.isSyncing,
+                        modifier = Modifier.size(34.dp),
+                    ) {
+                        if (status.isSyncing) {
+                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                        } else {
+                            Icon(Icons.Rounded.Sync, contentDescription = "Синхронизировать сейчас", modifier = Modifier.size(19.dp))
+                        }
+                    }
+                }
+                Icon(
+                    imageVector = if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+
+            if (expanded) {
+                HorizontalDivider()
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Автосинхронизация при паузе и запуске", style = MaterialTheme.typography.bodyMedium)
+                        Text(
+                            "Сбрасывает позицию и оценки в общую папку при паузе и подхватывает свежие при открытии",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Switch(
+                        checked = draftEnabled,
+                        onCheckedChange = { draftEnabled = it },
+                    )
+                }
+
+                OutlinedTextField(
+                    value = draftPrimary,
+                    onValueChange = { draftPrimary = it; testResult = null },
+                    label = { Text("Основная SMB-папка (например, Работа)") },
+                    placeholder = { Text("\\\\192.168.0.22\\Exchange\\_Sync") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = draftSecondary,
+                    onValueChange = { draftSecondary = it; testResult = null },
+                    label = { Text("Резервная SMB-папка (например, Дом)") },
+                    placeholder = { Text("\\\\192.168.1.4\\Exchange\\_Sync") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text("Без пароля / системная сессия Windows", style = MaterialTheme.typography.bodySmall)
+                    Switch(
+                        checked = draftAnon,
+                        onCheckedChange = { draftAnon = it; testResult = null },
+                    )
+                }
+                if (!draftAnon) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        OutlinedTextField(
+                            value = draftUser,
+                            onValueChange = { draftUser = it },
+                            label = { Text("Логин SMB") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f),
+                        )
+                        OutlinedTextField(
+                            value = draftPwd,
+                            onValueChange = { draftPwd = it },
+                            label = { Text("Пароль") },
+                            singleLine = true,
+                            visualTransformation = PasswordVisualTransformation(),
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                }
+                testResult?.let { (ok, msg) ->
+                    Text(
+                        text = msg,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (ok) okGreen else MaterialTheme.colorScheme.error,
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    OutlinedButton(
+                        onClick = {
+                            isTesting = true
+                            testResult = null
+                            onTest(draftPrimary, draftSecondary, draftUser, draftPwd, draftAnon) { ok, msg ->
+                                isTesting = false
+                                testResult = ok to msg
+                            }
+                        },
+                        enabled = !isTesting && (draftPrimary.isNotBlank() || draftSecondary.isNotBlank()),
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text(if (isTesting) "Проверка..." else "Проверить")
+                    }
+                    Button(
+                        onClick = {
+                            onSave(draftEnabled, draftPrimary, draftSecondary, draftUser, draftPwd, draftAnon)
+                        },
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text("Сохранить")
+                    }
+                }
+            }
+        }
     }
 }

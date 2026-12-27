@@ -3,7 +3,7 @@ package com.rubooks.app.ui.screens
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.isSystemInDarkTheme
+import com.rubooks.app.ui.theme.isAppDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -254,7 +254,7 @@ fun PlaybackHistorySheet(
                                             overflow = TextOverflow.Ellipsis,
                                         )
                                     }
-                                    val startedGreen = if (isSystemInDarkTheme()) Color(0xFF81C784) else Color(0xFF2E7D32)
+                                    val startedGreen = if (isAppDarkTheme()) Color(0xFF81C784) else Color(0xFF2E7D32)
                                     Text(
                                         text = "$chapterText • $timeText",
                                         style = MaterialTheme.typography.labelSmall,
@@ -348,7 +348,7 @@ fun PlaybackHistorySheet(
             loading = false
         }
         val entries = remember(bookRec, cps) { buildDisplayPositionEntries(bookRec, cps) }
-        val startedGreen = if (isSystemInDarkTheme()) Color(0xFF81C784) else Color(0xFF2E7D32)
+        val startedGreen = if (isAppDarkTheme()) Color(0xFF81C784) else Color(0xFF2E7D32)
         val cpDateFmt = remember { SimpleDateFormat("dd.MM.yyyy HH:mm", Locale.forLanguageTag("ru-RU")) }
 
         AlertDialog(

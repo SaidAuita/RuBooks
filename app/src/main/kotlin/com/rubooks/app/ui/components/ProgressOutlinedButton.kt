@@ -1,6 +1,6 @@
 package com.rubooks.app.ui.components
 
-import androidx.compose.foundation.isSystemInDarkTheme
+import com.rubooks.app.ui.theme.isAppDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
@@ -34,7 +34,7 @@ fun ProgressOutlinedButton(
     contentPadding: PaddingValues = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
     content: @Composable RowScope.() -> Unit,
 ) {
-    val isDark = isSystemInDarkTheme()
+    val isDark = isAppDarkTheme()
     val fillColor = if (isDark) {
         Color(0xFF4CAF50).copy(alpha = 0.22f)
     } else {

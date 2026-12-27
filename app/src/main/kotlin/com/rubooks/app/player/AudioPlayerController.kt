@@ -144,6 +144,7 @@ class AudioPlayerController(
     private val catalogBookLookup: (suspend (LocalBook) -> CatalogBook?)? = null,
 ) {
     var onCoverResolved: (suspend (book: LocalBook, topicId: String?, coverModel: Any) -> Unit)? = null
+    var onPlaybackPausedOrPersisted: (() -> Unit)? = null
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
     private var controller: MediaController? = null
@@ -217,7 +218,9 @@ class AudioPlayerController(
                         object : Player.Listener {
                             override fun onIsPlayingChanged(isPlaying: Boolean) {
                                 syncFromPlayer()
-                                if (!isPlaying) persistCurrentPosition()
+                                if (!isPlaying) {
+                                    persistCurrentPosition(triggerSync = true)
+                                }
                             }
 
                             override fun onPlaybackStateChanged(playbackState: Int) {
@@ -651,6 +654,16 @@ class AudioPlayerController(
         _state.value = _state.value.copy(playerError = null)
     }
 
+    fun stopPlaybackForDelete() {
+        runCatching {
+            controller?.pause()
+            controller?.stop()
+            controller?.clearMediaItems()
+        }
+        activeBook = null
+        _state.value = PlayerUiState(volumePercent = readSystemVolumePercent())
+    }
+
     private fun syncFromPlayer() {
         val mc = controller ?: return
         if (!mc.isConnected) {
@@ -690,7 +703,7 @@ class AudioPlayerController(
         }
     }
 
-    private fun persistCurrentPosition() {
+    private fun persistCurrentPosition(triggerSync: Boolean = false) {
         val book = activeBook ?: return
         lastPeriodicPersistElapsedMs = SystemClock.elapsedRealtime()
         val st = _state.value
@@ -705,6 +718,9 @@ class AudioPlayerController(
                 positionMs = st.positionMs,
                 totalChapters = book.chapters.size,
             )
+            if (triggerSync) {
+                onPlaybackPausedOrPersisted?.invoke()
+            }
         }
     }
 

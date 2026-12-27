@@ -1,7 +1,7 @@
 package com.rubooks.app.ui.components
 
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.isSystemInDarkTheme
+import com.rubooks.app.ui.theme.isAppDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -57,7 +57,7 @@ fun ManagedTaskCard(
     onGoToPhone: () -> Unit,
     onRemoveRecord: () -> Unit,
 ) {
-    val isDark = isSystemInDarkTheme()
+    val isDark = isAppDarkTheme()
     val isReady = task.status == ManagedTaskStatus.COMPLETED || task.status == ManagedTaskStatus.SEEDING
     val highlightReadyGreen = isReady && isActiveServer
     val isError = task.status == ManagedTaskStatus.ERROR

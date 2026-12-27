@@ -1,0 +1,92 @@
+param(
+    [string]$CopyToDir = "Z:\0\RuBooks\releases\windows",
+    [switch]$SkipTests
+)
+
+$ErrorActionPreference = "Stop"
+
+$root = Split-Path -Parent $PSScriptRoot
+Set-Location $root
+
+$gradleText = Get-Content (Join-Path $root "app\build.gradle.kts") -Raw
+if ($gradleText -match 'versionName\s*=\s*"([^"]+)"') {
+    $version = $Matches[1]
+} else {
+    throw "Cannot detect versionName in app/build.gradle.kts"
+}
+
+Write-Host "=== Building RuBooks Windows 11 Release v$version ==="
+$tasks = @()
+if (-not $SkipTests) {
+    $tasks += ":desktop:test"
+    $tasks += ":app:testDebugUnitTest"
+}
+$tasks += ":desktop:createReleaseDistributable"
+$tasks += ":desktop:packageReleaseMsi"
+$tasks += ":desktop:packageReleaseExe"
+
+& .\gradlew.bat @tasks --no-daemon
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+$winOutDir = Join-Path $root "releases\windows"
+New-Item -ItemType Directory -Force -Path $winOutDir | Out-Null
+
+# Очистка старых артефактов Windows
+Get-ChildItem -Path $winOutDir -Filter "RuBooks-v*-Win11*" -File -ErrorAction SilentlyContinue | Remove-Item -Force
+
+$builtAppDir = Join-Path $root "desktop\build\compose\binaries\main-release\app\RuBooks"
+$builtMsi = Get-ChildItem (Join-Path $root "desktop\build\compose\binaries\main-release\msi") -Filter "*.msi" | Select-Object -First 1
+$builtExe = Get-ChildItem (Join-Path $root "desktop\build\compose\binaries\main-release\exe") -Filter "*.exe" | Select-Object -First 1
+
+if (-not (Test-Path (Join-Path $builtAppDir "RuBooks.exe"))) {
+    throw "Packaged RuBooks.exe not found in $builtAppDir"
+}
+
+# 1. Копируем готовую автономную папку RuBooks\RuBooks.exe (со встроенной JRE 25)
+$readyAppDir = Join-Path $winOutDir "RuBooks"
+$copiedReadyDir = $readyAppDir
+try {
+    if (Test-Path $readyAppDir) {
+        Remove-Item $readyAppDir -Recurse -Force -ErrorAction Stop
+    }
+    Copy-Item -Path $builtAppDir -Destination $readyAppDir -Recurse -Force -ErrorAction Stop
+} catch {
+    $altReadyDir = Join-Path $winOutDir "RuBooks-v$version"
+    Write-Warning "Folder $readyAppDir is locked by running RuBooks.exe - writing unpacked build to $altReadyDir instead."
+    if (Test-Path $altReadyDir) { Remove-Item $altReadyDir -Recurse -Force -ErrorAction SilentlyContinue }
+    Copy-Item -Path $builtAppDir -Destination $altReadyDir -Recurse -Force
+    $copiedReadyDir = $altReadyDir
+}
+
+# 2. Упаковываем Portable ZIP (с файлом-маркером .portable для автономного хранения данных рядом с RuBooks.exe)
+$portableStaging = Join-Path $root "desktop\build\compose\tmp\portable_staging"
+if (Test-Path $portableStaging) { Remove-Item $portableStaging -Recurse -Force }
+New-Item -ItemType Directory -Force -Path $portableStaging | Out-Null
+$portableInner = Join-Path $portableStaging "RuBooks"
+Copy-Item -Path $builtAppDir -Destination $portableInner -Recurse -Force
+Set-Content -Path (Join-Path $portableInner ".portable") -Value "RuBooks Portable Mode (stores settings, databases and cache in .\data\)" -Encoding UTF8
+$portableZip = Join-Path $winOutDir "RuBooks-v$version-Win11-Portable.zip"
+Compress-Archive -Path $portableInner -DestinationPath $portableZip -CompressionLevel Optimal -Force
+Remove-Item $portableStaging -Recurse -Force
+
+# 3. Копируем установщики Setup EXE и MSI
+$destSetupExe = Join-Path $winOutDir "RuBooks-v$version-Win11-Setup.exe"
+$destMsi = Join-Path $winOutDir "RuBooks-v$version-Win11.msi"
+if ($builtExe) { Copy-Item $builtExe.FullName $destSetupExe -Force }
+if ($builtMsi) { Copy-Item $builtMsi.FullName $destMsi -Force }
+
+Write-Host "Windows 11 artifacts ready in $winOutDir :"
+Get-ChildItem $winOutDir | Select-Object Name, Mode, @{N='SizeMB';E={[math]::Round($_.Length/1MB, 2)}} | Format-Table -AutoSize
+
+# 4. Дублируем на Z:\0\RuBooks\releases\windows при доступности диска Z:
+if ($CopyToDir) {
+    $driveRoot = [System.IO.Path]::GetPathRoot($CopyToDir)
+    if ($driveRoot -and (Test-Path $driveRoot)) {
+        New-Item -ItemType Directory -Force -Path $CopyToDir | Out-Null
+        Get-ChildItem -Path $CopyToDir -Filter "RuBooks-v*-Win11*" -File -ErrorAction SilentlyContinue | Remove-Item -Force
+        Copy-Item $portableZip (Join-Path $CopyToDir (Split-Path $portableZip -Leaf)) -Force
+        if (Test-Path $destSetupExe) { Copy-Item $destSetupExe (Join-Path $CopyToDir (Split-Path $destSetupExe -Leaf)) -Force }
+        if (Test-Path $destMsi) { Copy-Item $destMsi (Join-Path $CopyToDir (Split-Path $destMsi -Leaf)) -Force }
+        Write-Host "Mirrored Windows 11 installers & Portable ZIP to $CopyToDir"
+    }
+}

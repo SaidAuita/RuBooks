@@ -174,6 +174,7 @@ private fun RuBooksRoot(viewModel: MainViewModel) {
     val fetchingFromServerTopicIds by viewModel.fetchingFromServerTopicIds.collectAsStateWithLifecycle()
     val catalogDownloadState by viewModel.catalogDownloadState.collectAsStateWithLifecycle()
     val appUpdateState by viewModel.appUpdateState.collectAsStateWithLifecycle()
+    val historySyncStatus by viewModel.historySyncStatus.collectAsStateWithLifecycle()
     val liveSeederChecks by viewModel.liveSeederChecks.collectAsStateWithLifecycle()
     val checkingTopicIds by viewModel.checkingTopicIds.collectAsStateWithLifecycle()
     val batchCheckState by viewModel.batchCheckState.collectAsStateWithLifecycle()
@@ -925,6 +926,17 @@ private fun RuBooksRoot(viewModel: MainViewModel) {
                         viewModel.playFromTorrent(item)
                         showFullPlayer = true
                     },
+                    canUploadToServer = if (settings.integrationMode == com.rubooks.app.data.torrents.DownloadIntegrationMode.MANAGED_TORRENT_CLIENT) {
+                        settings.activeManagedServer != null
+                    } else {
+                        settings.hasActiveWatchTarget || settings.toCompletedSmbConfig() != null
+                    },
+                    uploadTargetLabel = if (settings.integrationMode == com.rubooks.app.data.torrents.DownloadIntegrationMode.MANAGED_TORRENT_CLIENT) {
+                        settings.activeManagedServer?.name.orEmpty().ifBlank { watchHostLabel }
+                    } else {
+                        watchHostLabel
+                    },
+                    onSendTorrentToServer = viewModel::moveTorrentBookToServer,
                     onRefreshHomeServer = { forceFull -> viewModel.refreshHomeServer(forceFullScan = forceFull) },
                     onCopyRemoteBook = viewModel::copyRemoteBookToPhone,
                     onPlayRemoteBook = { remote ->
@@ -1055,6 +1067,11 @@ private fun RuBooksRoot(viewModel: MainViewModel) {
                     onClearHistoryOlderThanDays = viewModel::clearHistoryOlderThanDays,
                     onClearHistoryOlderThanMonths = viewModel::clearHistoryOlderThanMonths,
                     onClearAllHistory = viewModel::clearAllHistory,
+                    historySyncStatus = historySyncStatus,
+                    getHistorySyncPassword = viewModel::getHistorySyncPassword,
+                    onSaveHistorySyncConfig = viewModel::saveHistorySyncConfig,
+                    onTestHistorySyncFolder = viewModel::testHistorySyncFolder,
+                    onSyncHistoryNow = viewModel::syncHistoryNow,
                     bookRatings = bookRatings,
                     onToggleShowBookRatings = viewModel::setShowBookRatings,
                     resolveRatingCoverModel = viewModel::resolveCoverModelForRating,

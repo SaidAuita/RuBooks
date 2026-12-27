@@ -34,6 +34,11 @@ class AppContainer(application: Application) {
     val catalogUpdater = CatalogUpdater(catalogRepository, smbWatchClient, settingsRepository, application)
     val appUpdater = com.rubooks.app.data.catalog.AppUpdater(application)
     val userDatabase = UserDatabase(application)
+    val historySyncManager = com.rubooks.app.data.sync.HistorySyncManager(
+        settingsRepository = settingsRepository,
+        userDatabase = userDatabase,
+        smbWatchClient = smbWatchClient,
+    )
     val imageLoader = ImageLoader.Builder(application)
         .components {
             add(CoversDbKeyer(catalogRepository))

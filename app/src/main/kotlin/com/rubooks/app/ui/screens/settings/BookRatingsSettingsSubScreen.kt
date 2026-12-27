@@ -3,7 +3,7 @@ package com.rubooks.app.ui.screens.settings
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.isSystemInDarkTheme
+import com.rubooks.app.ui.theme.isAppDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -93,7 +93,7 @@ fun BookRatingsSettingsSubScreen(
     var showClearAllConfirm by remember { mutableStateOf(false) }
     var pendingDeleteRecord by remember { mutableStateOf<BookRatingRecord?>(null) }
 
-    val isDark = isSystemInDarkTheme()
+    val isDark = isAppDarkTheme()
     val listenedGreen = if (isDark) Color(0xFF81C784) else Color(0xFF2E7D32)
     val dateFmt = remember { SimpleDateFormat("dd.MM.yyyy", Locale.forLanguageTag("ru-RU")) }
 

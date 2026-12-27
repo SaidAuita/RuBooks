@@ -4,7 +4,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.isSystemInDarkTheme
+import com.rubooks.app.ui.theme.isAppDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -426,7 +426,7 @@ private fun PathTemplateConstructorTab(
     onSearchCatalogBooks: suspend (String) -> List<CatalogBook>,
     onLoadRawFields: suspend (String) -> CatalogRawFields?,
 ) {
-    val isDark = isSystemInDarkTheme()
+    val isDark = isAppDarkTheme()
     val scope = rememberCoroutineScope()
 
     val existingCustom = settings.pathTemplates.firstOrNull()
@@ -1124,7 +1124,7 @@ private fun ManagedServersTab(
     onOpenShelvesAndLegacy: () -> Unit = {},
     onOpenBatchTorrentLink: () -> Unit = {},
 ) {
-    val isDark = isSystemInDarkTheme()
+    val isDark = isAppDarkTheme()
     val scope = rememberCoroutineScope()
     var testingServerId by remember { mutableStateOf<String?>(null) }
     var diagReport by remember { mutableStateOf<Pair<String, ServerDiagnosticsReport>?>(null) }

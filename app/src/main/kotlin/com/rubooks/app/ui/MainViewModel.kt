@@ -217,6 +217,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _appUpdateState = MutableStateFlow(com.rubooks.app.data.model.AppUpdateState())
     val appUpdateState: StateFlow<com.rubooks.app.data.model.AppUpdateState> = _appUpdateState.asStateFlow()
+    val historySyncStatus: StateFlow<com.rubooks.app.data.sync.HistorySyncStatus> =
+        container.historySyncManager.status
 
     private val _liveSeederChecks = MutableStateFlow<Map<String, SavedSeederCheck>>(emptyMap())
     val liveSeederChecks: StateFlow<Map<String, SavedSeederCheck>> = _liveSeederChecks.asStateFlow()
@@ -313,6 +315,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         container.playerController.onCoverResolved = { localBook, topicId, coverModel ->
             handleResolvedPlayerCover(localBook, topicId, coverModel)
         }
+        container.playerController.onPlaybackPausedOrPersisted = {
+            container.historySyncManager.scheduleAutoPush()
+        }
+        container.historySyncManager.onRemoteChangesApplied = {
+            refreshPlaybackHistory()
+            refreshBookRatings()
+        }
+        container.historySyncManager.triggerAutoPullIfDue(minIntervalMs = 0L)
         container.torrentEngine.ensureStarted()
         observeActiveTorrentForStreaming()
         onAppResumed()
@@ -1557,6 +1567,218 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         return null
     }
 
+    fun moveTorrentBookToServer(
+        item: TorrentDownloadItem,
+        uploadLocalFiles: Boolean,
+        connectTorrent: Boolean,
+        deleteLocal: Boolean,
+    ) {
+        if (uploadProgressState.value.isRunning) return
+        viewModelScope.launch {
+            container.playerController.persistCurrentPositionNow()
+            val snap = container.settingsRepository.getSnapshot()
+
+            if (!uploadLocalFiles) {
+                val savedMagnet = runCatching {
+                    container.userDatabase.getSavedTorrents()
+                        .firstOrNull { it.infoHash.equals(item.infoHash, ignoreCase = true) }
+                        ?.magnetUrl
+                }.getOrNull().orEmpty().ifBlank { "magnet:?xt=urn:btih:${item.infoHash}" }
+                val catBook = item.topicId?.takeIf { it.isNotBlank() }?.let {
+                    container.catalogRepository.getBookById(it)
+                } ?: CatalogBook(
+                    topicId = item.topicId ?: item.infoHash,
+                    title = item.title,
+                    author = item.author,
+                    category = "",
+                    size = "",
+                    seeders = item.numSeeds,
+                    leechers = item.numPeers,
+                    registered = "",
+                    magnetUrl = savedMagnet,
+                    torrentUrl = null,
+                    coverUrl = null,
+                )
+
+                val sentOk = if (snap.integrationMode == com.rubooks.app.data.torrents.DownloadIntegrationMode.MANAGED_TORRENT_CLIENT) {
+                    val srv = snap.activeManagedServer
+                    if (srv == null) {
+                        _messages.tryEmit("Не выбран активный торрент-сервер в Настройках")
+                        false
+                    } else {
+                        val res = container.torrentStorageManager.dispatchBook(
+                            book = catBook,
+                            serverId = srv.id,
+                            allowIfAlreadyInLegacy = true,
+                        )
+                        if (res.isSuccess) {
+                            val label = srv.name.ifBlank { srv.host }
+                            _messages.tryEmit(
+                                if (deleteLocal) "Отправлено на $label (локальные главы удалены)" else "Отправлено на $label",
+                            )
+                            true
+                        } else {
+                            _messages.tryEmit("Ошибка отправки на сервер: ${res.exceptionOrNull()?.message ?: "неизвестно"}")
+                            false
+                        }
+                    }
+                } else {
+                    val res = container.watchFolderExporter.exportToWatchFolder(catBook)
+                    if (res.isSuccess) {
+                        _messages.tryEmit("Отправлено на ${snap.watchTargetHostLabel()}")
+                        true
+                    } else {
+                        _messages.tryEmit("Ошибка отправки: ${res.exceptionOrNull()?.message ?: "неизвестно"}")
+                        false
+                    }
+                }
+
+                if (sentOk && deleteLocal) {
+                    val activeSt = playerState.value
+                    val isPlayingThis = activeSt.hasActiveBook && !activeSt.isSmbStream && (
+                        activeSt.activeBookId == item.topicId ||
+                            activeSt.activeBookId == item.infoHash ||
+                            activeSt.title.equals(item.title, ignoreCase = true)
+                        )
+                    if (isPlayingThis) {
+                        container.playerController.persistCurrentPositionNow()
+                        container.playerController.stopPlaybackForDelete()
+                    }
+                    container.torrentEngine.remove(item.infoHash, deleteFiles = true)
+                    refreshLibrary()
+                }
+                return@launch
+            }
+
+            // Перенос локально скачанных файлов торрента на сервер по SMB + рехеш
+            container.torrentEngine.pause(item.infoHash)
+            val chapters = item.readyAudioFiles.mapIndexed { idx, f ->
+                LocalChapter(
+                    index = idx,
+                    title = f.name.substringBeforeLast('.'),
+                    filePath = f.absolutePath,
+                    sizeBytes = f.sizeBytes,
+                )
+            }
+            if (chapters.isEmpty()) {
+                _messages.tryEmit("Нет готовых аудиофайлов для переноса на сервер")
+                return@launch
+            }
+            val localBook = LocalBook(
+                id = item.topicId ?: item.infoHash,
+                title = item.title,
+                author = item.author,
+                folderPath = item.savePath,
+                coverModel = item.coverModel,
+                chapters = chapters,
+                matchedTopicId = item.topicId,
+            )
+            val protectedRoots = buildProtectedRoots(snap)
+            val results = container.bookToServerUploader.uploadBooks(
+                books = listOf(localBook),
+                connectTorrent = connectTorrent,
+                deleteFromPhone = deleteLocal,
+                protectedRoots = protectedRoots,
+                onBeforeDeleteLocal = { uploadedBook, smbBookId, smbFolderPath, smbChapters, resolvedTopicId ->
+                    seamlessSwitchActivePlayerToSmb(
+                        localBook = uploadedBook,
+                        smbBookId = smbBookId,
+                        smbFolderPath = smbFolderPath,
+                        smbChapters = smbChapters,
+                        topicId = resolvedTopicId,
+                    )
+                },
+            )
+            val r = results.firstOrNull()
+            if (r != null && r.success) {
+                if (deleteLocal) {
+                    container.torrentEngine.remove(item.infoHash, deleteFiles = true)
+                }
+                refreshLibrary()
+                refreshPlaybackHistory()
+                container.homeServerManager.reloadCoversForAllSources()
+                refreshActivePlayerCoverAfterUpload(results)
+                r.serverId?.let { srvId ->
+                    viewModelScope.launch { container.torrentStorageManager.syncTasks(srvId) }
+                }
+                r.smbShareUnc?.takeIf { it.isNotBlank() }?.let { unc ->
+                    viewModelScope.launch { container.homeServerManager.refreshMatchingSourcesAfterUpload(setOf(unc)) }
+                }
+                val extras = buildList {
+                    if (r.torrentConnected) add("раздача подключена")
+                    if (deleteLocal) add("с телефона удалено")
+                }.joinToString(", ")
+                val suffix = if (extras.isNotEmpty()) " ($extras)" else ""
+                _messages.tryEmit("Перенесено на ${r.targetLabel}$suffix")
+            } else {
+                _messages.tryEmit("Ошибка переноса: ${r?.errorMessage ?: "неизвестно"}")
+            }
+        }
+    }
+
+    private suspend fun seamlessSwitchActivePlayerToSmb(
+        localBook: LocalBook,
+        smbBookId: String,
+        smbFolderPath: String,
+        smbChapters: List<LocalChapter>,
+        topicId: String?,
+    ) {
+        if (smbChapters.isEmpty()) return
+        val st = playerState.value
+        if (!st.hasActiveBook || st.isSmbStream) return
+        val activeId = st.activeBookId.orEmpty()
+        val matches = activeId == localBook.id ||
+            (!topicId.isNullOrBlank() && activeId == topicId) ||
+            (!localBook.matchedTopicId.isNullOrBlank() && activeId == localBook.matchedTopicId) ||
+            (st.title.isNotBlank() && st.title.equals(localBook.title, ignoreCase = true) &&
+                (st.author.isBlank() || localBook.author.isBlank() || st.author.equals(localBook.author, ignoreCase = true)))
+        if (!matches) return
+
+        val wasPlaying = st.isPlaying
+        val curChapter = st.currentChapterIndex.coerceIn(0, smbChapters.lastIndex)
+        val curPosMs = st.positionMs.coerceAtLeast(0L)
+        val curSpeed = st.playbackSpeed
+
+        val smbLocalBook = LocalBook(
+            id = smbBookId,
+            title = st.title.ifBlank { localBook.title },
+            author = st.author.ifBlank { localBook.author },
+            performer = st.performer.ifBlank { localBook.performer },
+            folderPath = smbFolderPath,
+            coverModel = st.coverModel ?: localBook.coverModel,
+            chapters = smbChapters,
+            lastChapterIndex = curChapter,
+            lastPositionMs = curPosMs,
+            isIncompleteTorrent = false,
+            matchedTopicId = topicId ?: localBook.matchedTopicId,
+        )
+
+        withContext(Dispatchers.Main) {
+            container.playerController.playLocalBook(
+                book = smbLocalBook,
+                startChapter = curChapter,
+                startPositionMs = curPosMs,
+                autoPlay = wasPlaying,
+            )
+            if (kotlin.math.abs(curSpeed - 1.0f) >= 0.05f) {
+                container.playerController.setPlaybackSpeed(curSpeed)
+            }
+        }
+        container.userDatabase.savePlaybackProgress(
+            bookId = smbBookId,
+            title = smbLocalBook.title,
+            author = smbLocalBook.author,
+            folderPath = smbFolderPath,
+            coverPath = null,
+            chapterIndex = curChapter,
+            positionMs = curPosMs,
+            totalChapters = smbChapters.size,
+        )
+        container.historySyncManager.scheduleAutoPush()
+        // Даём ОС 150 мс на освобождение файлового дескриптора старого локального файла перед удалением
+        delay(150L)
+    }
+
     fun uploadLocalBooksToServer(
         books: List<LocalBook>,
         connectTorrent: Boolean,
@@ -1572,6 +1794,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 connectTorrent = connectTorrent,
                 deleteFromPhone = deleteFromPhone,
                 protectedRoots = protectedRoots,
+                onBeforeDeleteLocal = { uploadedBook, smbBookId, smbFolderPath, smbChapters, resolvedTopicId ->
+                    seamlessSwitchActivePlayerToSmb(
+                        localBook = uploadedBook,
+                        smbBookId = smbBookId,
+                        smbFolderPath = smbFolderPath,
+                        smbChapters = smbChapters,
+                        topicId = resolvedTopicId,
+                    )
+                },
             )
             refreshLibrary()
             refreshPlaybackHistory()
@@ -2648,15 +2879,31 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch { container.settingsRepository.setHomeSyncAutoCheck(enabled) }
     }
 
+    fun setDownloadFolderPath(path: String) {
+        val clean = path.trim()
+        if (clean.isEmpty()) return
+        viewModelScope.launch {
+            container.settingsRepository.setDownloadFolder(clean)
+            _messages.tryEmit("Папка загрузок: $clean")
+        }
+    }
+
     fun setDownloadFolderFromTreeUri(uri: Uri) {
         val resolved = resolvePrimaryStoragePath(uri)
         if (resolved == null) {
             _messages.tryEmit("Выберите папку во внутренней памяти устройства")
             return
         }
+        setDownloadFolderPath(resolved)
+    }
+
+    fun addExtraLibraryFolderPath(path: String) {
+        val clean = path.trim()
+        if (clean.isEmpty()) return
         viewModelScope.launch {
-            container.settingsRepository.setDownloadFolder(resolved)
-            _messages.tryEmit("Папка загрузок: $resolved")
+            container.settingsRepository.addExtraLibraryFolder(clean)
+            refreshLibrary()
+            _messages.tryEmit("Папка добавлена: $clean")
         }
     }
 
@@ -2666,11 +2913,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _messages.tryEmit("Не удалось получить путь к папке")
             return
         }
-        viewModelScope.launch {
-            container.settingsRepository.addExtraLibraryFolder(resolved)
-            refreshLibrary()
-            _messages.tryEmit("Папка добавлена: $resolved")
-        }
+        addExtraLibraryFolderPath(resolved)
     }
 
     fun removeExtraLibraryFolder(path: String) {
@@ -2930,6 +3173,80 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun onAppForegrounded() {
         container.torrentEngine.resumeDhtIfRunning()
+        container.historySyncManager.triggerAutoPullIfDue()
+    }
+
+    fun getHistorySyncPassword(): String = container.settingsRepository.getHistorySyncPassword()
+
+    fun saveHistorySyncConfig(
+        enabled: Boolean,
+        primaryUnc: String,
+        secondaryUnc: String,
+        username: String,
+        password: String,
+        anonymous: Boolean,
+    ) {
+        viewModelScope.launch {
+            container.settingsRepository.saveHistorySyncConfig(
+                enabled = enabled,
+                primaryUnc = primaryUnc,
+                secondaryUnc = secondaryUnc,
+                username = username,
+                password = password,
+                anonymous = anonymous,
+            )
+            _messages.tryEmit(
+                if (enabled) "Автосинхронизация истории сохранена" else "Автосинхронизация истории отключена",
+            )
+            if (enabled) {
+                container.historySyncManager.syncNow(pushLocal = true, pullRemote = true, forceHostProbe = true)
+            }
+        }
+    }
+
+    fun testHistorySyncFolder(
+        primaryUnc: String,
+        secondaryUnc: String,
+        username: String,
+        password: String,
+        anonymous: Boolean,
+        onResult: (Boolean, String) -> Unit,
+    ) {
+        viewModelScope.launch {
+            val res = container.historySyncManager.testSyncFolder(
+                primaryUnc = primaryUnc,
+                secondaryUnc = secondaryUnc,
+                username = username,
+                password = password,
+                anonymous = anonymous,
+            )
+            if (res.isSuccess) {
+                onResult(true, res.getOrDefault("Папка доступна"))
+            } else {
+                onResult(false, res.exceptionOrNull()?.message ?: "Папка недоступна")
+            }
+        }
+    }
+
+    fun syncHistoryNow() {
+        viewModelScope.launch {
+            val res = container.historySyncManager.syncNow(
+                pushLocal = true,
+                pullRemote = true,
+                forceHostProbe = true,
+            )
+            if (res.isSuccess) {
+                val r = res.getOrThrow()
+                val note = if (r.pulledPositions > 0 || r.pulledRatings > 0) {
+                    " (обновлено: поз. ${r.pulledPositions}, оц. ${r.pulledRatings})"
+                } else {
+                    ""
+                }
+                _messages.tryEmit("История синхронизирована (${r.hostLabel})$note")
+            } else {
+                _messages.tryEmit(res.exceptionOrNull()?.message ?: "Ошибка синхронизации истории")
+            }
+        }
     }
 
     fun setTorrentSeedingMode(mode: TorrentSeedingMode) {
@@ -4172,6 +4489,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun resolvePrimaryStoragePath(treeUri: Uri): String? {
         val docId = runCatching { DocumentsContract.getTreeDocumentId(treeUri) }.getOrNull() ?: return null
+        val directFile = File(docId)
+        if (directFile.isAbsolute || docId.startsWith("\\\\")) {
+            return directFile.absolutePath
+        }
         val parts = docId.split(":", limit = 2)
         if (parts.isEmpty()) return null
         val volume = parts[0]

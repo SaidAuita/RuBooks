@@ -16,7 +16,7 @@ from io import BytesIO
 from pathlib import Path
 from PIL import Image
 
-SRC_DIR_DEFAULT = Path(r"w:\_CODE_BIG\Audiobook_base\catalog")
+SRC_DIR_DEFAULT = Path(r"Z:\_CODE_BIG\Audiobook_base\catalog")
 if not ((SRC_DIR_DEFAULT / "rubooks_catalog.db").is_file() or (SRC_DIR_DEFAULT / "jabook_catalog.db").is_file()):
     SRC_DIR_DEFAULT = Path(__file__).resolve().parent.parent / "catalog"
 if not ((SRC_DIR_DEFAULT / "rubooks_catalog.db").is_file() or (SRC_DIR_DEFAULT / "jabook_catalog.db").is_file()):

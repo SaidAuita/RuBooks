@@ -193,7 +193,30 @@ data class AppSettings(
     val devApkSmbUnc: String = "",
     val devApkSmbUsername: String = "",
     val devApkSmbAnonymous: Boolean = false,
+    val historySyncEnabled: Boolean = false,
+    val historySyncPrimaryUnc: String = "",
+    val historySyncSecondaryUnc: String = "",
+    val historySyncUsername: String = "",
+    val historySyncAnonymous: Boolean = true,
+    val historySyncDeviceId: String = "",
 ) {
+    fun toHistorySyncSmbConfigs(password: String): List<SmbWatchConfig> =
+        listOf(historySyncPrimaryUnc, historySyncSecondaryUnc)
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .distinct()
+            .mapNotNull { unc ->
+                val parsed = SmbWatchConfig.parsePath(unc) ?: return@mapNotNull null
+                SmbWatchConfig(
+                    host = parsed.first,
+                    share = parsed.second,
+                    subPath = parsed.third,
+                    username = historySyncUsername.trim(),
+                    password = password,
+                    anonymous = historySyncAnonymous,
+                ).takeIf { it.isValid }
+            }
+
     fun toDevApkSmbConfig(password: String): SmbWatchConfig? {
         val parsed = SmbWatchConfig.parsePath(devApkSmbUnc) ?: return null
         return SmbWatchConfig(
@@ -545,6 +568,12 @@ data class SettingsBackup(
     val devApkSmbUsername: String = "",
     val devApkSmbPassword: String = "",
     val devApkSmbAnonymous: Boolean = false,
+    val historySyncEnabled: Boolean = false,
+    val historySyncPrimaryUnc: String = "",
+    val historySyncSecondaryUnc: String = "",
+    val historySyncUsername: String = "",
+    val historySyncPassword: String = "",
+    val historySyncAnonymous: Boolean = true,
 )
 
 data class SettingsImportSummary(
@@ -645,6 +674,12 @@ class SettingsRepository internal constructor(
         val DEV_APK_SMB_UNC = stringPreferencesKey("dev_apk_smb_unc")
         val DEV_APK_SMB_USERNAME = stringPreferencesKey("dev_apk_smb_username")
         val DEV_APK_SMB_ANONYMOUS = booleanPreferencesKey("dev_apk_smb_anonymous")
+        val HISTORY_SYNC_ENABLED = booleanPreferencesKey("history_sync_enabled")
+        val HISTORY_SYNC_PRIMARY_UNC = stringPreferencesKey("history_sync_primary_unc")
+        val HISTORY_SYNC_SECONDARY_UNC = stringPreferencesKey("history_sync_secondary_unc")
+        val HISTORY_SYNC_USERNAME = stringPreferencesKey("history_sync_username")
+        val HISTORY_SYNC_ANONYMOUS = booleanPreferencesKey("history_sync_anonymous")
+        val HISTORY_SYNC_DEVICE_ID = stringPreferencesKey("history_sync_device_id")
 
         val LEGACY_DETECTION_KEYS = listOf(
             DOWNLOAD_FOLDER,
@@ -876,6 +911,12 @@ class SettingsRepository internal constructor(
             devApkSmbUnc = prefs[Keys.DEV_APK_SMB_UNC] ?: "",
             devApkSmbUsername = prefs[Keys.DEV_APK_SMB_USERNAME] ?: "",
             devApkSmbAnonymous = prefs[Keys.DEV_APK_SMB_ANONYMOUS] ?: false,
+            historySyncEnabled = prefs[Keys.HISTORY_SYNC_ENABLED] ?: false,
+            historySyncPrimaryUnc = prefs[Keys.HISTORY_SYNC_PRIMARY_UNC] ?: "",
+            historySyncSecondaryUnc = prefs[Keys.HISTORY_SYNC_SECONDARY_UNC] ?: "",
+            historySyncUsername = prefs[Keys.HISTORY_SYNC_USERNAME] ?: "",
+            historySyncAnonymous = prefs[Keys.HISTORY_SYNC_ANONYMOUS] ?: true,
+            historySyncDeviceId = prefs[Keys.HISTORY_SYNC_DEVICE_ID] ?: "",
         )
     }
 
@@ -1817,6 +1858,12 @@ class SettingsRepository internal constructor(
             devApkSmbUsername = snap.devApkSmbUsername,
             devApkSmbPassword = getDeveloperApkSmbPassword(),
             devApkSmbAnonymous = snap.devApkSmbAnonymous,
+            historySyncEnabled = snap.historySyncEnabled,
+            historySyncPrimaryUnc = snap.historySyncPrimaryUnc,
+            historySyncSecondaryUnc = snap.historySyncSecondaryUnc,
+            historySyncUsername = snap.historySyncUsername,
+            historySyncPassword = getHistorySyncPassword(),
+            historySyncAnonymous = snap.historySyncAnonymous,
         )
         return backupJson.encodeToString(backup)
     }
@@ -2025,6 +2072,13 @@ class SettingsRepository internal constructor(
                 prefs[Keys.DEV_APK_SMB_UNC] = backup.devApkSmbUnc.trim()
                 prefs[Keys.DEV_APK_SMB_USERNAME] = backup.devApkSmbUsername.trim()
                 prefs[Keys.DEV_APK_SMB_ANONYMOUS] = backup.devApkSmbAnonymous
+                if (backup.historySyncPrimaryUnc.isNotBlank() || backup.historySyncSecondaryUnc.isNotBlank() || backup.historySyncEnabled) {
+                    prefs[Keys.HISTORY_SYNC_ENABLED] = backup.historySyncEnabled
+                    prefs[Keys.HISTORY_SYNC_PRIMARY_UNC] = backup.historySyncPrimaryUnc.trim()
+                    prefs[Keys.HISTORY_SYNC_SECONDARY_UNC] = backup.historySyncSecondaryUnc.trim()
+                    prefs[Keys.HISTORY_SYNC_USERNAME] = backup.historySyncUsername.trim()
+                    prefs[Keys.HISTORY_SYNC_ANONYMOUS] = backup.historySyncAnonymous
+                }
                 prefs[Keys.LEGACY_MIGRATED] = true
                 if (backup.onboardingCompleted || importedProfiles.isNotEmpty() || importedLibraries.isNotEmpty() || backup.downloadFolderPath.isNotBlank()) {
                     prefs[Keys.ONBOARDING_COMPLETED] = true
@@ -2032,6 +2086,9 @@ class SettingsRepository internal constructor(
                 }
             }
 
+            if (backup.historySyncPassword.isNotEmpty()) {
+                secretStore.setPassword(HISTORY_SYNC_SMB_SECRET_ID, backup.historySyncPassword)
+            }
             val remappedHistory = backup.playbackHistory
                 .filter { it.bookId.isNotBlank() }
                 .map { entry ->
@@ -2088,6 +2145,49 @@ class SettingsRepository internal constructor(
 
     fun getDeveloperApkSmbPassword(): String = secretStore.getPassword(DEV_APK_SMB_SECRET_ID)
 
+    suspend fun saveHistorySyncConfig(
+        enabled: Boolean,
+        primaryUnc: String,
+        secondaryUnc: String,
+        username: String,
+        password: String,
+        anonymous: Boolean,
+    ) {
+        ensureInitialized()
+        if (password.isNotEmpty()) {
+            secretStore.setPassword(HISTORY_SYNC_SMB_SECRET_ID, password)
+        } else if (anonymous) {
+            secretStore.deletePassword(HISTORY_SYNC_SMB_SECRET_ID)
+        }
+        store.edit { prefs ->
+            prefs[Keys.HISTORY_SYNC_ENABLED] = enabled
+            prefs[Keys.HISTORY_SYNC_PRIMARY_UNC] = primaryUnc.trim()
+            prefs[Keys.HISTORY_SYNC_SECONDARY_UNC] = secondaryUnc.trim()
+            prefs[Keys.HISTORY_SYNC_USERNAME] = username.trim()
+            prefs[Keys.HISTORY_SYNC_ANONYMOUS] = anonymous
+        }
+    }
+
+    fun getHistorySyncPassword(): String = secretStore.getPassword(HISTORY_SYNC_SMB_SECRET_ID)
+
+    suspend fun getOrCreateHistorySyncDeviceId(): String {
+        ensureInitialized()
+        val existing = getSnapshot().historySyncDeviceId.trim()
+        if (existing.isNotEmpty()) return existing
+        val osName = System.getProperty("os.name").orEmpty().lowercase()
+        val prefix = if (osName.contains("win")) "win" else "android"
+        val hostPart = runCatching {
+            java.net.InetAddress.getLocalHost().hostName
+                .lowercase()
+                .replace(Regex("[^a-z0-9]"), "")
+                .take(10)
+        }.getOrDefault("")
+        val suffix = UUID.randomUUID().toString().replace("-", "").take(6)
+        val generated = listOf(prefix, hostPart, suffix).filter { it.isNotBlank() }.joinToString("_")
+        store.edit { it[Keys.HISTORY_SYNC_DEVICE_ID] = generated }
+        return generated
+    }
+
     suspend fun resolveDeveloperApkSmbConfig(): SmbWatchConfig? {
         val snap = getSnapshot()
         if (!snap.developerModeEnabled || !snap.devApkUseSmb) return null
@@ -2103,6 +2203,7 @@ class SettingsRepository internal constructor(
 
     companion object {
         private const val DEV_APK_SMB_SECRET_ID = "dev_apk_smb"
+        private const val HISTORY_SYNC_SMB_SECRET_ID = "history_sync_smb"
 
         internal fun remapHistoryBookId(bookId: String, libIdRemap: Map<String, String>): String {
             if (!bookId.startsWith("smb:") || libIdRemap.isEmpty()) return bookId

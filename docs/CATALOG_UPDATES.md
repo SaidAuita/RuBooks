@@ -38,7 +38,7 @@
 
 ## 3. Автономная папка парсера (`Audiobook_base`) и миграция из `jabook`
 
-Скрипт `scripts\setup_audiobook_base.ps1` переносит из `c:\_CODE\Android\jabook` в **`w:\_CODE_BIG\Audiobook_base`** только нужные для парсера файлы (без Android `src\build` ~1.8 ГБ и старых ZIP-архивов `exports/` ~6.4 ГБ):
+Скрипт `scripts\setup_audiobook_base.ps1` переносит из `c:\_CODE\Android\jabook` в **`Z:\_CODE_BIG\Audiobook_base`** только нужные для парсера файлы (без Android `src\build` ~1.8 ГБ и старых ZIP-архивов `exports/` ~6.4 ГБ):
 
 - `src\rutracker_parser\` (~0.5 МБ)
 - `chrome_extension\` (< 0.1 МБ)
@@ -47,7 +47,7 @@
 - `Publish_Monthly_Update.bat` (публикует дельты сразу в GitHub `UPDATES` и Hugging Face `updates/`)
 - `Publish_BASE_Both.bat` (при необходимости полностью пересобирает и выгружает `BASE` на GitHub и Hugging Face `base/`)
 - `catalog\rubooks_catalog.db` (~578 МБ) + `catalog\chrome_profile\` (~27 МБ) + `catalog\export_watermark.db`
-- *(опционально `-IncludeRawCovers`)* `catalog\covers\` (~5.8 ГБ; на `w:\_CODE_BIG\Audiobook_base` свободно более 1 ТБ, копируются все исходники обложек).
+- *(опционально `-IncludeRawCovers`)* `catalog\covers\` (~5.8 ГБ; на `Z:\_CODE_BIG\Audiobook_base` копируются все исходники обложек).
 
 ### Ежемесячный цикл после переезда
 

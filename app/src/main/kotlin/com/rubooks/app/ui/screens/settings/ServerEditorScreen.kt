@@ -2,7 +2,7 @@ package com.rubooks.app.ui.screens.settings
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.isSystemInDarkTheme
+import com.rubooks.app.ui.theme.isAppDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -525,7 +525,7 @@ private fun SinglePathVerificationCard(
     isTesting: Boolean,
     message: String,
 ) {
-    val isDark = isSystemInDarkTheme()
+    val isDark = isAppDarkTheme()
     val bg = when (ok) {
         true -> if (isDark) Color(0xFF143120) else Color(0xFFE8F5E9)
         false -> MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.7f)

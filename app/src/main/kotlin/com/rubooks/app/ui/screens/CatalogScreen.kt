@@ -6,7 +6,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.isSystemInDarkTheme
+import com.rubooks.app.ui.theme.isAppDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -481,7 +481,7 @@ fun CatalogScreen(
         }
 
         if (stats.dbPath == null && isCatalogInitializing && !downloadState.isDownloading) {
-            val isDark = isSystemInDarkTheme()
+            val isDark = isAppDarkTheme()
             val greenBg = if (isDark) Color(0xFF132E22) else Color(0xFFEAF7EE)
             val greenFg = if (isDark) Color(0xFF81C784) else Color(0xFF1B5E20)
             val greenBody = if (isDark) Color(0xFFC8E6C9) else Color(0xFF234D2C)
@@ -1216,7 +1216,7 @@ fun BookDetailSheet(
                     }
                 }
             } else if (book.hasMagnet) {
-                val isDark = isSystemInDarkTheme()
+                val isDark = isAppDarkTheme()
                 val sentGreenBg = if (isDark) Color(0xFF132E22) else Color(0xFFDFF5E3)
                 val sentGreenFg = if (isDark) Color(0xFF81C784) else Color(0xFF1B5E20)
                 val sentGreenBorder = if (isDark) Color(0xFF2E6F4E) else Color(0xFF81C784)
@@ -2066,7 +2066,6 @@ private fun CategoryPickerDialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(
             usePlatformDefaultWidth = false,
-            decorFitsSystemWindows = false,
         ),
     ) {
         Box(

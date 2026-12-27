@@ -6,7 +6,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.isSystemInDarkTheme
+import com.rubooks.app.ui.theme.isAppDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -518,7 +518,7 @@ fun LibraryScreen(
             }
 
             if (books.isEmpty() && isBusyLoading) {
-                val isDark = isSystemInDarkTheme()
+                val isDark = isAppDarkTheme()
                 val greenBg = if (isDark) Color(0xFF132E22) else Color(0xFFEAF7EE)
                 val greenFg = if (isDark) Color(0xFF81C784) else Color(0xFF1B5E20)
                 val greenBody = if (isDark) Color(0xFFC8E6C9) else Color(0xFF234D2C)
@@ -1368,7 +1368,7 @@ private fun LocalBookCard(
                             )
                         }
                         val isStarted = book.lastPositionMs > 0L || book.lastChapterIndex > 0
-                        val startedGreen = if (isSystemInDarkTheme()) Color(0xFF81C784) else Color(0xFF2E7D32)
+                        val startedGreen = if (isAppDarkTheme()) Color(0xFF81C784) else Color(0xFF2E7D32)
                         val posText = if (isStarted) {
                             "Глава ${book.lastChapterIndex + 1}/${book.totalChapters} • ${formatDurationMs(book.lastPositionMs)}"
                         } else {

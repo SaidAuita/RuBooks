@@ -98,6 +98,13 @@ class BookToServerUploader(
         connectTorrent: Boolean,
         deleteFromPhone: Boolean,
         protectedRoots: Set<String> = emptySet(),
+        onBeforeDeleteLocal: (suspend (
+            book: LocalBook,
+            smbBookId: String,
+            smbFolderPath: String,
+            smbChapters: List<com.rubooks.app.data.model.LocalChapter>,
+            topicId: String?,
+        ) -> Unit)? = null,
     ): List<BookUploadItemResult> = withContext(Dispatchers.IO) {
         if (books.isEmpty()) return@withContext emptyList()
         val results = ArrayList<BookUploadItemResult>(books.size)
@@ -118,6 +125,7 @@ class BookToServerUploader(
                     connectTorrent = connectTorrent,
                     deleteFromPhone = deleteFromPhone,
                     protectedRoots = protectedRoots,
+                    onBeforeDeleteLocal = onBeforeDeleteLocal,
                 )
                 results += res
             }
@@ -134,6 +142,13 @@ class BookToServerUploader(
         connectTorrent: Boolean,
         deleteFromPhone: Boolean,
         protectedRoots: Set<String>,
+        onBeforeDeleteLocal: (suspend (
+            book: LocalBook,
+            smbBookId: String,
+            smbFolderPath: String,
+            smbChapters: List<com.rubooks.app.data.model.LocalChapter>,
+            topicId: String?,
+        ) -> Unit)?,
     ): BookUploadItemResult {
         return runCatching {
             val localDir = File(book.folderPath)
@@ -218,6 +233,7 @@ class BookToServerUploader(
                     deleteFromPhone = deleteFromPhone,
                     savedMatchSavePath = savedMatch?.savePath,
                     protectedRoots = protectedRoots,
+                    onBeforeDeleteLocal = onBeforeDeleteLocal,
                 )
             } else {
                 uploadToLegacySmbServer(
@@ -235,6 +251,7 @@ class BookToServerUploader(
                     deleteFromPhone = deleteFromPhone,
                     savedMatchSavePath = savedMatch?.savePath,
                     protectedRoots = protectedRoots,
+                    onBeforeDeleteLocal = onBeforeDeleteLocal,
                 )
             }
         }.getOrElse { err ->
@@ -264,6 +281,13 @@ class BookToServerUploader(
         deleteFromPhone: Boolean,
         savedMatchSavePath: String?,
         protectedRoots: Set<String>,
+        onBeforeDeleteLocal: (suspend (
+            book: LocalBook,
+            smbBookId: String,
+            smbFolderPath: String,
+            smbChapters: List<com.rubooks.app.data.model.LocalChapter>,
+            topicId: String?,
+        ) -> Unit)? = null,
     ): BookUploadItemResult {
         val settings = settingsRepository.getSnapshot()
         val profile = settings.activeManagedServer
@@ -558,6 +582,17 @@ class BookToServerUploader(
             fallbackTotalChapters = book.chapters.size,
         )
 
+        val smbChapters = buildUploadedSmbChapters(plan.specs, sourceId = profile.id)
+        runCatching {
+            onBeforeDeleteLocal?.invoke(
+                book,
+                newBookId,
+                actualSmbBookDir,
+                smbChapters,
+                topicId ?: catalogBook?.topicId,
+            )
+        }
+
         val deleteOutcome = if (deleteFromPhone) {
             deleteLocalCopySafely(book, localDir, savedMatchSavePath, finalHash, protectedRoots)
         } else {
@@ -604,6 +639,13 @@ class BookToServerUploader(
         deleteFromPhone: Boolean,
         savedMatchSavePath: String?,
         protectedRoots: Set<String>,
+        onBeforeDeleteLocal: (suspend (
+            book: LocalBook,
+            smbBookId: String,
+            smbFolderPath: String,
+            smbChapters: List<com.rubooks.app.data.model.LocalChapter>,
+            topicId: String?,
+        ) -> Unit)? = null,
     ): BookUploadItemResult {
         val settings = settingsRepository.getSnapshot()
         val completedCfg = settings.toCompletedSmbConfig()
@@ -712,6 +754,16 @@ class BookToServerUploader(
         )
 
         val finalHash = (torrentStructure?.infoHash ?: hashHint).lowercase()
+        val smbChapters = buildUploadedSmbChapters(plan.specs, sourceId = null)
+        runCatching {
+            onBeforeDeleteLocal?.invoke(
+                book,
+                newBookId,
+                actualSmbBookDir,
+                smbChapters,
+                topicId ?: catalogBook?.topicId,
+            )
+        }
         val deleteOutcome = if (deleteFromPhone) {
             deleteLocalCopySafely(book, localDir, savedMatchSavePath, finalHash, protectedRoots)
         } else {
@@ -727,6 +779,29 @@ class BookToServerUploader(
             errorMessage = connectErrNote,
             pendingDeleteTarget = deleteOutcome.pendingTarget,
         )
+    }
+
+    private fun buildUploadedSmbChapters(
+        specs: List<SmbUploadFileSpec>,
+        sourceId: String?,
+    ): List<com.rubooks.app.data.model.LocalChapter> {
+        return specs
+            .filter { AudioFileFormats.isAudioFile(it.localFile.name) }
+            .sortedWith { a, b -> AudioFileFormats.naturalCompare(a.remoteRelativePath, b.remoteRelativePath) }
+            .mapIndexed { idx, spec ->
+                val uri = com.rubooks.app.data.torrent.SmbStreamUri.buildString(
+                    relativePath = spec.remoteRelativePath,
+                    fileName = spec.localFile.name,
+                    sizeBytes = spec.localFile.length(),
+                    sourceId = sourceId,
+                )
+                com.rubooks.app.data.model.LocalChapter(
+                    index = idx,
+                    title = spec.localFile.nameWithoutExtension,
+                    filePath = uri,
+                    sizeBytes = spec.localFile.length(),
+                )
+            }
     }
 
     private suspend fun deleteLocalCopySafely(

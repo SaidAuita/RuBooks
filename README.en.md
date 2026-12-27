@@ -6,7 +6,7 @@
 
 [Русский](README.md) | **English**
 
-An Android application (Android 11+) for searching, downloading, and listening to audiobooks featuring an offline catalog database, an embedded streaming torrent engine, a full-screen audio player, multi-server torrent routing, and read-only SMB network libraries ("Shelves").
+A cross-platform **Android 11+** & **Windows 11 (x64)** application for searching, downloading, and listening to audiobooks featuring an offline catalog database, an embedded streaming torrent engine, a full-screen audio player, automatic cross-device playback history sync, multi-server torrent routing, and read-only SMB network libraries ("Shelves").
 
 > [!NOTE]
 > The offline catalog base `BASE` ([`rubooks_catalog.db`](https://github.com/SaidAuita/RuBooks/releases/tag/BASE), **104,330** entries / **104,264** cards / **103,615** with `magnet` links, `~289 MiB`) and **76,818** covers (`covers.db` 240 px `~277 MiB` / `covers_400q25.db` HiRes 400 px `~753 MiB`) receive incremental updates from [**`UPDATES`**](https://github.com/SaidAuita/RuBooks/releases/tag/UPDATES) directly inside the app. The **Catalog** header shows the real total record count in your local DB (by default ~715 older topics without a `magnet` link are filtered out). The app also works completely standalone without any remote server.
@@ -43,6 +43,9 @@ An Android application (Android 11+) for searching, downloading, and listening t
     <td align="center"><img src="docs/screenshots/19_book_ratings_catalog.png" width="210" alt="Star ratings below covers"/><br/><sub><b>Star Ratings Below Covers</b></sub></td>
     <td align="center"><img src="docs/screenshots/20_book_ratings_settings.png" width="210" alt="Book ratings & LLM export"/><br/><sub><b>Ratings & LLM Taste Export</b></sub></td>
   </tr>
+  <tr>
+    <td align="center" colspan="4"><img src="docs/screenshots/21_windows11_player.png" width="380" alt="RuBooks on Windows 11"/><br/><sub><b>Native Windows 11 (x64) Desktop Edition</b></sub></td>
+  </tr>
 </table>
 
 ---
@@ -59,6 +62,29 @@ To avoid typing IP addresses, UNC paths, and templates on a phone keyboard:
 4. On the phone, open **Settings → General Settings → Import JSON**.
 
 ---
+
+## Windows 11 (x64) Desktop Edition
+
+A native **Kotlin / Compose Desktop** application with 1-to-1 feature parity with the Android app (bundled runtime — no separate Java installation required):
+
+* **Release packages on [GitHub Releases](https://github.com/SaidAuita/RuBooks/releases/latest)**:
+  * **`RuBooks-v*-Win11-Portable.zip`** — portable archive storing settings, databases, and cache in `.\data\` next to `RuBooks.exe`;
+  * **`RuBooks-v*-Win11-Setup.exe`** & **`RuBooks-v*-Win11.msi`** — Windows 11 installers with directory picker and shortcuts (`%LOCALAPPDATA%\RuBooks`).
+* **Hybrid Windows 11 Audio Engine**: hardware-accelerated `MP3 / M4B / M4A / AAC / WAV` via Windows Media Foundation, direct `Opus / Ogg / FLAC` decoding with pitch-preserving speech speed (`0.5x–3.0x`), and local HTTP Range SMB streaming.
+* **Built-in Torrent Engine (`libtorrent4j-windows`)** + **qBittorrent / Synology** server control and native Windows SMB3 SSPI share access.
+* **Windows 11 Integration**: DWM dark title bar & rounded corners, adaptive wide-screen navigation rail, system tray background mode, DPAPI password protection, and **global wireless headphone / media key support** (`Play/Pause`, `Stop`, `Next/Prev` even when minimized to tray).
+* **Shared JSON Profile with Android**: full two-way compatibility for servers, folders, ratings, and playback history.
+
+---
+
+## What's New (v1.92 → v1.94)
+
+* **Native Windows 11 Desktop Edition, Auto History Sync & Seamless Server Handoff (`v1.93–v1.94`)**:
+  * **Windows 11 x64 Release** (`Portable.zip`, `Setup.exe`, `.msi`): full Schema v2 catalog/covers support, embedded torrent engine, hybrid audio player, system tray, and global Bluetooth headphone media keys (`Play/Pause/Stop/Next/Prev`);
+  * **Automatic Cross-Device History & Ratings Sync (SMB)**: configure primary and fallback SMB sync folders (e.g. Work & Home) in **Settings → Playback History**; pausing playback or exiting automatically writes a conflict-free per-device state file (`state_<device>.json`), and launching on another device merges newer positions and `1–5★` ratings automatically;
+  * **Upload / Send to Server directly from Downloads**: added a **Send to Server** button on local torrent cards (dispatch full torrent to server for partial previews, or upload completed files with rehash);
+  * **Seamless Live Player Handoff to SMB**: when uploading a currently playing book to the server, the player automatically switches to the server SMB stream at the exact chapter, second, and speed while releasing the local file lock before cleanup;
+  * **Dark Theme Card Contrast Fix**: all status cards now follow the active app theme (`isAppDarkTheme()`) consistently across Windows 11 and Android.
 
 ## What's New (v1.84 → v1.91)
 

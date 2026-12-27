@@ -614,9 +614,11 @@ class UserDatabase(context: Context) : SQLiteOpenHelper(context, "rubooks_user.d
         chapterIndex: Int,
         positionMs: Long,
         totalChapters: Int,
+        updatedAtMs: Long = System.currentTimeMillis(),
+        checkpointSource: String = "auto",
     ) = withContext(Dispatchers.IO) {
         val db = writableDatabase
-        val nowMs = System.currentTimeMillis()
+        val nowMs = updatedAtMs.takeIf { it > 0L } ?: System.currentTimeMillis()
         // Сохраняем предыдущую позицию в историю чекпоинтов при заметном скачке (смена главы или перемотка > 90с)
         readSingleProgressLocked(db, bookId)?.let { prev ->
             if (PlaybackProgressMigrationHelper.isSignificantPositionJump(
@@ -632,7 +634,7 @@ class UserDatabase(context: Context) : SQLiteOpenHelper(context, "rubooks_user.d
                     chapterIndex = prev.lastChapterIndex,
                     positionMs = prev.lastPositionMs,
                     totalChapters = if (prev.totalChapters > 0) prev.totalChapters else totalChapters,
-                    source = "auto",
+                    source = checkpointSource,
                     createdAtMs = prev.updatedAtMs.takeIf { it > 0L } ?: nowMs,
                 )
             }

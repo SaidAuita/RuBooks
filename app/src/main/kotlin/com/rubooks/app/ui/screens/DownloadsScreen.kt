@@ -4,7 +4,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.isSystemInDarkTheme
+import com.rubooks.app.ui.theme.isAppDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -20,6 +20,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.CloudUpload
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Edit
@@ -33,11 +34,13 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -133,6 +136,9 @@ fun DownloadsScreen(
     onEnsureManifest: (String) -> Unit = {},
     onDelete: (String, Boolean) -> Unit,
     onPlayReady: (TorrentDownloadItem) -> Unit,
+    canUploadToServer: Boolean = false,
+    uploadTargetLabel: String = "",
+    onSendTorrentToServer: (item: TorrentDownloadItem, uploadLocalFiles: Boolean, connectTorrent: Boolean, deleteLocal: Boolean) -> Unit = { _, _, _, _ -> },
     onRefreshHomeServer: (forceFullScan: Boolean) -> Unit,
     onCopyRemoteBook: (RemoteServerBook) -> Unit,
     onPlayRemoteBook: (RemoteServerBook) -> Unit,
@@ -146,6 +152,10 @@ fun DownloadsScreen(
     var showPhoneTorrents by rememberSaveable { mutableStateOf(true) }
     var showAllServerBooks by remember(remoteServerBooks.size) { mutableStateOf(true) }
     var pendingDeleteTorrent by remember { mutableStateOf<TorrentDownloadItem?>(null) }
+    var pendingSendToServerTorrent by remember { mutableStateOf<TorrentDownloadItem?>(null) }
+    var sendToServerUploadFiles by remember { mutableStateOf(false) }
+    var sendToServerConnectTorrent by remember { mutableStateOf(true) }
+    var sendToServerDeleteLocal by remember { mutableStateOf(true) }
     var editingChaptersTorrentHash by remember { mutableStateOf<String?>(null) }
     var currentTreePath by rememberSaveable(smbCompletedUnc) { mutableStateOf("") }
     var batteryBannerDismissed by rememberSaveable { mutableStateOf(false) }
@@ -402,10 +412,18 @@ fun DownloadsScreen(
                         item = item,
                         expandTitlesByDefault = expandTitlesByDefault,
                         listenProgressFraction = listenProgress,
+                        canUploadToServer = canUploadToServer,
                         onPause = { onPause(item.infoHash) },
                         onResume = { onResume(item.infoHash) },
                         onResumeFull = { onResumeFull(item.infoHash) },
                         onEditChapters = { editingChaptersTorrentHash = item.infoHash },
+                        onSendToServer = {
+                            val isFull = (item.progress * 100).toInt() >= 100 && !item.isPartialSelection
+                            sendToServerUploadFiles = isFull
+                            sendToServerConnectTorrent = true
+                            sendToServerDeleteLocal = true
+                            pendingSendToServerTorrent = item
+                        },
                         onDelete = {
                             if (item.state == TorrentStateLabel.COMPLETED || item.state == TorrentStateLabel.SEEDING) {
                                 pendingDeleteTorrent = item
@@ -623,6 +641,132 @@ fun DownloadsScreen(
         }
     }
 
+    pendingSendToServerTorrent?.let { target ->
+        val isFull = (target.progress * 100).toInt() >= 100 && !target.isPartialSelection
+        val hasReadyFiles = target.readyAudioFiles.isNotEmpty()
+        AlertDialog(
+            onDismissRequest = { pendingSendToServerTorrent = null },
+            title = { Text("Перенести на сервер") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = target.title,
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    if (uploadTargetLabel.isNotBlank()) {
+                        Text(
+                            text = "Сервер: $uploadTargetLabel",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                    }
+                    if (!isFull) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { sendToServerUploadFiles = false },
+                        ) {
+                            RadioButton(
+                                selected = !sendToServerUploadFiles,
+                                onClick = { sendToServerUploadFiles = false },
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Отправить раздачу на сервер", style = MaterialTheme.typography.bodyMedium)
+                                Text(
+                                    "Сервер скачает всю книгу целиком по шаблону папок",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                        if (hasReadyFiles) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { sendToServerUploadFiles = true },
+                            ) {
+                                RadioButton(
+                                    selected = sendToServerUploadFiles,
+                                    onClick = { sendToServerUploadFiles = true },
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text("Перенести уже скачанные файлы (${target.readyAudioFiles.size} гл.)", style = MaterialTheme.typography.bodyMedium)
+                                    Text(
+                                        "Скопировать готовые файлы на сервер по SMB",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            }
+                        }
+                    } else {
+                        Text(
+                            text = "Готовые аудиофайлы будут скопированы на сервер по SMB, а позиция прослушивания сохранится.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    if (sendToServerUploadFiles) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { sendToServerConnectTorrent = !sendToServerConnectTorrent },
+                        ) {
+                            Checkbox(
+                                checked = sendToServerConnectTorrent,
+                                onCheckedChange = { sendToServerConnectTorrent = it },
+                            )
+                            Text(
+                                text = "Подключить раздачу (рехеш на сервере без перекачивания)",
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                        }
+                    }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { sendToServerDeleteLocal = !sendToServerDeleteLocal },
+                    ) {
+                        Checkbox(
+                            checked = sendToServerDeleteLocal,
+                            onCheckedChange = { sendToServerDeleteLocal = it },
+                        )
+                        Text(
+                            text = "Удалить с телефона после переноса",
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val item = target
+                        val uploadFiles = sendToServerUploadFiles
+                        val conn = sendToServerConnectTorrent
+                        val del = sendToServerDeleteLocal
+                        pendingSendToServerTorrent = null
+                        onSendTorrentToServer(item, uploadFiles, conn, del)
+                    },
+                ) {
+                    Icon(Icons.Rounded.CloudUpload, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("На сервер")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingSendToServerTorrent = null }) {
+                    Text("Отмена")
+                }
+            },
+        )
+    }
+
     pendingDeleteTorrent?.let { target ->
         AlertDialog(
             onDismissRequest = { pendingDeleteTorrent = null },
@@ -685,7 +829,7 @@ private fun HomeTrackedCard(
     onCancelCopy: () -> Unit = {},
     onRemove: () -> Unit,
 ) {
-    val isDark = isSystemInDarkTheme()
+    val isDark = isAppDarkTheme()
     val isReady = tracked.status == HomeBookStatus.READY_ON_SERVER || remoteMatch != null
     val isCopied = tracked.status == HomeBookStatus.COPIED_TO_PHONE || copyJob?.isFinished == true
     val isHighlighted = isReady || isCopied
@@ -809,7 +953,7 @@ private fun SmbCopyCard(
     onCancel: () -> Unit = {},
     onOpenLibraryTab: () -> Unit,
 ) {
-    val isDark = isSystemInDarkTheme()
+    val isDark = isAppDarkTheme()
     val pct = (job.progress * 100).toInt()
     Card(
         modifier = Modifier.fillMaxWidth(),
@@ -864,10 +1008,12 @@ private fun DownloadCard(
     item: TorrentDownloadItem,
     expandTitlesByDefault: Boolean = false,
     listenProgressFraction: Float = 0f,
+    canUploadToServer: Boolean = false,
     onPause: () -> Unit,
     onResume: () -> Unit,
     onResumeFull: () -> Unit = onResume,
     onEditChapters: () -> Unit = {},
+    onSendToServer: () -> Unit = {},
     onDelete: () -> Unit,
     onPlayReady: () -> Unit,
 ) {
@@ -946,7 +1092,7 @@ private fun DownloadCard(
                 modifier = Modifier.fillMaxWidth(),
             )
 
-            val isDark = isSystemInDarkTheme()
+            val isDark = isAppDarkTheme()
             val listenGreen = if (isDark) Color(0xFF81C784) else Color(0xFF2E7D32)
             val partialWarmYellow = if (isDark) Color(0xFFFFB74D) else Color(0xFFC67C00)
             val isPartialBook = pct < 100 || item.isPartialSelection
@@ -992,6 +1138,15 @@ private fun DownloadCard(
                     if (!showBottomPartialRow && audioCount > 1 && item.state != TorrentStateLabel.COMPLETED && item.state != TorrentStateLabel.SEEDING) {
                         IconButton(onClick = onEditChapters) {
                             Icon(Icons.Rounded.Edit, contentDescription = "Выбрать главы")
+                        }
+                    }
+                    if (canUploadToServer) {
+                        IconButton(onClick = onSendToServer) {
+                            Icon(
+                                imageVector = Icons.Rounded.CloudUpload,
+                                contentDescription = "Перенести на сервер",
+                                tint = MaterialTheme.colorScheme.primary,
+                            )
                         }
                     }
                     IconButton(onClick = onDelete) {

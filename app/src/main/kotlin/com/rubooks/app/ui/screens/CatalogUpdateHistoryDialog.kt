@@ -1,7 +1,7 @@
 package com.rubooks.app.ui.screens
 
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.isSystemInDarkTheme
+import com.rubooks.app.ui.theme.isAppDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -417,7 +417,7 @@ private fun CompactUpdateBookRow(
     book: CatalogBook,
     onClick: () -> Unit,
 ) {
-    val isDark = isSystemInDarkTheme()
+    val isDark = isAppDarkTheme()
     val authorGreen = if (isDark) Color(0xFF81C784) else Color(0xFF2E7D32)
     val mutedColor = MaterialTheme.colorScheme.onSurfaceVariant
 
