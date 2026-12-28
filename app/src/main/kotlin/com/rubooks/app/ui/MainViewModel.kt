@@ -1070,7 +1070,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (appAutoCheckAttemptedThisSession) return
         val snap = container.settingsRepository.getSnapshot()
         val now = System.currentTimeMillis()
-        if (snap.lastAppUpdateCheckMs > 0L && now - snap.lastAppUpdateCheckMs < 24L * 60L * 60L * 1000L) {
+        if (snap.lastAppUpdateCheckMs > 0L && now - snap.lastAppUpdateCheckMs < 2L * 60L * 60L * 1000L) {
             return
         }
         appAutoCheckAttemptedThisSession = true

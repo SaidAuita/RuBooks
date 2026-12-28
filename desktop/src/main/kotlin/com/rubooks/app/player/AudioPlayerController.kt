@@ -91,6 +91,36 @@ object BookProgressHelper {
         return BookProgressStats(percent = pct, estimatedReadMs = estReadMs, estimatedTotalMs = estTotalMs)
     }
 
+    /**
+     * Возвращает пару `(durationMs, isExact)` для отображения времени главы в окне «Выбор главы».
+     * Для активной главы и локальных файлов с прочитанным заголовком — точное время;
+     * для остальных глав (включая SMB) — мгновенная оценка по реальному битрейту активной главы.
+     */
+    fun estimateChapterDurationMs(
+        chapter: LocalChapter,
+        chapterIndex: Int,
+        chapters: List<LocalChapter>,
+        currentIndex: Int,
+        currentDurationMs: Long,
+        exactDurationsMs: Map<Int, Long> = emptyMap(),
+    ): Pair<Long, Boolean> {
+        if (chapterIndex == currentIndex && currentDurationMs > 0L) {
+            return currentDurationMs to true
+        }
+        exactDurationsMs[chapterIndex]?.takeIf { it > 0L }?.let { return it to true }
+        if (chapter.durationMs > 0L) {
+            return chapter.durationMs to true
+        }
+        val activeSize = chapters.getOrNull(currentIndex)?.sizeBytes ?: 0L
+        if (currentDurationMs > 0L && activeSize > 0L && chapter.sizeBytes > 0L) {
+            val est = ((chapter.sizeBytes.toDouble() / activeSize.toDouble()) * currentDurationMs.toDouble())
+                .toLong()
+                .coerceAtLeast(1_000L)
+            return est to false
+        }
+        return 0L to false
+    }
+
     internal fun shouldPersistPeriodically(
         isPlaying: Boolean,
         nowElapsedMs: Long,

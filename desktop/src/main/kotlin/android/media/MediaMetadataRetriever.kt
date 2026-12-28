@@ -27,7 +27,12 @@ class MediaMetadataRetriever {
         val f = currentFile ?: return null
         if (!f.exists() || !f.isFile) return null
         return runCatching {
-            val tag = AudioFileIO.read(f).tag ?: return null
+            val af = AudioFileIO.read(f)
+            if (keyCode == METADATA_KEY_DURATION) {
+                val ms = (af.audioHeader.preciseTrackLength * 1000.0).toLong()
+                return@runCatching if (ms > 0L) ms.toString() else null
+            }
+            val tag = af.tag ?: return@runCatching null
             when (keyCode) {
                 METADATA_KEY_ALBUMARTIST -> tag.getFirst(FieldKey.ALBUM_ARTIST)?.takeIf { it.isNotBlank() }
                 METADATA_KEY_ARTIST -> tag.getFirst(FieldKey.ARTIST)?.takeIf { it.isNotBlank() }
@@ -46,6 +51,7 @@ class MediaMetadataRetriever {
         const val METADATA_KEY_ALBUM = 1
         const val METADATA_KEY_ARTIST = 2
         const val METADATA_KEY_TITLE = 7
+        const val METADATA_KEY_DURATION = 9
         const val METADATA_KEY_ALBUMARTIST = 13
 
         init {

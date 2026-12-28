@@ -1,4 +1,4 @@
-﻿param(
+param(
     [string]$CopyToDir = "Z:\0\RuBooks\releases\windows",
     [switch]$SkipTests
 )

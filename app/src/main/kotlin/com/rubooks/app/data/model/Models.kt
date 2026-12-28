@@ -627,6 +627,7 @@ data class LocalChapter(
     val title: String,
     val filePath: String,
     val sizeBytes: Long,
+    val durationMs: Long = 0L,
 )
 
 data class LocalBook(

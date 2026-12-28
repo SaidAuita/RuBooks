@@ -23,12 +23,14 @@ import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.LibraryBooks
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.SystemUpdateAlt
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
@@ -37,7 +39,9 @@ import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
@@ -65,6 +69,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Notification
 import androidx.compose.ui.window.Tray
 import androidx.compose.ui.window.Window
 import androidx.compose.ui.window.WindowPlacement
@@ -185,8 +190,26 @@ fun main() {
 
         val playerState by viewModel.playerState.collectAsState()
         val downloads by viewModel.downloads.collectAsState()
+        val appUpdateState by viewModel.appUpdateState.collectAsState()
         val activeDownloadsCount = downloads.count {
             it.state == TorrentStateLabel.DOWNLOADING || it.state == TorrentStateLabel.METADATA
+        }
+
+        var lastNotifiedUpdateTag by remember { mutableStateOf<String?>(null) }
+        LaunchedEffect(appUpdateState.hasUpdate, appUpdateState.availableRelease?.tagName) {
+            val rel = appUpdateState.availableRelease
+            if (appUpdateState.hasUpdate && rel != null && lastNotifiedUpdateTag != rel.tagName) {
+                lastNotifiedUpdateTag = rel.tagName
+                runCatching {
+                    trayState.sendNotification(
+                        Notification(
+                            title = "Доступно обновление RuBooks ${rel.tagName}",
+                            message = "Нажмите «Обновить» в окне или в трее — приложение обновится и перезапустится автоматически.",
+                            type = Notification.Type.Info,
+                        ),
+                    )
+                }
+            }
         }
 
         val performCleanExit: () -> Unit = {
@@ -214,11 +237,23 @@ fun main() {
             exitApplication()
         }
 
+        DisposableEffect(Unit) {
+            app.container.appUpdater.onSeamlessRestartRequested = {
+                javax.swing.SwingUtilities.invokeLater { performCleanExit() }
+            }
+            onDispose {
+                app.container.appUpdater.onSeamlessRestartRequested = null
+            }
+        }
+
         Tray(
             icon = iconPainter,
             state = trayState,
             tooltip = buildString {
                 append("RuBooks v${BuildConfig.VERSION_NAME}")
+                if (appUpdateState.hasUpdate && appUpdateState.availableRelease != null) {
+                    append(" • Доступно обновление ${appUpdateState.availableRelease!!.tagName}")
+                }
                 if (playerState.hasActiveBook) {
                     append(" • ")
                     append(if (playerState.isPlaying) "▶ " else "⏸ ")
@@ -232,6 +267,21 @@ fun main() {
                 isWindowVisible = true
             },
             menu = {
+                if (appUpdateState.hasUpdate && appUpdateState.availableRelease != null) {
+                    val rel = appUpdateState.availableRelease!!
+                    Item(
+                        if (appUpdateState.isDownloading) {
+                            "Загрузка обновления ${rel.tagName} (${(appUpdateState.progress * 100f).toInt()}%)..."
+                        } else {
+                            "⬆ Обновить до ${rel.tagName} (автоперезапуск)"
+                        },
+                    ) {
+                        if (!appUpdateState.isDownloading) {
+                            viewModel.downloadAndInstallAppUpdate()
+                        }
+                    }
+                    Separator()
+                }
                 Item("Открыть RuBooks") {
                     isWindowVisible = true
                 }
@@ -644,7 +694,77 @@ private fun RuBooksDesktopRoot(
             return@CompositionLocalProvider
         }
 
-        Row(modifier = Modifier.fillMaxSize()) {
+        var dismissedUpdateTag by remember { mutableStateOf<String?>(null) }
+        val bannerRelease = appUpdateState.availableRelease
+        val showUpdateBanner = (appUpdateState.hasUpdate || appUpdateState.isDownloading) &&
+            bannerRelease != null &&
+            dismissedUpdateTag != bannerRelease.tagName
+
+        Column(modifier = Modifier.fillMaxSize()) {
+            if (showUpdateBanner && bannerRelease != null) {
+                Surface(
+                    color = MaterialTheme.colorScheme.primaryContainer,
+                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(
+                                Icons.Rounded.SystemUpdateAlt,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Spacer(Modifier.width(10.dp))
+                            Text(
+                                text = if (appUpdateState.isDownloading) {
+                                    val pct = (appUpdateState.progress * 100f).toInt().coerceIn(0, 100)
+                                    val speedMb = if (appUpdateState.speedBytesPerSec > 0L) {
+                                        String.format(java.util.Locale.US, " • %.1f МБ/с", appUpdateState.speedBytesPerSec / (1024.0 * 1024.0))
+                                    } else {
+                                        ""
+                                    }
+                                    "Загрузка обновления RuBooks ${bannerRelease.tagName}: $pct%$speedMb"
+                                } else {
+                                    "Доступна новая версия RuBooks ${bannerRelease.tagName} — обновится и перезапустится автоматически"
+                                },
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            if (!appUpdateState.isDownloading) {
+                                TextButton(onClick = { viewModel.downloadAndInstallAppUpdate() }) {
+                                    Text("Обновить сейчас", fontWeight = FontWeight.Bold)
+                                }
+                                IconButton(
+                                    onClick = { dismissedUpdateTag = bannerRelease.tagName },
+                                    modifier = Modifier.size(28.dp),
+                                ) {
+                                    Icon(
+                                        Icons.Rounded.Close,
+                                        contentDescription = "Скрыть",
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                }
+                            }
+                        }
+                        if (appUpdateState.isDownloading) {
+                            LinearProgressIndicator(
+                                progress = { appUpdateState.progress.coerceIn(0f, 1f) },
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
+                    }
+                }
+            }
+
+        Row(modifier = Modifier.weight(1f).fillMaxWidth()) {
             // Боковая панель навигации на широком окне Windows 11
             if (isWideWindow) {
                 NavigationRail(
@@ -1446,6 +1566,7 @@ private fun RuBooksDesktopRoot(
                     }
                 }
             }
+        }
         }
 
         selectedBook?.let { book ->

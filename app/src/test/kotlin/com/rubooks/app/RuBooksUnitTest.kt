@@ -3933,4 +3933,43 @@ class RuBooksUnitTest {
         assertEquals(9_139_598L, top.lastPositionMs)
         assertEquals(1_798_404_387_356L, top.updatedAtMs)
     }
+
+    @Test
+    fun `estimateChapterDurationMs returns exact for active or probed chapters and bitrate estimate for SMB`() {
+        val chapters = listOf(
+            com.rubooks.app.data.model.LocalChapter(0, "Глава 1", "rubooks-smb://1", sizeBytes = 10_000_000L),
+            com.rubooks.app.data.model.LocalChapter(1, "Глава 2", "rubooks-smb://2", sizeBytes = 20_000_000L),
+            com.rubooks.app.data.model.LocalChapter(2, "Глава 3", "/local/ch3.mp3", sizeBytes = 5_000_000L),
+        )
+        val (activeDur, activeExact) = BookProgressHelper.estimateChapterDurationMs(
+            chapter = chapters[1],
+            chapterIndex = 1,
+            chapters = chapters,
+            currentIndex = 1,
+            currentDurationMs = 1_200_000L,
+        )
+        assertEquals(1_200_000L, activeDur)
+        assertTrue(activeExact)
+
+        val (estDur, estExact) = BookProgressHelper.estimateChapterDurationMs(
+            chapter = chapters[0],
+            chapterIndex = 0,
+            chapters = chapters,
+            currentIndex = 1,
+            currentDurationMs = 1_200_000L,
+        )
+        assertEquals(600_000L, estDur)
+        assertFalse(estExact)
+
+        val (probedDur, probedExact) = BookProgressHelper.estimateChapterDurationMs(
+            chapter = chapters[2],
+            chapterIndex = 2,
+            chapters = chapters,
+            currentIndex = 1,
+            currentDurationMs = 1_200_000L,
+            exactDurationsMs = mapOf(2 to 312_000L),
+        )
+        assertEquals(312_000L, probedDur)
+        assertTrue(probedExact)
+    }
 }

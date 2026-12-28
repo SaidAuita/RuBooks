@@ -1,5 +1,6 @@
 package com.rubooks.app.ui.screens
 
+import android.media.MediaMetadataRetriever
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -52,7 +53,9 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -68,12 +71,16 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.rubooks.app.data.model.BookRatingTarget
 import com.rubooks.app.data.model.LocalChapter
+import com.rubooks.app.player.BookProgressHelper
 import com.rubooks.app.player.PlayerUiState
 import com.rubooks.app.ui.components.BookCoverImage
 import com.rubooks.app.ui.components.InteractiveStarRatingRow
 import com.rubooks.app.ui.components.LocalBookRatingsUi
 import com.rubooks.app.ui.components.formatBytes
 import com.rubooks.app.ui.components.formatDurationMs
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.io.File
 
 @Composable
 fun MiniPlayerBar(
@@ -635,6 +642,7 @@ fun FullPlayerSheet(
         FullscreenChapterPickerDialog(
             chapters = state.chapters,
             currentChapterIndex = state.currentChapterIndex,
+            currentChapterDurationMs = state.durationMs,
             onSelect = { idx ->
                 onSelectChapter(idx)
                 showChaptersFullscreen = false
@@ -720,10 +728,63 @@ fun FullPlayerSheet(
 private fun FullscreenChapterPickerDialog(
     chapters: List<LocalChapter>,
     currentChapterIndex: Int,
+    currentChapterDurationMs: Long,
     onSelect: (Int) -> Unit,
     onDismiss: () -> Unit,
 ) {
     val listState = rememberLazyListState(initialFirstVisibleItemIndex = (currentChapterIndex - 2).coerceAtLeast(0))
+    val exactDurations = remember(chapters) { mutableStateMapOf<Int, Long>() }
+
+    // Для локальных аудиофайлов (не SMB) в фоне быстро считываем точные длительности из заголовков
+    LaunchedEffect(chapters) {
+        val localIndices = chapters.indices.filter { idx ->
+            val path = chapters[idx].filePath
+            path.isNotBlank() && !path.contains("://")
+        }
+        if (localIndices.isEmpty()) return@LaunchedEffect
+        withContext(Dispatchers.IO) {
+            val retriever = MediaMetadataRetriever()
+            try {
+                for (idx in localIndices) {
+                    if (chapters[idx].durationMs > 0L) continue
+                    val f = File(chapters[idx].filePath)
+                    if (!f.exists() || !f.isFile) continue
+                    val durMs = runCatching {
+                        retriever.setDataSource(f.absolutePath)
+                        retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+                    }.getOrDefault(0L)
+                    if (durMs > 0L) {
+                        withContext(Dispatchers.Main) {
+                            exactDurations[idx] = durMs
+                        }
+                    }
+                }
+            } finally {
+                runCatching { retriever.release() }
+            }
+        }
+    }
+
+    val totalDurationMs = remember(chapters, currentChapterIndex, currentChapterDurationMs, exactDurations.size) {
+        var sum = 0L
+        var anyKnown = false
+        for (i in chapters.indices) {
+            val (d, _) = BookProgressHelper.estimateChapterDurationMs(
+                chapter = chapters[i],
+                chapterIndex = i,
+                chapters = chapters,
+                currentIndex = currentChapterIndex,
+                currentDurationMs = currentChapterDurationMs,
+                exactDurationsMs = exactDurations,
+            )
+            if (d > 0L) {
+                sum += d
+                anyKnown = true
+            }
+        }
+        if (anyKnown) sum else 0L
+    }
+
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false),
@@ -732,7 +793,14 @@ private fun FullscreenChapterPickerDialog(
             modifier = Modifier.fillMaxSize(),
             topBar = {
                 TopAppBar(
-                    title = { Text("Выбор главы (${chapters.size})") },
+                    title = {
+                        val header = if (totalDurationMs > 0L) {
+                            "Выбор главы (${chapters.size}) • ${formatDurationMs(totalDurationMs)}"
+                        } else {
+                            "Выбор главы (${chapters.size})"
+                        }
+                        Text(header, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    },
                     navigationIcon = {
                         IconButton(onClick = onDismiss) {
                             Icon(Icons.Rounded.Close, contentDescription = "Закрыть")
@@ -750,6 +818,19 @@ private fun FullscreenChapterPickerDialog(
             ) {
                 itemsIndexed(chapters) { idx, ch ->
                     val active = idx == currentChapterIndex
+                    val (durMs, isExact) = BookProgressHelper.estimateChapterDurationMs(
+                        chapter = ch,
+                        chapterIndex = idx,
+                        chapters = chapters,
+                        currentIndex = currentChapterIndex,
+                        currentDurationMs = currentChapterDurationMs,
+                        exactDurationsMs = exactDurations,
+                    )
+                    val trailingText = when {
+                        durMs > 0L && isExact -> formatDurationMs(durMs)
+                        durMs > 0L -> "~${formatDurationMs(durMs)}"
+                        else -> formatBytes(ch.sizeBytes)
+                    }
                     Surface(
                         color = if (active) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f) else Color.Transparent,
                         shape = RoundedCornerShape(10.dp),
@@ -775,9 +856,9 @@ private fun FullscreenChapterPickerDialog(
                             )
                             Spacer(Modifier.width(8.dp))
                             Text(
-                                text = formatBytes(ch.sizeBytes),
+                                text = trailingText,
                                 style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
                     }

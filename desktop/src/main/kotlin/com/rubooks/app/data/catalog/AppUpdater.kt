@@ -29,11 +29,16 @@ sealed interface AppInstallLaunchResult {
 }
 
 /**
- * Windows 11 проверка новых релизов RuBooks на GitHub (.zip / .msi / .exe / .apk) и открытие скачанного релиза.
+ * Windows 11 проверка новых релизов RuBooks на GitHub и бесшовное автообновление (в стиле Telegram Desktop):
+ * - для установленной версии (MSI / Setup) скачивает `.msi`, тихо обновляет поверх (`msiexec /passive /norestart`) и перезапускает `RuBooks.exe`;
+ * - для Portable / локальной папки скачивает `Win11-Portable.zip`, обновляет файлы (сохраняя `data\` и `.portable`) и перезапускает `RuBooks.exe`.
  */
 class AppUpdater(
     private val context: Context,
 ) {
+    @Volatile
+    var onSeamlessRestartRequested: (() -> Unit)? = null
+
     private val json = Json { ignoreUnknownKeys = true }
 
     private val client = OkHttpClient.Builder()
@@ -144,13 +149,24 @@ class AppUpdater(
         if (!apkFile.exists() || apkFile.length() <= 0L) {
             return AppInstallLaunchResult.Failed("Файл обновления не найден")
         }
+        val exeFile = currentExeFile()
+        val ext = apkFile.extension.lowercase()
+        if (exeFile != null && (ext == "msi" || ext == "zip" || ext == "exe")) {
+            return runCatching {
+                launchSeamlessWindowsUpdateScript(
+                    updateFile = apkFile,
+                    currentExe = exeFile,
+                    currentPid = ProcessHandle.current().pid(),
+                )
+                onSeamlessRestartRequested?.invoke()
+                AppInstallLaunchResult.Launched
+            }.getOrElse { err ->
+                AppInstallLaunchResult.Failed(err.message ?: "Не удалось запустить обновление")
+            }
+        }
         return try {
             if (Desktop.isDesktopSupported()) {
-                val target = if (apkFile.extension.equals("msi", true) || apkFile.extension.equals("exe", true)) {
-                    apkFile
-                } else {
-                    apkFile.parentFile ?: apkFile
-                }
+                val target = if (ext == "msi" || ext == "exe") apkFile else (apkFile.parentFile ?: apkFile)
                 Desktop.getDesktop().open(target)
                 AppInstallLaunchResult.Launched
             } else {
@@ -159,6 +175,74 @@ class AppUpdater(
         } catch (t: Throwable) {
             AppInstallLaunchResult.Failed(t.message ?: "Ошибка открытия обновления")
         }
+    }
+
+    private fun launchSeamlessWindowsUpdateScript(
+        updateFile: File,
+        currentExe: File,
+        currentPid: Long,
+    ) {
+        val tempDir = File(System.getProperty("java.io.tmpdir")).apply { mkdirs() }
+        val scriptFile = File(tempDir, "rubooks_seamless_update_${System.currentTimeMillis()}.ps1")
+        val ext = updateFile.extension.lowercase()
+        val escapedUpdate = updateFile.absolutePath.replace("'", "''")
+        val escapedExe = currentExe.absolutePath.replace("'", "''")
+        val escapedAppDir = (currentExe.parentFile?.absolutePath ?: "").replace("'", "''")
+
+        val body = when (ext) {
+            "msi" -> """
+                |${'$'}ErrorActionPreference = 'SilentlyContinue'
+                |try { Wait-Process -Id $currentPid -Timeout 15 } catch {}
+                |Start-Sleep -Milliseconds 600
+                |${'$'}p = Start-Process -FilePath 'msiexec.exe' -ArgumentList '/i "$escapedUpdate" /passive /norestart' -Wait -PassThru
+                |Start-Sleep -Milliseconds 500
+                |if (Test-Path '$escapedExe') {
+                |    Start-Process -FilePath '$escapedExe'
+                |}
+                |Remove-Item -Path '${scriptFile.absolutePath.replace("'", "''")}' -Force -ErrorAction SilentlyContinue
+            """.trimMargin()
+            "zip" -> """
+                |${'$'}ErrorActionPreference = 'SilentlyContinue'
+                |try { Wait-Process -Id $currentPid -Timeout 15 } catch {}
+                |Start-Sleep -Milliseconds 700
+                |${'$'}stage = Join-Path ${'$'}env:TEMP ('rubooks_upd_' + [guid]::NewGuid().ToString('N'))
+                |New-Item -ItemType Directory -Force -Path ${'$'}stage | Out-Null
+                |Expand-Archive -Path '$escapedUpdate' -DestinationPath ${'$'}stage -Force
+                |${'$'}src = if (Test-Path (Join-Path ${'$'}stage 'RuBooks\RuBooks.exe')) { Join-Path ${'$'}stage 'RuBooks' } else { ${'$'}stage }
+                |if (Test-Path (Join-Path ${'$'}src 'RuBooks.exe')) {
+                |    Get-ChildItem -Path '$escapedAppDir' -Force -ErrorAction SilentlyContinue | Where-Object { ${'$'}_.Name -ne 'data' -and ${'$'}_.Name -ne '.portable' } | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
+                |    Copy-Item -Path (Join-Path ${'$'}src '*') -Destination '$escapedAppDir' -Recurse -Force
+                |}
+                |Remove-Item -Path ${'$'}stage -Recurse -Force -ErrorAction SilentlyContinue
+                |Start-Sleep -Milliseconds 400
+                |if (Test-Path '$escapedExe') {
+                |    Start-Process -FilePath '$escapedExe'
+                |}
+                |Remove-Item -Path '${scriptFile.absolutePath.replace("'", "''")}' -Force -ErrorAction SilentlyContinue
+            """.trimMargin()
+            else -> """
+                |${'$'}ErrorActionPreference = 'SilentlyContinue'
+                |try { Wait-Process -Id $currentPid -Timeout 15 } catch {}
+                |Start-Sleep -Milliseconds 600
+                |Start-Process -FilePath '$escapedUpdate' -Wait
+                |if (Test-Path '$escapedExe') {
+                |    Start-Process -FilePath '$escapedExe'
+                |}
+                |Remove-Item -Path '${scriptFile.absolutePath.replace("'", "''")}' -Force -ErrorAction SilentlyContinue
+            """.trimMargin()
+        }
+
+        // UTF-8 with BOM so Windows PowerShell 5.1 parses Cyrillic paths reliably
+        val bom = byteArrayOf(0xEF.toByte(), 0xBB.toByte(), 0xBF.toByte())
+        scriptFile.writeBytes(bom + body.toByteArray(Charsets.UTF_8))
+
+        ProcessBuilder(
+            "powershell.exe",
+            "-NoProfile",
+            "-ExecutionPolicy", "Bypass",
+            "-WindowStyle", "Hidden",
+            "-File", scriptFile.absolutePath,
+        ).start()
     }
 
     private fun fetchText(url: String): String {
@@ -179,26 +263,47 @@ class AppUpdater(
         private const val RELEASES_LIST_API_URL =
             "https://api.github.com/repos/SaidAuita/RuBooks/releases?per_page=10"
 
+        internal fun currentExeFile(): File? {
+            val cmd = runCatching { ProcessHandle.current().info().command().orElse(null) }.getOrNull()
+                ?.takeIf { it.isNotBlank() } ?: return null
+            val f = File(cmd)
+            return if (f.exists() && f.name.equals("RuBooks.exe", ignoreCase = true)) f else null
+        }
+
+        internal fun isPortableOrFolderInstall(): Boolean {
+            if (com.rubooks.app.DesktopPaths.isPortable) return true
+            val exe = currentExeFile() ?: return false
+            val dir = exe.parentFile ?: return false
+            if (File(dir, ".portable").exists()) return true
+            val path = dir.absolutePath.lowercase()
+            val isStandardMsi = path.contains("\\appdata\\local\\") || path.contains("\\program files")
+            return !isStandardMsi
+        }
+
         internal fun parseReleaseObject(obj: JsonObject): RemoteAppReleaseInfo? {
             val tag = obj["tag_name"]?.jsonPrimitive?.content.orEmpty().trim()
             if (tag.isEmpty() || AppVersionComparator.normalizeVersion(tag).isEmpty()) return null
             val assets = obj["assets"]?.jsonArray ?: return null
-            // Предпочитаем Windows-артефакт (.msi / .exe / win*.zip), иначе показываем страницу релиза
-            val winAsset = assets.firstNotNullOfOrNull { el ->
-                val a = el.jsonObject
+            val assetObjs = assets.mapNotNull { runCatching { it.jsonObject }.getOrNull() }
+            val preferZip = isPortableOrFolderInstall()
+
+            val msiAsset = assetObjs.firstOrNull { a ->
+                a["name"]?.jsonPrimitive?.content.orEmpty().endsWith(".msi", true)
+            }
+            val zipAsset = assetObjs.firstOrNull { a ->
                 val name = a["name"]?.jsonPrimitive?.content.orEmpty()
-                if (name.endsWith(".msi", true) ||
-                    name.endsWith(".exe", true) ||
-                    (name.contains("win", true) && name.endsWith(".zip", true))
-                ) {
-                    a
-                } else {
-                    null
-                }
-            } ?: assets.firstNotNullOfOrNull { el ->
-                val a = el.jsonObject
-                val name = a["name"]?.jsonPrimitive?.content.orEmpty()
-                if (name.endsWith(".apk", true)) a else null
+                name.contains("win", true) && name.endsWith(".zip", true)
+            }
+            val exeAsset = assetObjs.firstOrNull { a ->
+                a["name"]?.jsonPrimitive?.content.orEmpty().endsWith(".exe", true)
+            }
+            val apkAsset = assetObjs.firstOrNull { a ->
+                a["name"]?.jsonPrimitive?.content.orEmpty().endsWith(".apk", true)
+            }
+            val winAsset = if (preferZip) {
+                zipAsset ?: msiAsset ?: exeAsset ?: apkAsset
+            } else {
+                msiAsset ?: exeAsset ?: zipAsset ?: apkAsset
             } ?: return null
 
             val url = winAsset["browser_download_url"]?.jsonPrimitive?.content.orEmpty().trim()
