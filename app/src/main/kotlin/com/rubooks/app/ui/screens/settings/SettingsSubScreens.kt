@@ -378,6 +378,24 @@ fun LibrarySettingsSubScreen(
                         val rel = downloadState.availableRelease
                         val selectedRemoteCovers = rel?.coversAssetFor(preferredCoversQuality)
                         val canDownloadSelectedCovers = rel == null || selectedRemoteCovers != null
+                        val needsSelectedCoversRedownload = selectedRemoteCovers != null && (
+                            (preferredCoversQuality == CoversQualityPreset.HIGH_RES && stats.coversMaxPx in 1..359) ||
+                                (preferredCoversQuality == CoversQualityPreset.STANDARD && stats.coversMaxPx >= 360)
+                            )
+                        val hasIncompleteCovers = stats.coversDbCount in 1..999
+                        val wantCovers = settings.showCovers || stats.coversDbCount > 0 || stats.dbPath == null
+                        val needsCoversAction = wantCovers && canDownloadSelectedCovers && (
+                            downloadState.hasCoversUpdate ||
+                                stats.coversDbCount == 0 ||
+                                hasIncompleteCovers ||
+                                needsSelectedCoversRedownload
+                            )
+                        val isCheckedUpToDate = rel != null &&
+                            !downloadState.hasCatalogUpdate &&
+                            !downloadState.hasIncrementalUpdates &&
+                            stats.dbPath != null &&
+                            !needsCoversAction
+
                         if (rel != null && selectedRemoteCovers == null && preferredCoversQuality == CoversQualityPreset.HIGH_RES) {
                             Text(
                                 text = "HiRes (${CoversQualityPreset.HIGH_RES.assetFileName}) ещё не опубликован в релизе ${rel.tagName}. Для проверки выберите «Импорт обложек» ниже.",
@@ -388,17 +406,21 @@ fun LibrarySettingsSubScreen(
 
                         Button(
                             onClick = onSyncAllDatabasesOneClick,
-                            enabled = !downloadState.isCheckingUpdate && !downloadState.isDownloading,
+                            enabled = !downloadState.isCheckingUpdate && !downloadState.isDownloading && !isCheckedUpToDate,
                             colors = ButtonDefaults.buttonColors(containerColor = updateBtnColor, contentColor = Color.White),
                             modifier = Modifier.fillMaxWidth(),
                         ) {
-                            Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Icon(
+                                imageVector = if (isCheckedUpToDate) Icons.Rounded.CheckCircle else Icons.Rounded.Download,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp),
+                            )
                             Spacer(Modifier.width(8.dp))
                             Text(
-                                if (smbActive) {
-                                    "Обновить базы и обложки в 1 клик (SMB)"
-                                } else {
-                                    "Обновить базы и обложки в 1 клик"
+                                when {
+                                    isCheckedUpToDate -> "Базы и обложки актуальны"
+                                    smbActive -> "Обновить базы и обложки в 1 клик (SMB)"
+                                    else -> "Обновить базы и обложки в 1 клик"
                                 },
                             )
                         }
@@ -532,11 +554,6 @@ fun LibrarySettingsSubScreen(
                             }
                         }
 
-                        val needsSelectedCoversRedownload = selectedRemoteCovers != null && (
-                            (preferredCoversQuality == CoversQualityPreset.HIGH_RES && stats.coversMaxPx in 1..359) ||
-                                (preferredCoversQuality == CoversQualityPreset.STANDARD && stats.coversMaxPx >= 360)
-                            )
-                        val hasIncompleteCovers = stats.coversDbCount in 1..999
                         if (canDownloadSelectedCovers && (downloadState.hasCoversUpdate || stats.coversDbCount == 0 || hasIncompleteCovers || needsSelectedCoversRedownload)) {
                             if (downloadState.hasCoversUpdate || hasIncompleteCovers || needsSelectedCoversRedownload) {
                                 Button(
