@@ -65,6 +65,8 @@ class DesktopAudioEngine(
     private val positionMsRef = AtomicLong(0L)
     private val durationMsRef = AtomicLong(0L)
     private val bufferedMsRef = AtomicLong(0L)
+    @Volatile
+    private var pendingPausedSeekMs: Long = -1L
 
     // PCM worker thread state
     private var pcmThread: Thread? = null
@@ -88,7 +90,9 @@ class DesktopAudioEngine(
     ) {
         stopInternal()
         currentPathOrUri = pathOrUri
-        positionMsRef.set(startPositionMs.coerceAtLeast(0L))
+        val safeStart = startPositionMs.coerceAtLeast(0L)
+        positionMsRef.set(safeStart)
+        pendingPausedSeekMs = if (!autoPlay && safeStart > 0L) safeStart else -1L
         durationMsRef.set(0L)
         bufferedMsRef.set(0L)
         isPlayingFlag = false
@@ -130,9 +134,14 @@ class DesktopAudioEngine(
         when (activeBackend) {
             ActiveBackend.JAVAFX -> {
                 val p = fxPlayer ?: return
+                val seekBeforePlay = pendingPausedSeekMs
+                pendingPausedSeekMs = -1L
                 isPlayingFlag = true
                 Platform.runLater {
                     runCatching {
+                        if (seekBeforePlay >= 0L) {
+                            p.seek(Duration.millis(seekBeforePlay.toDouble()))
+                        }
                         p.rate = speedVal.toDouble().coerceIn(0.5, 3.0)
                         p.volume = (volumeVal / 100.0).coerceIn(0.0, 1.0)
                         p.play()
@@ -140,12 +149,18 @@ class DesktopAudioEngine(
                 }
             }
             ActiveBackend.PCM -> {
+                if (pendingPausedSeekMs >= 0L) {
+                    pcmSeekTargetMs.set(pendingPausedSeekMs)
+                    pendingPausedSeekMs = -1L
+                }
                 pcmPaused = false
                 isPlayingFlag = true
             }
             ActiveBackend.NONE -> {
                 if (currentPathOrUri.isNotBlank()) {
-                    loadAndPrepare(currentPathOrUri, positionMsRef.get(), autoPlay = true)
+                    val resumePos = if (pendingPausedSeekMs >= 0L) pendingPausedSeekMs else positionMsRef.get()
+                    pendingPausedSeekMs = -1L
+                    loadAndPrepare(currentPathOrUri, resumePos, autoPlay = true)
                 }
             }
         }
@@ -170,6 +185,9 @@ class DesktopAudioEngine(
         val dur = durationMsRef.get()
         val bounded = if (dur > 0L) clamped.coerceAtMost(dur) else clamped
         positionMsRef.set(bounded)
+        if (!isPlayingFlag) {
+            pendingPausedSeekMs = bounded
+        }
         when (activeBackend) {
             ActiveBackend.JAVAFX -> {
                 val p = fxPlayer ?: return
@@ -210,7 +228,12 @@ class DesktopAudioEngine(
         if (activeBackend == ActiveBackend.JAVAFX) {
             val p = fxPlayer ?: return
             runCatching {
-                val cur = p.currentTime?.toMillis()?.toLong() ?: 0L
+                val pausedTarget = pendingPausedSeekMs
+                val cur = if (!isPlayingFlag && pausedTarget >= 0L) {
+                    pausedTarget
+                } else {
+                    p.currentTime?.toMillis()?.toLong() ?: 0L
+                }
                 if (cur >= 0L && (!isBufferingFlag || cur > 0L)) {
                     positionMsRef.set(cur)
                 }

@@ -214,11 +214,15 @@ class AudioPlayerController(
                 runCatching {
                     val mc = future.get()
                     controller = mc
+                    var wasActuallyPlaying = mc.isPlaying
                     mc.addListener(
                         object : Player.Listener {
                             override fun onIsPlayingChanged(isPlaying: Boolean) {
                                 syncFromPlayer()
-                                if (!isPlaying) {
+                                if (isPlaying) {
+                                    wasActuallyPlaying = true
+                                } else if (wasActuallyPlaying) {
+                                    wasActuallyPlaying = false
                                     persistCurrentPosition(triggerSync = true)
                                 }
                             }
@@ -596,6 +600,9 @@ class AudioPlayerController(
         val mc = controller ?: return
         mc.seekTo((mc.currentPosition + deltaMs).coerceAtLeast(0L))
         syncFromPlayer()
+        if (!mc.isPlaying) {
+            persistCurrentPosition(triggerSync = true)
+        }
     }
 
     fun selectChapter(index: Int) {
@@ -702,6 +709,38 @@ class AudioPlayerController(
             persistCurrentPosition()
         }
     }
+
+    /**
+     * Если открытая в плеере книга сейчас стоит НА ПАУЗЕ, а по синхронизации прилетела более свежая позиция —
+     * тихо переставляем главу и время в плеере без автостарта и без ложного пуша обратно.
+     */
+    fun applySyncedPositionIfPaused(
+        matchesBook: (LocalBook) -> Boolean,
+        chapterIndex: Int,
+        positionMs: Long,
+    ) {
+        val book = activeBook ?: return
+        if (_state.value.isPlaying) return
+        if (!matchesBook(book) || book.chapters.isEmpty()) return
+        val safeIdx = chapterIndex.coerceIn(0, book.chapters.lastIndex)
+        val safePos = positionMs.coerceAtLeast(0L)
+        val cur = _state.value
+        if (cur.currentChapterIndex == safeIdx && kotlin.math.abs(cur.positionMs - safePos) < 1_500L) return
+
+        activeBook = book.copy(lastChapterIndex = safeIdx, lastPositionMs = safePos)
+        _state.value = cur.copy(
+            currentChapterIndex = safeIdx,
+            positionMs = safePos,
+        )
+        scope.launch(Dispatchers.Main) {
+            val mc = controller
+            if (mc != null && !mc.isPlaying && safeIdx in 0 until mc.mediaItemCount) {
+                mc.seekTo(safeIdx, safePos)
+            }
+        }
+    }
+
+    fun shouldPersistOnExit(): Boolean = _state.value.isPlaying
 
     private fun persistCurrentPosition(triggerSync: Boolean = false) {
         val book = activeBook ?: return

@@ -163,7 +163,11 @@ fun main() {
     Runtime.getRuntime().addShutdownHook(
         Thread({
             runCatching { mediaKeyListener.stop() }
-            runCatching { runBlocking { app.container.playerController.persistCurrentPositionNow() } }
+            runCatching {
+                if (app.container.playerController.shouldPersistOnExit()) {
+                    runBlocking { app.container.playerController.persistCurrentPositionNow() }
+                }
+            }
             runCatching { app.container.playerController.shutdown() }
             runCatching { app.container.torrentEngine.shutdown() }
         }, "RuBooks-ShutdownHook"),
@@ -188,15 +192,19 @@ fun main() {
         val performCleanExit: () -> Unit = {
             runCatching { mediaKeyListener.stop() }
             runCatching {
-                runBlocking {
-                    app.container.playerController.persistCurrentPositionNow()
-                    if (app.container.settingsRepository.getSnapshot().historySyncEnabled) {
-                        kotlinx.coroutines.withTimeoutOrNull(2_500L) {
-                            app.container.historySyncManager.syncNow(
-                                pushLocal = true,
-                                pullRemote = false,
-                                forceHostProbe = false,
-                            )
+                // Сохраняем и пушим позицию при выходе ТОЛЬКО если книга реально играла или сдвинулась.
+                // Если книга просто висела на паузе со вчерашнего дня — не трогаем updatedAtMs и не затираем свежую синхронизацию!
+                if (app.container.playerController.shouldPersistOnExit()) {
+                    runBlocking {
+                        app.container.playerController.persistCurrentPositionNow()
+                        if (app.container.settingsRepository.getSnapshot().historySyncEnabled) {
+                            kotlinx.coroutines.withTimeoutOrNull(2_500L) {
+                                app.container.historySyncManager.syncNow(
+                                    pushLocal = true,
+                                    pullRemote = true,
+                                    forceHostProbe = false,
+                                )
+                            }
                         }
                     }
                 }
@@ -286,9 +294,20 @@ fun main() {
                 DisposableEffect(window) {
                     window.minimumSize = Dimension(880, 620)
                     Windows11WindowIntegration.applyWindows11DarkTitleBar(window)
+                    val focusAdapter = object : java.awt.event.WindowAdapter() {
+                        override fun windowActivated(e: java.awt.event.WindowEvent?) {
+                            viewModel.onAppForegrounded()
+                        }
+
+                        override fun windowDeiconified(e: java.awt.event.WindowEvent?) {
+                            viewModel.onAppForegrounded()
+                        }
+                    }
+                    window.addWindowListener(focusAdapter)
                     viewModel.onAppForegrounded()
                     viewModel.onActivityResumed(true)
                     onDispose {
+                        window.removeWindowListener(focusAdapter)
                         if (!isWindowVisible && activeDownloadsCount == 0) {
                             viewModel.onAppBackgrounded()
                         }

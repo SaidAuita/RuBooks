@@ -1,4 +1,4 @@
-param(
+﻿param(
     [string]$CopyToDir = "Z:\0\RuBooks\releases\windows",
     [switch]$SkipTests
 )
@@ -68,10 +68,9 @@ if ($running) {
     Start-Sleep -Milliseconds 800
 }
 $readyAppDir = Join-Path $winOutDir "RuBooks"
-if (Test-Path $readyAppDir) {
-    Remove-Item $readyAppDir -Recurse -Force
-}
-Copy-Item -Path $builtAppDir -Destination $readyAppDir -Recurse -Force
+New-Item -ItemType Directory -Force -Path $readyAppDir | Out-Null
+Get-ChildItem -Path $readyAppDir -Force -ErrorAction SilentlyContinue | Where-Object { $_.Name -ne "data" -and $_.Name -ne ".portable" } | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
+Copy-Item -Path (Join-Path $builtAppDir "*") -Destination $readyAppDir -Recurse -Force
 
 # 2. Упаковываем Portable ZIP (с файлом-маркером .portable для автономного хранения данных рядом с RuBooks.exe)
 $portableStaging = Join-Path $root "desktop\build\compose\tmp\portable_staging"

@@ -333,6 +333,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         container.historySyncManager.onRemoteChangesApplied = { latestRemote ->
             refreshPlaybackHistory()
             refreshBookRatings()
+            syncPausedActivePlayerWithDatabase()
             if (latestRemote != null) {
                 maybeAutoPrefetchLatestSyncedBook(latestRemote)
             }
@@ -341,6 +342,45 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         container.torrentEngine.ensureStarted()
         observeActiveTorrentForStreaming()
         onAppResumed()
+    }
+
+    private fun syncPausedActivePlayerWithDatabase() {
+        val pState = playerState.value
+        if (!pState.hasActiveBook || pState.isPlaying) return
+        viewModelScope.launch {
+            val all = container.userDatabase.getAllProgress().values
+            if (all.isEmpty()) return@launch
+            val activeId = pState.activeBookId.orEmpty()
+            val best = all.filter { rec ->
+                PlaybackProgressMigrationHelper.areSameBook(
+                    bookIdA = activeId,
+                    authorA = pState.author,
+                    titleA = pState.title,
+                    bookIdB = rec.bookId,
+                    authorB = rec.author,
+                    titleB = rec.title,
+                    folderPathB = rec.folderPath,
+                )
+            }.maxByOrNull { it.updatedAtMs } ?: return@launch
+
+            container.playerController.applySyncedPositionIfPaused(
+                matchesBook = { book ->
+                    PlaybackProgressMigrationHelper.areSameBook(
+                        bookIdA = book.id,
+                        topicIdA = book.matchedTopicId.orEmpty(),
+                        authorA = book.author,
+                        titleA = book.title,
+                        folderPathA = book.folderPath,
+                        bookIdB = best.bookId,
+                        authorB = best.author,
+                        titleB = best.title,
+                        folderPathB = best.folderPath,
+                    )
+                },
+                chapterIndex = best.lastChapterIndex,
+                positionMs = best.lastPositionMs,
+            )
+        }
     }
 
     private fun observeActiveTorrentForStreaming() {

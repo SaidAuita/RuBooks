@@ -168,6 +168,12 @@ class AudioPlayerController(
     private var sleepJob: Job? = null
     private var coverResolveJob: Job? = null
     private var lastPeriodicPersistElapsedMs: Long = 0L
+    @Volatile
+    private var lastSavedBookId: String? = null
+    @Volatile
+    private var lastSavedChapterIndex: Int = -1
+    @Volatile
+    private var lastSavedPositionMs: Long = -1L
 
     init {
         scope.launch {
@@ -237,6 +243,9 @@ class AudioPlayerController(
         val isSmb = sanitizedBook.chapters.firstOrNull()?.filePath?.let { SmbStreamUri.isSmbUri(it) } == true
         val safeIdx = startChapter.coerceIn(0, sanitizedBook.chapters.lastIndex)
         val initialPos = startPositionMs.coerceAtLeast(0L)
+        lastSavedBookId = sanitizedBook.id
+        lastSavedChapterIndex = safeIdx
+        lastSavedPositionMs = initialPos
         val targetChapter = sanitizedBook.chapters[safeIdx]
         val initialCodec = BookProgressHelper.formatCodecFromMime(null, -1, targetChapter.filePath)
 
@@ -497,12 +506,18 @@ class AudioPlayerController(
     fun seekTo(positionMs: Long) {
         engine.seekTo(positionMs.coerceAtLeast(0L))
         syncFromEngine()
+        if (!engine.isPlaying) {
+            persistCurrentPosition(triggerSync = true)
+        }
     }
 
     fun seekRelative(deltaMs: Long) {
         val next = (engine.currentPositionMs + deltaMs).coerceAtLeast(0L)
         engine.seekTo(next)
         syncFromEngine()
+        if (!engine.isPlaying) {
+            persistCurrentPosition(triggerSync = true)
+        }
     }
 
     fun selectChapter(index: Int) {
@@ -606,10 +621,73 @@ class AudioPlayerController(
         }
     }
 
+    /**
+     * Если книга открыта в плеере и сейчас стоит НА ПАУЗЕ, а с другого устройства прилетела более свежая позиция —
+     * тихо переставляем указатель плеера на новую главу и время без автостарта и без обратной отправки в синк.
+     */
+    fun applySyncedPositionIfPaused(
+        matchesBook: (LocalBook) -> Boolean,
+        chapterIndex: Int,
+        positionMs: Long,
+    ) {
+        val book = activeBook ?: return
+        if (engine.isPlaying || _state.value.isPlaying) return
+        if (!matchesBook(book) || book.chapters.isEmpty()) return
+        val safeIdx = chapterIndex.coerceIn(0, book.chapters.lastIndex)
+        val safePos = positionMs.coerceAtLeast(0L)
+        val cur = _state.value
+        if (cur.currentChapterIndex == safeIdx && kotlin.math.abs(cur.positionMs - safePos) < 1_500L) return
+
+        activeBook = book.copy(lastChapterIndex = safeIdx, lastPositionMs = safePos)
+        lastSavedBookId = book.id
+        lastSavedChapterIndex = safeIdx
+        lastSavedPositionMs = safePos
+
+        val targetChapter = book.chapters[safeIdx]
+        val nextCodec = BookProgressHelper.formatCodecFromMime(null, -1, targetChapter.filePath)
+        val chapterChanged = cur.currentChapterIndex != safeIdx
+        _state.value = cur.copy(
+            currentChapterIndex = safeIdx,
+            positionMs = safePos,
+            durationMs = if (chapterChanged) 0L else cur.durationMs,
+            codecLabel = nextCodec,
+            isPlaying = false,
+            isBuffering = false,
+        )
+        if (chapterChanged) {
+            engine.loadAndPrepare(
+                pathOrUri = targetChapter.filePath,
+                startPositionMs = safePos,
+                autoPlay = false,
+            )
+        } else {
+            engine.seekTo(safePos)
+        }
+    }
+
+    /**
+     * Возвращает true, только если при закрытии приложения есть несохранённый прогресс
+     * (книга играла в момент выхода или позиция реально сдвинулась).
+     * Если книга просто висела на паузе со вчерашнего дня — возвращает false, чтобы не обновлять updatedAtMs!
+     */
+    fun shouldPersistOnExit(): Boolean {
+        val book = activeBook ?: return false
+        if (engine.isPlaying || _state.value.isPlaying) return true
+        engine.pollPosition()
+        val curIdx = _state.value.currentChapterIndex
+        val curPos = engine.currentPositionMs
+        if (lastSavedBookId != book.id) return true
+        if (lastSavedChapterIndex != curIdx) return true
+        return kotlin.math.abs(curPos - lastSavedPositionMs) >= 1_500L
+    }
+
     private fun persistCurrentPosition(triggerSync: Boolean = false) {
         val book = activeBook ?: return
         lastPeriodicPersistElapsedMs = SystemClock.elapsedRealtime()
         val st = _state.value
+        lastSavedBookId = book.id
+        lastSavedChapterIndex = st.currentChapterIndex
+        lastSavedPositionMs = st.positionMs
         scope.launch(Dispatchers.IO) {
             userDatabase.savePlaybackProgress(
                 bookId = book.id,
@@ -632,6 +710,9 @@ class AudioPlayerController(
         engine.pollPosition()
         val idx = _state.value.currentChapterIndex
         val pos = engine.currentPositionMs
+        lastSavedBookId = book.id
+        lastSavedChapterIndex = idx
+        lastSavedPositionMs = pos
         withContext(Dispatchers.IO) {
             userDatabase.savePlaybackProgress(
                 bookId = book.id,

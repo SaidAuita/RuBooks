@@ -134,8 +134,159 @@ private data class RemoteServerCachePayload(
 private const val REMOTE_CACHE_SCHEMA_VERSION = 2
 
 object PlaybackProgressMigrationHelper {
+    private val trailingBracketsRegex = Regex("""(?:\s*(?:\[[^\]]{2,80}\]|\([^\)]{2,80}\)))+\s*$""")
+    private val commonRootPrefixes = listOf(
+        "_audiobooks\\",
+        "_audiobook\\",
+        "audiobooks\\",
+        "audiobook\\",
+        "books\\",
+        "audio\\",
+    )
+
     internal fun normalizePathForMatch(path: String): String =
         path.trim().replace('/', '\\').trim('\\').lowercase()
+
+    fun stripTrailingBrackets(raw: String): String {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return ""
+        val stripped = trimmed.replace(trailingBracketsRegex, "").trim()
+        return if (stripped.length >= 3) stripped else trimmed
+    }
+
+    fun extractCanonicalTopicId(bookId: String): String {
+        val clean = bookId.trim()
+        if (clean.isNotEmpty() && clean.all(Char::isDigit)) return clean
+        return BookRatingResolver.canonicalNumericTopicId(clean).orEmpty()
+    }
+
+    fun extractBookFolderTail(bookId: String, folderPath: String): String {
+        val rawCandidate = if (bookId.startsWith("smb:", ignoreCase = true)) {
+            val rest = bookId.substring(4)
+            val colonIdx = rest.indexOf(':')
+            if (colonIdx > 0 && !rest.substring(0, colonIdx).contains('\\') && !rest.substring(0, colonIdx).contains('/')) {
+                rest.substring(colonIdx + 1)
+            } else {
+                rest
+            }
+        } else {
+            folderPath
+        }
+        var norm = normalizePathForMatch(rawCandidate)
+        if (norm.isEmpty()) return ""
+        for (prefix in commonRootPrefixes) {
+            if (norm.startsWith(prefix) && norm.length > prefix.length + 2) {
+                norm = norm.removePrefix(prefix).trim('\\')
+                break
+            }
+        }
+        return norm
+    }
+
+    fun buildCanonicalTitleKey(author: String, title: String): String {
+        val cleanTitle = stripTrailingBrackets(title)
+        val normTitle = BookRatingResolver.normalizeToken(cleanTitle)
+        if (normTitle.isBlank()) return ""
+        val normAuthor = BookRatingResolver.normalizeToken(author)
+        return "$normAuthor|$normTitle"
+    }
+
+    fun areSameBook(
+        bookIdA: String,
+        topicIdA: String = "",
+        authorA: String,
+        titleA: String,
+        folderPathA: String = "",
+        bookIdB: String,
+        topicIdB: String = "",
+        authorB: String,
+        titleB: String,
+        folderPathB: String = "",
+    ): Boolean {
+        val idA = bookIdA.trim()
+        val idB = bookIdB.trim()
+        if (idA.isNotEmpty() && idA.equals(idB, ignoreCase = true)) return true
+
+        val tA = topicIdA.ifBlank { extractCanonicalTopicId(idA) }
+        val tB = topicIdB.ifBlank { extractCanonicalTopicId(idB) }
+        if (tA.isNotEmpty() && tB.isNotEmpty() && tA == tB) return true
+        if (tA.isNotEmpty() && idB == tA) return true
+        if (tB.isNotEmpty() && idA == tB) return true
+
+        val tailA = extractBookFolderTail(idA, folderPathA)
+        val tailB = extractBookFolderTail(idB, folderPathB)
+        if (tailA.isNotEmpty() && tailB.isNotEmpty() && pathsOverlapOrMatch(tailA, tailB)) {
+            return true
+        }
+
+        val keyA = buildCanonicalTitleKey(authorA, titleA)
+        val keyB = buildCanonicalTitleKey(authorB, titleB)
+        if (keyA.isNotEmpty() && keyA == keyB) return true
+
+        // Если у одной записи пустой author, а название в формате «Автор - Книга», сверяем очищенные названия (>= 8 симв.)
+        val pureTitleA = BookRatingResolver.normalizeToken(stripTrailingBrackets(titleA))
+        val pureTitleB = BookRatingResolver.normalizeToken(stripTrailingBrackets(titleB))
+        if (pureTitleA.length >= 8 && pureTitleA == pureTitleB &&
+            (authorA.isBlank() || authorB.isBlank() || BookRatingResolver.normalizeToken(authorA) == BookRatingResolver.normalizeToken(authorB))
+        ) {
+            return true
+        }
+        return false
+    }
+
+    fun areSameBook(a: BookProgressRecord, b: BookProgressRecord): Boolean =
+        areSameBook(
+            bookIdA = a.bookId,
+            authorA = a.author,
+            titleA = a.title,
+            folderPathA = a.folderPath,
+            bookIdB = b.bookId,
+            authorB = b.author,
+            titleB = b.title,
+            folderPathB = b.folderPath,
+        )
+
+    /**
+     * Схлопывает дубли одной и той же книги (например, с домашнего SMB, рабочего SMB и локальной копии)
+     * в одну карточку с самой свежей позицией и временем (`maxBy { updatedAtMs }`),
+     * сохраняя обложку и чистое каталожное название.
+     */
+    fun deduplicateHistoryRecords(records: List<BookProgressRecord>): List<BookProgressRecord> {
+        if (records.size <= 1) return records
+        val groups = mutableListOf<MutableList<BookProgressRecord>>()
+        for (rec in records) {
+            val existingGroup = groups.firstOrNull { grp -> grp.any { areSameBook(it, rec) } }
+            if (existingGroup != null) {
+                existingGroup += rec
+            } else {
+                groups += mutableListOf(rec)
+            }
+        }
+        return groups.map { grp ->
+            if (grp.size == 1) {
+                grp.first()
+            } else {
+                val newest = grp.maxBy { it.updatedAtMs }
+                val bestCover = newest.coverPath?.takeIf { it.isNotBlank() }
+                    ?: grp.firstNotNullOfOrNull { it.coverPath?.takeIf(String::isNotBlank) }
+                val cleanTitleCandidate = grp
+                    .map { it.title.trim() }
+                    .filter { it.isNotEmpty() }
+                    .firstOrNull { it == stripTrailingBrackets(it) }
+                    ?: newest.title.ifBlank { grp.firstOrNull { it.title.isNotBlank() }?.title.orEmpty() }
+                val bestAuthor = newest.author.ifBlank {
+                    grp.firstOrNull { it.author.isNotBlank() }?.author.orEmpty()
+                }
+                val bestTotalChapters = maxOf(newest.totalChapters, grp.maxOf { it.totalChapters })
+                newest.copy(
+                    title = cleanTitleCandidate,
+                    author = bestAuthor,
+                    coverPath = bestCover,
+                    totalChapters = bestTotalChapters,
+                )
+            }
+        }.sortedByDescending { it.updatedAtMs }
+    }
 
     internal fun pathsOverlapOrMatch(a: String, b: String): Boolean {
         val normA = normalizePathForMatch(a)
@@ -619,11 +770,33 @@ class UserDatabase(context: Context) : SQLiteOpenHelper(context, "rubooks_user.d
     ) = withContext(Dispatchers.IO) {
         val db = writableDatabase
         val nowMs = updatedAtMs.takeIf { it > 0L } ?: System.currentTimeMillis()
+        val prev = readSingleProgressLocked(db, bookId)
+
+        // Защита от ложного «омоложения» времени на паузе/выходе:
+        // если это автоматическое сохранение плеера ("auto") и ни глава, ни позиция (< 1.5 с) не изменились —
+        // не перезаписываем updated_at на текущее время, чтобы старая пауза не затёрла свежую синхронизацию с другого устройства.
+        val isUnchangedAutoSave = checkpointSource == "auto" &&
+            prev != null &&
+            prev.lastChapterIndex == chapterIndex &&
+            kotlin.math.abs(prev.lastPositionMs - positionMs) < 1_500L
+        if (isUnchangedAutoSave && prev != null) {
+            val coverUnchanged = coverPath.isNullOrBlank() || coverPath == prev.coverPath
+            val metaUnchanged = title == prev.title && author == prev.author && totalChapters == prev.totalChapters && coverUnchanged
+            if (metaUnchanged) {
+                return@withContext
+            }
+        }
+        val effectiveNowMs = if (isUnchangedAutoSave && prev != null && prev.updatedAtMs > 0L) {
+            prev.updatedAtMs
+        } else {
+            nowMs
+        }
+
         // Сохраняем предыдущую позицию в историю чекпоинтов при заметном скачке (смена главы или перемотка > 90с)
-        readSingleProgressLocked(db, bookId)?.let { prev ->
+        prev?.let {
             if (PlaybackProgressMigrationHelper.isSignificantPositionJump(
-                    oldChapter = prev.lastChapterIndex,
-                    oldPositionMs = prev.lastPositionMs,
+                    oldChapter = it.lastChapterIndex,
+                    oldPositionMs = it.lastPositionMs,
                     newChapter = chapterIndex,
                     newPositionMs = positionMs,
                 )
@@ -631,15 +804,15 @@ class UserDatabase(context: Context) : SQLiteOpenHelper(context, "rubooks_user.d
                 insertPositionCheckpointLocked(
                     db = db,
                     bookId = bookId,
-                    chapterIndex = prev.lastChapterIndex,
-                    positionMs = prev.lastPositionMs,
-                    totalChapters = if (prev.totalChapters > 0) prev.totalChapters else totalChapters,
+                    chapterIndex = it.lastChapterIndex,
+                    positionMs = it.lastPositionMs,
+                    totalChapters = if (it.totalChapters > 0) it.totalChapters else totalChapters,
                     source = checkpointSource,
-                    createdAtMs = prev.updatedAtMs.takeIf { it > 0L } ?: nowMs,
+                    createdAtMs = it.updatedAtMs.takeIf { ts -> ts > 0L } ?: effectiveNowMs,
                 )
             }
         }
-        if (rowExists(db, "book_progress", "book_id", bookId)) {
+        if (prev != null) {
             db.execSQL(
                 """
                 UPDATE book_progress SET
@@ -661,7 +834,7 @@ class UserDatabase(context: Context) : SQLiteOpenHelper(context, "rubooks_user.d
                     chapterIndex,
                     positionMs,
                     totalChapters,
-                    nowMs,
+                    effectiveNowMs,
                     bookId,
                 ),
             )
@@ -683,11 +856,78 @@ class UserDatabase(context: Context) : SQLiteOpenHelper(context, "rubooks_user.d
                     chapterIndex,
                     positionMs,
                     totalChapters,
-                    nowMs,
+                    effectiveNowMs,
                 ),
             )
         }
+
+        // Если позиция реально обновилась — синхронно подтягиваем дубли этой же книги в локальной БД
+        // (например, записи этой же книги с другого SMB-сервера или по topicId), чтобы не оставалось отставших двойников.
+        if (!isUnchangedAutoSave) {
+            val savedRec = BookProgressRecord(
+                bookId = bookId,
+                title = title,
+                author = author,
+                folderPath = folderPath,
+                coverPath = coverPath,
+                lastChapterIndex = chapterIndex,
+                lastPositionMs = positionMs,
+                totalChapters = totalChapters,
+                updatedAtMs = effectiveNowMs,
+            )
+            val siblings = readAllProgressLocked(db).filter { other ->
+                other.bookId != bookId &&
+                    other.updatedAtMs < effectiveNowMs &&
+                    PlaybackProgressMigrationHelper.areSameBook(savedRec, other)
+            }
+            for (sib in siblings) {
+                db.execSQL(
+                    """
+                    UPDATE book_progress SET
+                        last_chapter_index = ?,
+                        last_position_ms = ?,
+                        total_chapters = ?,
+                        updated_at = ?
+                    WHERE book_id = ?
+                    """.trimIndent(),
+                    arrayOf<Any?>(
+                        chapterIndex,
+                        positionMs,
+                        maxOf(sib.totalChapters, totalChapters),
+                        effectiveNowMs,
+                        sib.bookId,
+                    ),
+                )
+            }
+        }
         _progressChanged.tryEmit(Unit)
+    }
+
+    private fun readAllProgressLocked(db: SQLiteDatabase): List<BookProgressRecord> {
+        val list = mutableListOf<BookProgressRecord>()
+        db.rawQuery(
+            """
+            SELECT book_id, title, author, folder_path, cover_path, last_chapter_index, last_position_ms, total_chapters, updated_at
+            FROM book_progress
+            ORDER BY updated_at DESC
+            """.trimIndent(),
+            null,
+        ).use { c ->
+            while (c.moveToNext()) {
+                list += BookProgressRecord(
+                    bookId = c.getString(0),
+                    title = c.getString(1),
+                    author = c.getString(2),
+                    folderPath = c.getString(3),
+                    coverPath = c.getString(4),
+                    lastChapterIndex = c.getInt(5),
+                    lastPositionMs = c.getLong(6),
+                    totalChapters = c.getInt(7),
+                    updatedAtMs = c.getLong(8),
+                )
+            }
+        }
+        return list
     }
 
     private fun rowExists(db: SQLiteDatabase, table: String, pkColumn: String, pkValue: String): Boolean =
@@ -801,18 +1041,27 @@ class UserDatabase(context: Context) : SQLiteOpenHelper(context, "rubooks_user.d
     }
 
     suspend fun getPositionCheckpoints(bookId: String): List<BookPositionCheckpoint> = withContext(Dispatchers.IO) {
-        val list = mutableListOf<BookPositionCheckpoint>()
-        readableDatabase.rawQuery(
+        val db = readableDatabase
+        val allProgress = readAllProgressLocked(db)
+        val target = allProgress.firstOrNull { it.bookId == bookId }
+        val matchingIds = if (target != null) {
+            allProgress.filter { PlaybackProgressMigrationHelper.areSameBook(target, it) }.map { it.bookId }.distinct()
+        } else {
+            listOf(bookId)
+        }
+        val placeholders = matchingIds.joinToString(",") { "?" }
+        val raw = mutableListOf<BookPositionCheckpoint>()
+        db.rawQuery(
             """
             SELECT id, book_id, chapter_index, position_ms, total_chapters, source, created_at
             FROM book_position_history
-            WHERE book_id = ?
+            WHERE book_id IN ($placeholders)
             ORDER BY created_at DESC, id DESC
             """.trimIndent(),
-            arrayOf(bookId),
+            matchingIds.toTypedArray(),
         ).use { c ->
             while (c.moveToNext()) {
-                list += BookPositionCheckpoint(
+                raw += BookPositionCheckpoint(
                     id = c.getLong(0),
                     bookId = c.getString(1),
                     chapterIndex = c.getInt(2),
@@ -823,7 +1072,17 @@ class UserDatabase(context: Context) : SQLiteOpenHelper(context, "rubooks_user.d
                 )
             }
         }
-        list
+        val deduped = mutableListOf<BookPositionCheckpoint>()
+        for (cp in raw) {
+            val dup = deduped.any {
+                it.chapterIndex == cp.chapterIndex &&
+                    kotlin.math.abs(it.positionMs - cp.positionMs) < 20_000L &&
+                    kotlin.math.abs(it.createdAtMs - cp.createdAtMs) < 60_000L
+            }
+            if (!dup) deduped += cp
+            if (deduped.size >= 20) break
+        }
+        deduped
     }
 
     suspend fun deletePositionCheckpoint(id: Long): Int = withContext(Dispatchers.IO) {
@@ -949,30 +1208,8 @@ class UserDatabase(context: Context) : SQLiteOpenHelper(context, "rubooks_user.d
     }
 
     suspend fun getPlaybackHistory(): List<BookProgressRecord> = withContext(Dispatchers.IO) {
-        val list = mutableListOf<BookProgressRecord>()
-        readableDatabase.rawQuery(
-            """
-            SELECT book_id, title, author, folder_path, cover_path, last_chapter_index, last_position_ms, total_chapters, updated_at
-            FROM book_progress
-            ORDER BY updated_at DESC
-            """.trimIndent(),
-            null,
-        ).use { c ->
-            while (c.moveToNext()) {
-                list += BookProgressRecord(
-                    bookId = c.getString(0),
-                    title = c.getString(1),
-                    author = c.getString(2),
-                    folderPath = c.getString(3),
-                    coverPath = c.getString(4),
-                    lastChapterIndex = c.getInt(5),
-                    lastPositionMs = c.getLong(6),
-                    totalChapters = c.getInt(7),
-                    updatedAtMs = c.getLong(8),
-                )
-            }
-        }
-        list
+        val list = readAllProgressLocked(readableDatabase)
+        PlaybackProgressMigrationHelper.deduplicateHistoryRecords(list)
     }
 
     suspend fun importPlaybackProgress(records: List<BookProgressRecord>): Int = withContext(Dispatchers.IO) {
@@ -1079,8 +1316,18 @@ class UserDatabase(context: Context) : SQLiteOpenHelper(context, "rubooks_user.d
 
     suspend fun deleteProgressByBookId(bookId: String): Int = withContext(Dispatchers.IO) {
         val db = writableDatabase
-        val deleted = db.delete("book_progress", "book_id = ?", arrayOf(bookId))
-        db.delete("book_position_history", "book_id = ?", arrayOf(bookId))
+        val allProgress = readAllProgressLocked(db)
+        val target = allProgress.firstOrNull { it.bookId == bookId }
+        val idsToDelete = if (target != null) {
+            allProgress.filter { PlaybackProgressMigrationHelper.areSameBook(target, it) }.map { it.bookId }.distinct()
+        } else {
+            listOf(bookId)
+        }
+        var deleted = 0
+        for (id in idsToDelete) {
+            deleted += db.delete("book_progress", "book_id = ?", arrayOf(id))
+            db.delete("book_position_history", "book_id = ?", arrayOf(id))
+        }
         if (deleted > 0) _progressChanged.tryEmit(Unit)
         deleted
     }

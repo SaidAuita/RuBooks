@@ -2,6 +2,7 @@ package com.rubooks.app.data.sync
 
 import com.rubooks.app.data.diagnostics.AppDebugLog
 import com.rubooks.app.data.library.BookProgressRecord
+import com.rubooks.app.data.library.PlaybackProgressMigrationHelper
 import com.rubooks.app.data.library.UserDatabase
 import com.rubooks.app.data.model.BookRatingRecord
 import com.rubooks.app.data.model.BookRatingResolver
@@ -31,6 +32,7 @@ data class SyncedBookPosition(
     val bookId: String,
     val topicId: String = "",
     val normalizedKey: String = "",
+    val folderPath: String = "",
     val title: String,
     val author: String = "",
     val chapterIndex: Int,
@@ -468,8 +470,8 @@ class HistorySyncManager(
     }
 
     private suspend fun buildLocalEnvelope(deviceId: String): DeviceSyncEnvelope {
-        val freshProgress = userDatabase.getAllProgress().values
-            .sortedByDescending { it.updatedAtMs }
+        val allValues = userDatabase.getAllProgress().values.sortedByDescending { it.updatedAtMs }
+        val dedupedProgress = PlaybackProgressMigrationHelper.deduplicateHistoryRecords(allValues)
             .take(MAX_SYNCED_BOOKS)
             .map { toSyncedPosition(it) }
         val freshRatings = userDatabase.getAllBookRatings()
@@ -480,7 +482,7 @@ class HistorySyncManager(
             deviceId = deviceId,
             deviceLabel = buildDeviceLabel(),
             exportedAtMs = System.currentTimeMillis(),
-            positions = freshProgress,
+            positions = dedupedProgress,
             ratings = freshRatings,
         )
     }
@@ -491,6 +493,20 @@ class HistorySyncManager(
         val latestMergedPosition: SyncedBookPosition?,
     )
 
+    private fun areSameSyncedBook(a: SyncedBookPosition, b: SyncedBookPosition): Boolean =
+        PlaybackProgressMigrationHelper.areSameBook(
+            bookIdA = a.bookId,
+            topicIdA = a.topicId,
+            authorA = a.author,
+            titleA = a.title,
+            folderPathA = a.folderPath,
+            bookIdB = b.bookId,
+            topicIdB = b.topicId,
+            authorB = b.author,
+            titleB = b.title,
+            folderPathB = b.folderPath,
+        ) || (a.normalizedKey.isNotBlank() && a.normalizedKey == b.normalizedKey)
+
     private suspend fun mergePeerPayloads(rawPayloads: List<String>): MergeOutcome {
         if (rawPayloads.isEmpty()) return MergeOutcome(0, 0, null)
         val localProgressMap = userDatabase.getAllProgress().toMutableMap()
@@ -499,33 +515,42 @@ class HistorySyncManager(
         var pulledRatings = 0
         var latestMerged: SyncedBookPosition? = null
 
-        for (raw in rawPayloads) {
-            val envelope = runCatching { json.decodeFromString<DeviceSyncEnvelope>(raw) }.getOrNull() ?: continue
-            // Сортируем от старых к новым или дедуплицируем по книге — в любом случае побеждает самый свежий updatedAtMs
-            val dedupedPositions = envelope.positions
-                .groupBy { pos ->
-                    pos.normalizedKey.takeIf { it.isNotBlank() }
-                        ?: pos.topicId.takeIf { it.isNotBlank() }
-                        ?: pos.bookId
-                }
-                .values
-                .map { group -> group.maxBy { it.updatedAtMs } }
+        val allEnvelopes = rawPayloads.mapNotNull { raw ->
+            runCatching { json.decodeFromString<DeviceSyncEnvelope>(raw) }.getOrNull()
+        }
+        if (allEnvelopes.isEmpty()) return MergeOutcome(0, 0, null)
 
-            for (remotePos in dedupedPositions) {
-                val applied = mergeRemotePosition(remotePos, localProgressMap)
-                if (applied != null) {
-                    localProgressMap[applied.bookId] = applied
-                    pulledPositions++
-                    if (latestMerged == null || remotePos.updatedAtMs > latestMerged.updatedAtMs) {
-                        latestMerged = remotePos
-                    }
+        // Глобальная дедупликация по всем устройствам-пирам сразу:
+        // для каждой книги выбираем единственного победителя с самым свежим updatedAtMs (Global Last-Write-Wins),
+        // независимо от порядка обхода файлов state_*.json и различий в именах папок / скобках чтеца.
+        val allRemotePositions = allEnvelopes.flatMap { it.positions }
+            .filter { it.updatedAtMs > 0L && (it.chapterIndex > 0 || it.positionMs > 0L) }
+        val remoteGroups = mutableListOf<MutableList<SyncedBookPosition>>()
+        for (pos in allRemotePositions) {
+            val grp = remoteGroups.firstOrNull { g -> g.any { areSameSyncedBook(it, pos) } }
+            if (grp != null) grp += pos else remoteGroups += mutableListOf(pos)
+        }
+        val winningRemotePositions = remoteGroups.map { grp -> grp.maxBy { it.updatedAtMs } }
+
+        for (remotePos in winningRemotePositions) {
+            val applied = mergeRemotePosition(remotePos, localProgressMap)
+            if (applied != null) {
+                localProgressMap[applied.bookId] = applied
+                pulledPositions++
+                if (latestMerged == null || remotePos.updatedAtMs > latestMerged.updatedAtMs) {
+                    latestMerged = remotePos
                 }
             }
-            for (remoteRating in envelope.ratings) {
-                if (mergeRemoteRating(remoteRating, localRatingsMap)) {
-                    localRatingsMap[remoteRating.ratingKey] = remoteRating
-                    pulledRatings++
-                }
+        }
+
+        val allRemoteRatings = allEnvelopes.flatMap { it.ratings }
+            .groupBy { it.ratingKey }
+            .values
+            .map { grp -> grp.maxBy { it.updatedAtMs } }
+        for (remoteRating in allRemoteRatings) {
+            if (mergeRemoteRating(remoteRating, localRatingsMap)) {
+                localRatingsMap[remoteRating.ratingKey] = remoteRating
+                pulledRatings++
             }
         }
         return MergeOutcome(pulledPositions, pulledRatings, latestMerged)
@@ -556,12 +581,20 @@ class HistorySyncManager(
     ): BookProgressRecord? {
         if (remote.updatedAtMs <= 0L || (remote.chapterIndex == 0 && remote.positionMs <= 0L)) return null
 
-        // Находим ВСЕ локальные записи этой же книги (например, и `6131600`, и `smb:...`),
+        // Находим ВСЕ локальные записи этой же книги (по bookId, topicId, каноническому названию без [Чтеца] и хвосту папки),
         // чтобы при наличии нескольких записей обновить все и не оставлять устаревшие дубли.
         val matchingLocals = localMap.values.filter { local ->
-            local.bookId == remote.bookId ||
-                (remote.topicId.isNotBlank() && (local.bookId == remote.topicId || extractTopicId(local) == remote.topicId)) ||
-                (remote.normalizedKey.isNotBlank() && buildNormalizedKey(local.author, local.title) == remote.normalizedKey)
+            PlaybackProgressMigrationHelper.areSameBook(
+                bookIdA = local.bookId,
+                authorA = local.author,
+                titleA = local.title,
+                folderPathA = local.folderPath,
+                bookIdB = remote.bookId,
+                topicIdB = remote.topicId,
+                authorB = remote.author,
+                titleB = remote.title,
+                folderPathB = remote.folderPath,
+            ) || (remote.normalizedKey.isNotBlank() && buildNormalizedKey(local.author, local.title) == remote.normalizedKey)
         }
 
         if (matchingLocals.isNotEmpty()) {
@@ -644,6 +677,7 @@ class HistorySyncManager(
         bookId = rec.bookId,
         topicId = extractTopicId(rec),
         normalizedKey = buildNormalizedKey(rec.author, rec.title),
+        folderPath = rec.folderPath,
         title = rec.title,
         author = rec.author,
         chapterIndex = rec.lastChapterIndex,
@@ -652,17 +686,11 @@ class HistorySyncManager(
         updatedAtMs = rec.updatedAtMs,
     )
 
-    private fun extractTopicId(rec: BookProgressRecord): String {
-        val id = rec.bookId.trim()
-        if (id.isNotEmpty() && id.all(Char::isDigit)) return id
-        return BookRatingResolver.canonicalTopicId(id).orEmpty()
-    }
+    private fun extractTopicId(rec: BookProgressRecord): String =
+        PlaybackProgressMigrationHelper.extractCanonicalTopicId(rec.bookId)
 
-    private fun buildNormalizedKey(author: String, title: String): String {
-        val a = BookRatingResolver.normalizeToken(author)
-        val t = BookRatingResolver.normalizeToken(title)
-        return if (t.isBlank()) "" else "$a|$t"
-    }
+    private fun buildNormalizedKey(author: String, title: String): String =
+        PlaybackProgressMigrationHelper.buildCanonicalTitleKey(author, title)
 
     private fun appendSubPath(base: String, child: String): String {
         val cleanBase = base.trim().trim('\\', '/').replace('/', '\\')

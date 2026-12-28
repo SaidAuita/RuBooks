@@ -3869,4 +3869,68 @@ class RuBooksUnitTest {
         assertFalse(remoteNewCovers.isNewerBaseThan(localV2))
         assertTrue(remoteNewCovers.isNewerCoversThan(localV2, com.rubooks.app.data.model.CoversQualityPreset.STANDARD))
     }
+
+    @Test
+    fun `deduplicateHistoryRecords collapses multi-server SMB variants and bracketed performer titles`() {
+        val homeRawFolder = com.rubooks.app.data.library.BookProgressRecord(
+            bookId = "smb:Audiobook\\Крауч\\Крауч Блейк - Возвращение [Максим Гамаюнов]",
+            title = "Крауч Блейк - Возвращение [Максим Гамаюнов]",
+            author = "Крауч",
+            folderPath = "Audiobook\\Крауч\\Крауч Блейк - Возвращение [Максим Гамаюнов]",
+            coverPath = null,
+            lastChapterIndex = 30,
+            lastPositionMs = 5_555_428L,
+            totalChapters = 36,
+            updatedAtMs = 1_798_388_684_176L,
+        )
+        val homeManaged = com.rubooks.app.data.library.BookProgressRecord(
+            bookId = "smb:tsm_2362cf9b:Audiobook\\Крауч\\Крауч Блейк - Возвращение [Максим Гамаюнов]",
+            title = "Крауч Блейк - Возвращение",
+            author = "Крауч",
+            folderPath = "Audiobook\\Крауч\\Крауч Блейк - Возвращение [Максим Гамаюнов]",
+            coverPath = "/cache/cover.webp",
+            lastChapterIndex = 32,
+            lastPositionMs = 621_959L,
+            totalChapters = 36,
+            updatedAtMs = 1_798_389_931_070L,
+        )
+        val phoneLatest = com.rubooks.app.data.library.BookProgressRecord(
+            bookId = "smb:_AudioBook\\Крауч\\Крауч Блейк - Возвращение [Максим Гамаюнов]",
+            title = "Крауч Блейк - Возвращение [Максим Гамаюнов]",
+            author = "Крауч",
+            folderPath = "_AudioBook\\Крауч\\Крауч Блейк - Возвращение [Максим Гамаюнов]",
+            coverPath = null,
+            lastChapterIndex = 32,
+            lastPositionMs = 9_139_598L,
+            totalChapters = 36,
+            updatedAtMs = 1_798_404_387_356L,
+        )
+        val otherBook = com.rubooks.app.data.library.BookProgressRecord(
+            bookId = "6933092",
+            title = "Флетчер Том и др. - Сборник \"Глубина\" №76 \"Хоррор\"",
+            author = "Флетчер Том, Братья Гримм, По Эдгар Аллан и др.",
+            folderPath = "",
+            coverPath = null,
+            lastChapterIndex = 3,
+            lastPositionMs = 102_115L,
+            totalChapters = 14,
+            updatedAtMs = 1_798_122_739_173L,
+        )
+
+        assertTrue(com.rubooks.app.data.library.PlaybackProgressMigrationHelper.areSameBook(homeRawFolder, homeManaged))
+        assertTrue(com.rubooks.app.data.library.PlaybackProgressMigrationHelper.areSameBook(homeRawFolder, phoneLatest))
+        assertTrue(com.rubooks.app.data.library.PlaybackProgressMigrationHelper.areSameBook(homeManaged, phoneLatest))
+        assertFalse(com.rubooks.app.data.library.PlaybackProgressMigrationHelper.areSameBook(phoneLatest, otherBook))
+
+        val deduped = com.rubooks.app.data.library.PlaybackProgressMigrationHelper.deduplicateHistoryRecords(
+            listOf(homeRawFolder, homeManaged, phoneLatest, otherBook),
+        )
+        assertEquals(2, deduped.size)
+        val top = deduped.first()
+        assertEquals("Крауч Блейк - Возвращение", top.title)
+        assertEquals("/cache/cover.webp", top.coverPath)
+        assertEquals(32, top.lastChapterIndex)
+        assertEquals(9_139_598L, top.lastPositionMs)
+        assertEquals(1_798_404_387_356L, top.updatedAtMs)
+    }
 }
