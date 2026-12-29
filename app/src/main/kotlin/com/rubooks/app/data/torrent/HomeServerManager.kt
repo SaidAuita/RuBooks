@@ -571,7 +571,7 @@ class HomeServerManager(
                 }
                 val catalogBook = topicId?.let { runCatching { catalogRepository.getBookById(it) }.getOrNull() }
                 val rawFields = topicId?.let { runCatching { catalogRepository.getRawFieldsById(it) }.getOrNull() }
-                val destDir = PhoneBookPathHelper.resolveDirectory(
+                val candidateDir = PhoneBookPathHelper.resolveDirectory(
                     rootDir = rootDir,
                     phoneTemplateId = settings.phoneAudioTemplateId,
                     customTemplates = settings.pathTemplates,
@@ -582,6 +582,24 @@ class HomeServerManager(
                     fallbackTitle = remoteBook.matchedTitle ?: remoteBook.name,
                     fallbackAuthor = remoteBook.matchedAuthor,
                     fallbackPerformer = remoteBook.matchedPerformer,
+                )
+                val savedTorrents = runCatching { userDatabase.getSavedTorrents() }.getOrDefault(emptyList())
+                val homeBooks = runCatching { userDatabase.getHomeBooks() }.getOrDefault(emptyList())
+                val cleanTopicId = topicId?.trim().orEmpty()
+                val destDir = PhoneBookPathHelper.disambiguateExistingDirectoryIfNeeded(
+                    candidateDir = candidateDir,
+                    topicId = cleanTopicId,
+                    performer = catalogBook?.performer?.takeIf { it.isNotBlank() } ?: remoteBook.matchedPerformer,
+                    isSameBookDirectory = { dir ->
+                        cleanTopicId.isNotEmpty() && (
+                            homeBooks.any { hb -> hb.topicId == cleanTopicId && hb.localPath == dir.absolutePath } ||
+                                savedTorrents.any { st -> st.topicId == cleanTopicId && st.savePath == dir.absolutePath }
+                            )
+                    },
+                    isOccupiedByAnotherRecord = { dir ->
+                        homeBooks.any { hb -> hb.localPath == dir.absolutePath && (cleanTopicId.isEmpty() || hb.topicId != cleanTopicId) } ||
+                            savedTorrents.any { st -> st.savePath == dir.absolutePath && (cleanTopicId.isEmpty() || st.topicId != cleanTopicId) }
+                    },
                 )
                 AppDebugLog.i(
                     "RuBooksHomeServer",

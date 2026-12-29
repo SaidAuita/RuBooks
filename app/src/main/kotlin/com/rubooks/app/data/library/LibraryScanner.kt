@@ -193,7 +193,9 @@ class LibraryScanner(
 
             val dirName = dir.name
             val selfMatch = TOPIC_DIR_REGEX.matchEntire(dirName)
+            val bracketTopicId = TOPIC_BRACKET_SUFFIX_REGEX.find(dirName)?.groupValues?.get(1)
             val parentMatch = dir.parentFile?.name?.let { TOPIC_DIR_REGEX.matchEntire(it) }
+            val dirReaderHint = com.rubooks.app.data.model.LocalBookMatcher.extractReaderHintFromPath(dirName)
             val savedMatch = savedTorrents.firstOrNull { rec ->
                 rec.savePath == dir.absolutePath ||
                     dir.absolutePath.startsWith(rec.savePath.trimEnd(File.separatorChar) + File.separatorChar)
@@ -212,12 +214,17 @@ class LibraryScanner(
                     )
                 val smbLeaf = mt.smbRelativePath.substringAfterLast('/').substringAfterLast('\\').trim()
                 val titleClean = mt.title.trim()
+                val allowStripBrackets = dirReaderHint.isBlank()
                 localMatchOk ||
-                    (smbLeaf.isNotEmpty() && (dir.name.equals(smbLeaf, ignoreCase = true) || cleanDirLeaf.equals(smbLeaf, ignoreCase = true))) ||
-                    (titleClean.isNotEmpty() && cleanDirLeaf.equals(titleClean, ignoreCase = true))
+                    (smbLeaf.isNotEmpty() && (
+                        dir.name.equals(smbLeaf, ignoreCase = true) ||
+                            (allowStripBrackets && cleanDirLeaf.equals(smbLeaf, ignoreCase = true))
+                        )) ||
+                    (allowStripBrackets && titleClean.isNotEmpty() && cleanDirLeaf.equals(titleClean, ignoreCase = true))
             }
 
             val explicitTopicId = selfMatch?.groupValues?.get(1)
+                ?: bracketTopicId
                 ?: parentMatch?.groupValues?.get(1)
                 ?: savedMatch?.topicId
                 ?: homeMatch?.topicId
@@ -290,7 +297,7 @@ class LibraryScanner(
                     id = bookId,
                     title = catalogMatch?.title ?: rawTitle,
                     author = catalogMatch?.author?.takeIf { it.isNotBlank() } ?: managedMatch?.author ?: tagAuthor,
-                    performer = catalogMatch?.performer ?: "",
+                    performer = catalogMatch?.performer?.takeIf { it.isNotBlank() } ?: dirReaderHint,
                     folderPath = dir.absolutePath,
                     coverModel = localCoverFile ?: catalogCover,
                     chapters = chapters,
@@ -308,6 +315,7 @@ class LibraryScanner(
 
     companion object {
         private val TOPIC_DIR_REGEX = Regex("^(\\d{4,9})_(.+)$")
+        private val TOPIC_BRACKET_SUFFIX_REGEX = Regex("\\s\\[(\\d{5,9})]\\s*$")
         private val BRACKET_TAIL_REGEX = Regex("\\s*\\[[^\\]]*]\\s*$")
 
         internal fun resolveUniqueBookId(

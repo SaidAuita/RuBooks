@@ -397,4 +397,59 @@ object PhoneBookPathHelper {
             title
         }
     }
+
+    /**
+     * Если целевая папка [candidateDir] уже занята другой книгой/озвучкой, добавляет суффикс
+     * `[Чтец]` или `[topicId]`, чтобы файлы разных раздач одной книги не смешивались.
+     */
+    fun disambiguateExistingDirectoryIfNeeded(
+        candidateDir: java.io.File,
+        topicId: String?,
+        performer: String?,
+        isSameBookDirectory: (java.io.File) -> Boolean,
+        isOccupiedByAnotherRecord: (java.io.File) -> Boolean = { false },
+    ): java.io.File {
+        fun hasAnyAudio(dir: java.io.File, depth: Int = 0): Boolean {
+            if (depth > 2 || !dir.exists() || !dir.isDirectory) return false
+            val entries = dir.listFiles() ?: return false
+            if (entries.any { it.isFile && com.rubooks.app.data.library.AudioFileFormats.isAudioFile(it.name) && it.length() > 0L }) {
+                return true
+            }
+            if (depth == 2) return false
+            return entries.any { it.isDirectory && !it.name.startsWith(".") && hasAnyAudio(it, depth + 1) }
+        }
+
+        fun isOccupied(dir: java.io.File): Boolean {
+            if (isSameBookDirectory(dir)) return false
+            if (isOccupiedByAnotherRecord(dir)) return true
+            return hasAnyAudio(dir)
+        }
+
+        if (!isOccupied(candidateDir)) return candidateDir
+        val parent = candidateDir.parentFile ?: return candidateDir
+        val cleanReader = performer?.trim().orEmpty()
+        if (cleanReader.isNotEmpty() && !candidateDir.name.contains(cleanReader, ignoreCase = true)) {
+            val withReaderName = PathSanitizer.sanitizeSegment("${candidateDir.name} [$cleanReader]")
+            if (withReaderName.isNotEmpty()) {
+                val withReaderDir = java.io.File(parent, withReaderName)
+                if (!isOccupied(withReaderDir)) return withReaderDir
+            }
+        }
+        val cleanTopic = topicId?.trim().orEmpty()
+        if (cleanTopic.isNotEmpty()) {
+            val withTopicName = PathSanitizer.sanitizeSegment("${candidateDir.name} [$cleanTopic]")
+            if (withTopicName.isNotEmpty()) {
+                val withTopicDir = java.io.File(parent, withTopicName)
+                if (!isOccupied(withTopicDir)) return withTopicDir
+            }
+        }
+        for (idx in 2..99) {
+            val numberedName = PathSanitizer.sanitizeSegment("${candidateDir.name} ($idx)")
+            if (numberedName.isNotEmpty()) {
+                val numberedDir = java.io.File(parent, numberedName)
+                if (!isOccupied(numberedDir)) return numberedDir
+            }
+        }
+        return candidateDir
+    }
 }

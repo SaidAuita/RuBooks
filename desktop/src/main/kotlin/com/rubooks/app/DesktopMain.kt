@@ -1577,7 +1577,7 @@ private fun RuBooksDesktopRoot(
                 managedTasks.filter { it.topicId == book.topicId }
             }
             val managedLocalPath = managedTasksForBook.firstOrNull { it.localPath.isNotBlank() }?.localPath
-            val localMatch = remember(book.topicId, book.title, localBooks, homeTracked?.localPath, managedLocalPath) {
+            val localMatch = remember(book, localBooks, homeTracked?.localPath, managedLocalPath) {
                 com.rubooks.app.data.model.LocalBookMatcher.findMatchForCatalogBook(
                     book = book,
                     localBooks = localBooks,

@@ -785,18 +785,44 @@ class TorrentEngine(
             }
         }
         val rawFields = runCatching { catalogRepository.getRawFieldsById(book.topicId) }.getOrNull()
-        val bookDir = PhoneBookPathHelper.resolveDirectory(
-            rootDir = rootDir,
-            phoneTemplateId = settings.phoneAudioTemplateId,
-            customTemplates = settings.pathTemplates,
-            missingPolicy = settings.missingValuePolicy,
-            catalogBook = book,
-            rawFields = rawFields,
-            fallbackTopicId = book.topicId,
-            fallbackTitle = book.title.ifBlank { hash.take(8) },
-            fallbackAuthor = book.author,
-            fallbackPerformer = book.performer,
-        ).apply {
+        val existingRecordForHash = metadataMap[hash]
+        val baseBookDir = if (existingRecordForHash != null && existingRecordForHash.savePath.isNotBlank()) {
+            File(existingRecordForHash.savePath)
+        } else {
+            val candidate = PhoneBookPathHelper.resolveDirectory(
+                rootDir = rootDir,
+                phoneTemplateId = settings.phoneAudioTemplateId,
+                customTemplates = settings.pathTemplates,
+                missingPolicy = settings.missingValuePolicy,
+                catalogBook = book,
+                rawFields = rawFields,
+                fallbackTopicId = book.topicId,
+                fallbackTitle = book.title.ifBlank { hash.take(8) },
+                fallbackAuthor = book.author,
+                fallbackPerformer = book.performer,
+            )
+            val cleanTopicId = book.topicId.trim()
+            PhoneBookPathHelper.disambiguateExistingDirectoryIfNeeded(
+                candidateDir = candidate,
+                topicId = cleanTopicId,
+                performer = book.performer,
+                isSameBookDirectory = { dir ->
+                    metadataMap.values.any { rec ->
+                        rec.savePath == dir.absolutePath &&
+                            (rec.infoHash.equals(hash, ignoreCase = true) ||
+                                (cleanTopicId.isNotEmpty() && rec.topicId == cleanTopicId))
+                    }
+                },
+                isOccupiedByAnotherRecord = { dir ->
+                    metadataMap.values.any { rec ->
+                        rec.savePath == dir.absolutePath &&
+                            !rec.infoHash.equals(hash, ignoreCase = true) &&
+                            (cleanTopicId.isEmpty() || rec.topicId != cleanTopicId)
+                    }
+                },
+            )
+        }
+        val bookDir = baseBookDir.apply {
             mkdirs()
         }
 

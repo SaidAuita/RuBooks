@@ -108,6 +108,7 @@ class CatalogRepository(private val context: Context) {
         val title: String,
         val author: String,
         val seeders: Int,
+        val performer: String = "",
     )
 
     private class FolderMatchIndex(
@@ -1442,10 +1443,16 @@ class CatalogRepository(private val context: Context) {
             val loaded = dbMutex.withLock {
                 val database = ensureOpenLocked() ?: return@withContext null
                 val list = ArrayList<FolderIndexRow>(105_000)
-                database.rawQuery(
-                    "SELECT topic_id, title, author, seeders FROM cached_topics",
-                    null,
-                ).use { c ->
+                val querySql = if (hasDetailsTable) {
+                    """
+                    SELECT c.topic_id, c.title, c.author, c.seeders, COALESCE(d.performer, '')
+                    FROM cached_topics c
+                    LEFT JOIN topic_details d ON d.topic_id = c.topic_id
+                    """.trimIndent()
+                } else {
+                    "SELECT topic_id, title, author, seeders, '' FROM cached_topics"
+                }
+                database.rawQuery(querySql, null).use { c ->
                     while (c.moveToNext()) {
                         val tid = c.getString(0)?.takeIf { it.isNotBlank() } ?: continue
                         list += FolderIndexRow(
@@ -1453,6 +1460,7 @@ class CatalogRepository(private val context: Context) {
                             title = c.getString(1) ?: "",
                             author = c.getString(2) ?: "",
                             seeders = c.getInt(3),
+                            performer = c.getString(4) ?: "",
                         )
                     }
                 }
@@ -1485,7 +1493,9 @@ class CatalogRepository(private val context: Context) {
         relativePath: String = "",
     ): CatalogBook? = withContext(Dispatchers.IO) {
         val explicitId = TOPIC_PREFIX_REGEX.find(folderName)?.groupValues?.get(1)
+            ?: TOPIC_BRACKET_SUFFIX_REGEX.find(folderName)?.groupValues?.get(1)
             ?: TOPIC_PREFIX_REGEX.find(relativePath)?.groupValues?.get(1)
+            ?: TOPIC_BRACKET_SUFFIX_REGEX.find(relativePath)?.groupValues?.get(1)
         if (!explicitId.isNullOrBlank()) {
             getBookById(explicitId)?.let { return@withContext it }
         }
@@ -1535,23 +1545,41 @@ class CatalogRepository(private val context: Context) {
             .take(40)
             .map { it.key }
 
+        val folderReaderHint = com.rubooks.app.data.model.LocalBookMatcher.extractReaderHintFromPath(folderName)
         var bestRow: FolderIndexRow? = null
         var bestRank = -1.0
         for (rowIdx in candidateIndices) {
             val row = index.rows[rowIdx]
-            val score = com.rubooks.app.data.torrent.BookFolderMatcher.scoreBookAgainstFolder(
+            val baseScore = com.rubooks.app.data.torrent.BookFolderMatcher.scoreBookAgainstFolder(
                 bookTitle = row.title,
                 bookAuthor = row.author,
                 folderName = folderName,
                 fullHint = combined,
             )
-            if (score >= 0.55) {
-                val coverBonus = if (hasCoversDbEntry(row.topicId) || resolveLocalCover(row.topicId) != null) 0.08 else 0.0
-                val seedBonus = minOf(0.03, kotlin.math.log10((row.seeders + 1).toDouble()) * 0.01)
-                val rank = score + coverBonus + seedBonus
-                if (rank > bestRank) {
-                    bestRank = rank
-                    bestRow = row
+            if (baseScore >= 0.55) {
+                val performerAdjust = when {
+                    folderReaderHint.isNotBlank() -> {
+                        if (row.performer.isNotBlank() &&
+                            com.rubooks.app.data.model.LocalBookMatcher.performersMatch(row.performer, folderReaderHint)
+                        ) {
+                            0.25
+                        } else {
+                            -0.50
+                        }
+                    }
+                    row.performer.isNotBlank() &&
+                        com.rubooks.app.data.model.LocalBookMatcher.performersMatch(row.performer, combined) -> 0.20
+                    else -> 0.0
+                }
+                val effectiveScore = baseScore + performerAdjust
+                if (effectiveScore >= 0.55) {
+                    val coverBonus = if (hasCoversDbEntry(row.topicId) || resolveLocalCover(row.topicId) != null) 0.08 else 0.0
+                    val seedBonus = minOf(0.03, kotlin.math.log10((row.seeders + 1).toDouble()) * 0.01)
+                    val rank = effectiveScore + coverBonus + seedBonus
+                    if (rank > bestRank) {
+                        bestRank = rank
+                        bestRow = row
+                    }
                 }
             }
         }
@@ -2022,6 +2050,7 @@ class CatalogRepository(private val context: Context) {
         }
 
         private val TOPIC_PREFIX_REGEX = Regex("(?:^|[\\\\/_])(\\d{4,9})(?:[\\s_.-]|$)")
+        private val TOPIC_BRACKET_SUFFIX_REGEX = Regex("\\[(\\d{5,9})]\\s*$")
         private val DURATION_TIME_REGEX = Regex("\\b\\d{1,3}:\\d{2}(?::\\d{2})?\\b")
         private val EXPLICIT_REG_DATE_REGEX = Regex("^\\d{1,2}-[А-Яа-яA-Za-z]+-\\d{2,4}")
         private val AGE_UNIT_PAIR_REGEX = Regex("(\\d+)\\s*([А-Яа-яA-Za-z]+\\.?)")

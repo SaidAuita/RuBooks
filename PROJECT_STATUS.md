@@ -1,6 +1,6 @@
 # RuBooks — Project Status
 
-**Актуальная версия**: `v1.94` (`versionCode = 194`)  
+**Актуальная версия**: `v2.02` (`versionCode = 202`)  
 **Платформы**: Android 11+ (`:app`) и Windows 11 x64 (`:desktop`, Compose Desktop / JDK 25)
 
 ---
@@ -61,3 +61,10 @@
   - **v1.94 (Windows 11 + Android APK)**:
     - Реализовано бесшовное автопереключение активного плеера на серверный SMB-поток (`seamlessSwitchActivePlayerToSmb` + `onBeforeDeleteLocal` в `BookToServerUploader`) прямо во время переноса играющей книги на сервер — сохраняются глава, секунда и скорость, а локальный файл освобождается перед удалением без блокировки Windows.
     - Собраны релизы `v1.94`: `releases\RuBooks-v1.94.apk` (`36.86 МБ`) и Windows 11 (`releases\windows\RuBooks-v1.94*`, зеркало `Z:\0\RuBooks\releases\`).
+- **2026-12-29**:
+  - **v2.02 (Android APK + Windows 11)**:
+    - Исправлен баг ложного сопоставления разных озвучек и раздач одной книги в карточке каталога (`BookDetailSheet` / `LocalBookMatcher`): ранее при наличии любой скачанной озвучки книги fallback по совпадающему `book.title` привязывал уже скачанную версию ко всем остальным раздачам этой книги в каталоге, скрывая кнопку скачивания и запуская старую озвучку по кнопке «Воспроизвести».
+    - В `LocalBookMatcher.findMatchForCatalogBook` запрещено сопоставление по названию для локальных книг с известным `topicId` / `matchedTopicId`, отличным от открытой карточки, а для внешних неразмеченных папок добавлена обязательная проверка совместимости чтеца (`performer` и суффиксов `[Чтец]` / `(Чтец)` в пути).
+    - В `CatalogRepository.findBestMatchByFolderName` (`FolderIndexRow`) и `LibraryScanner.scanBooks` добавлен учёт чтеца (`d.performer`) и суффикса `[topicId]`, а также защита от ложного связывания локальных папок вида `Книга [Чтец]` с серверными задачами `managedTasks` другого исполнения.
+    - В `PhoneBookPathHelper.disambiguateExistingDirectoryIfNeeded`, `TorrentEngine.startBookDownload` и `HomeServerManager.copyRemoteBookToPhone` добавлено автоматическое разведение папок (`[Чтец]` / `[topicId]`), если целевая папка на устройстве уже занята другой озвучкой или редакцией той же книги.
+    - Добавлены unit-тесты в `RuBooksUnitTest.kt`, собраны релизы `v2.02` для Android (`releases\RuBooks-v2.02.apk` + зеркало `Z:\0\RuBooks\releases\`) и Windows 11 (`releases\windows\*`).

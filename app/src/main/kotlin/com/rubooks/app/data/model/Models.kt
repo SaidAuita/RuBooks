@@ -677,18 +677,140 @@ data class HomeTrackedBook(
 )
 
 object LocalBookMatcher {
+    private val PERFORMER_TOKEN_REGEX = Regex("[a-zа-яё0-9]{2,}", RegexOption.IGNORE_CASE)
+    private val PERFORMER_STOP_WORDS = setOf(
+        "читает", "читают", "исполняет", "исполняют", "исполнитель",
+        "озвучка", "озвучивает", "текст", "аудиокнига", "роли", "ролях",
+    )
+    private val TRAILING_BRACKETS_REGEX = Regex("\\s*\\[([^\\]]{2,80})]\\s*$")
+    private val TRAILING_PARENS_REGEX = Regex("\\s*\\(([^)]{2,80})\\)\\s*$")
+    private val NON_READER_BRACKET_HINT_REGEX = Regex(
+        "\\b(?:mp3|m4b|m4a|flac|ogg|opus|aac|wma|kbps|кбит|мбит|vbr|cbr|stereo|mono|стерео|моно|" +
+            "аудиокнига|audiobook|аудиоспектакль|радиоспектакль|спектакль|" +
+            "литрес|litres|союз|ардис|ardis|эксмо|аст|полная|версия|" +
+            "часть|том|книга|серия|цикл|сборник|fb2|epub|pdf)\\b|^\\d{4,9}$",
+        RegexOption.IGNORE_CASE,
+    )
+
+    internal fun isNumericTopicId(raw: String?): Boolean {
+        val clean = raw?.trim().orEmpty()
+        return clean.isNotEmpty() && clean.all(Char::isDigit)
+    }
+
+    internal fun hasConflictingTopicId(local: LocalBook, targetTopicId: String): Boolean {
+        val target = targetTopicId.trim()
+        if (target.isEmpty()) return false
+        val explicitId = local.id.trim().takeIf { isNumericTopicId(it) }
+        if (explicitId != null && explicitId != target) return true
+        val matchedId = local.matchedTopicId?.trim()?.takeIf { it.isNotEmpty() }
+        if (matchedId != null && matchedId != target) return true
+        return false
+    }
+
+    internal fun hasAnyKnownTopicId(local: LocalBook): Boolean =
+        isNumericTopicId(local.id) || !local.matchedTopicId.isNullOrBlank()
+
+    internal fun extractReaderHintFromPath(folderPathOrName: String): String {
+        var leaf = folderPathOrName
+            .replace('\\', '/')
+            .trimEnd('/')
+            .substringAfterLast('/')
+            .trim()
+        if (leaf.isEmpty()) return ""
+        while (true) {
+            val bracketMatch = TRAILING_BRACKETS_REGEX.find(leaf)
+            val parensMatch = if (bracketMatch == null) TRAILING_PARENS_REGEX.find(leaf) else null
+            val match = bracketMatch ?: parensMatch ?: break
+            val inner = match.groupValues[1].trim()
+            if (NON_READER_BRACKET_HINT_REGEX.containsMatchIn(inner)) {
+                leaf = leaf.removeRange(match.range).trim()
+                continue
+            }
+            val cleaned = inner
+                .replace(Regex("^(?:читает|читают|исполняет|озвучка)\\s*[:\\-]?\\s*", RegexOption.IGNORE_CASE), "")
+                .trim()
+            if (tokenizePerformer(cleaned).isNotEmpty()) {
+                return cleaned
+            }
+            leaf = leaf.removeRange(match.range).trim()
+        }
+        return ""
+    }
+
+    internal fun tokenizePerformer(raw: String): Set<String> =
+        PERFORMER_TOKEN_REGEX
+            .findAll(raw.lowercase().replace('ё', 'е'))
+            .map { it.value }
+            .filter { it !in PERFORMER_STOP_WORDS && !it.all(Char::isDigit) }
+            .toSet()
+
+    internal fun performersMatch(a: String, b: String): Boolean {
+        val ta = tokenizePerformer(a)
+        val tb = tokenizePerformer(b)
+        if (ta.isEmpty() || tb.isEmpty()) return false
+        if (ta == tb) return true
+        val overlap = ta.count { it in tb }
+        if (ta.size >= 2 && tb.size >= 2) {
+            return overlap >= 2
+        }
+        val single = if (ta.size == 1) ta.first() else tb.first()
+        val multi = if (ta.size == 1) tb else ta
+        return single.length >= 4 && single in multi
+    }
+
+    internal fun hasConflictingPerformer(book: CatalogBook, local: LocalBook): Boolean {
+        val bookPerf = book.performer.trim()
+        val localPerf = local.performer.trim().ifBlank { extractReaderHintFromPath(local.folderPath) }
+        if (bookPerf.isEmpty() || localPerf.isEmpty()) return false
+        return !performersMatch(bookPerf, localPerf)
+    }
+
+    private fun authorsCompatible(bookAuthor: String, localAuthor: String): Boolean {
+        val ta = tokenizePerformer(bookAuthor)
+        val tb = tokenizePerformer(localAuthor)
+        if (ta.isEmpty() || tb.isEmpty()) return true
+        return ta.any { it in tb }
+    }
+
+    private fun performersCompatibleForUntaggedTitleMatch(book: CatalogBook, local: LocalBook): Boolean {
+        val bookPerf = book.performer.trim()
+        val localPerf = local.performer.trim().ifBlank { extractReaderHintFromPath(local.folderPath) }
+        return if (bookPerf.isNotEmpty()) {
+            localPerf.isNotEmpty() && performersMatch(bookPerf, localPerf)
+        } else {
+            localPerf.isEmpty() || performersMatch("${book.title} ${book.description}", localPerf)
+        }
+    }
+
     fun findMatchForCatalogBook(
         book: CatalogBook,
         localBooks: List<LocalBook>,
         trackedLocalPath: String? = null,
     ): LocalBook? {
-        localBooks.firstOrNull { it.id == book.topicId }?.let { return it }
+        val targetTopicId = book.topicId.trim()
+        if (targetTopicId.isNotEmpty()) {
+            localBooks.firstOrNull { it.id.trim() == targetTopicId }?.let { return it }
+        }
         if (!trackedLocalPath.isNullOrBlank()) {
-            localBooks.firstOrNull { it.folderPath == trackedLocalPath }?.let { return it }
+            localBooks.firstOrNull {
+                it.folderPath == trackedLocalPath && !hasConflictingTopicId(it, targetTopicId)
+            }?.let { return it }
+        }
+        if (targetTopicId.isNotEmpty()) {
+            localBooks.firstOrNull {
+                !hasConflictingTopicId(it, targetTopicId) &&
+                    it.matchedTopicId?.trim() == targetTopicId &&
+                    !hasConflictingPerformer(book, it)
+            }?.let { return it }
         }
         val cleanTitle = book.title.trim()
         if (cleanTitle.isNotEmpty()) {
-            return localBooks.firstOrNull { it.title.trim().equals(cleanTitle, ignoreCase = true) }
+            return localBooks.firstOrNull { local ->
+                !hasAnyKnownTopicId(local) &&
+                    local.title.trim().equals(cleanTitle, ignoreCase = true) &&
+                    authorsCompatible(book.author, local.author) &&
+                    performersCompatibleForUntaggedTitleMatch(book, local)
+            }
         }
         return null
     }

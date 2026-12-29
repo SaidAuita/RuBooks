@@ -77,7 +77,14 @@ A native **Kotlin / Compose Desktop** application with 1-to-1 feature parity wit
 
 ---
 
-## What's New (v1.92 → v1.96)
+## What's New (v1.92 → v2.02)
+
+* **Multi-Narrator & Multi-Edition Book Matching Fix (`v2.02`)**:
+  * **Exact narrator & release matching in Book Detail Sheet**: having one downloaded recording of a book no longer blocks downloading other narrators or editions of the same title (the **Download** actions remain available for every other release, while **Play** appears strictly for the actually downloaded recording);
+  * **Performer-aware folder indexing**: `LibraryScanner` and `CatalogRepository` folder matching now evaluate `performer` metadata and `[Narrator]` / `(Narrator)` folder suffixes instead of falling back to the highest-seeded release of the same title;
+  * **Automatic on-disk folder disambiguation**: downloading a second narrator or edition when the target directory is already occupied automatically appends `[Narrator]` or `[topicId]` so audio chapters from different recordings never mix.
+* **Seamless Windows 11 Auto-Update, Chapter Durations & Smart DB Status (`v1.98–v2.01`)**:
+  * Telegram-style 1-click Windows 11 self-update (`.msi` / `Portable.zip` with automatic restart), chapter durations in the chapter picker, live yellow sync indicator badge, and automatic disabling of the 1-click DB update button when databases and covers are already up to date.
 
 * **Smart Auto-Handling of Missing Synced Books (`v1.96`)**:
   * **Bidirectional Local ↔ SMB Auto-Matching**: opening a synced book that isn't stored locally automatically searches connected SMB shares (and vice versa) and starts streaming at the exact chapter & second;

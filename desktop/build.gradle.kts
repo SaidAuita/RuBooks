@@ -191,7 +191,7 @@ compose.desktop {
         nativeDistributions {
             targetFormats(TargetFormat.Exe, TargetFormat.Msi)
             packageName = "RuBooks"
-            packageVersion = "2.01.0"
+            packageVersion = "2.02.0"
             description = "RuBooks Desktop Audiobook Catalog, Torrent and SMB Player for Windows 11"
             vendor = "RuBooks"
             copyright = "Copyright (c) 2026 RuBooks"

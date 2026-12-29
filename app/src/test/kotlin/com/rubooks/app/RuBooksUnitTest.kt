@@ -789,6 +789,140 @@ class RuBooksUnitTest {
     }
 
     @Test
+    fun `localBookMatcher does not match another narrator or topicId of the same book title`() {
+        val catDubrovsky = com.rubooks.app.data.model.CatalogBook(
+            topicId = "2637286",
+            title = "Толстая Татьяна - Кысь",
+            author = "Толстая Татьяна",
+            category = "Российская фантастика",
+            size = "512 MB",
+            seeders = 19,
+            leechers = 0,
+            magnetUrl = "magnet:?xt=urn:btih:1111111111111111111111111111111111111111",
+            torrentUrl = null,
+            coverUrl = null,
+            performer = "Алексей Дубровский",
+        )
+        val catRepina = catDubrovsky.copy(
+            topicId = "3983640",
+            size = "459.7 MB",
+            seeders = 13,
+            magnetUrl = "magnet:?xt=urn:btih:2222222222222222222222222222222222222222",
+            performer = "Репина Светлана",
+        )
+        val catDubrovskyAltEdition = catDubrovsky.copy(
+            topicId = "380944",
+            magnetUrl = "magnet:?xt=urn:btih:3333333333333333333333333333333333333333",
+        )
+        val catSameFirstName = catDubrovsky.copy(
+            topicId = "9999999",
+            performer = "Алексей Багдасаров",
+        )
+
+        val downloadedDubrovsky = com.rubooks.app.data.model.LocalBook(
+            id = "2637286",
+            title = "Толстая Татьяна - Кысь",
+            author = "Толстая Татьяна",
+            performer = "Алексей Дубровский",
+            folderPath = "/storage/emulated/0/Download/RuBooks/Books/Толстая Татьяна/Кысь [Алексей Дубровский]",
+            chapters = emptyList(),
+            matchedTopicId = "2637286",
+        )
+
+        // Exact downloaded topic matches itself, but never blocks downloading other narrators or editions
+        assertEquals(
+            downloadedDubrovsky,
+            com.rubooks.app.data.model.LocalBookMatcher.findMatchForCatalogBook(catDubrovsky, listOf(downloadedDubrovsky)),
+        )
+        assertNull(
+            com.rubooks.app.data.model.LocalBookMatcher.findMatchForCatalogBook(catRepina, listOf(downloadedDubrovsky)),
+        )
+        assertNull(
+            com.rubooks.app.data.model.LocalBookMatcher.findMatchForCatalogBook(catDubrovskyAltEdition, listOf(downloadedDubrovsky)),
+        )
+
+        // Untagged external folder with [Reader] in path matches only that reader
+        val untaggedWithBracketReader = com.rubooks.app.data.model.LocalBook(
+            id = "/storage/emulated/0/Audiobooks/Толстая Татьяна/Кысь [Алексей Дубровский]",
+            title = "Толстая Татьяна - Кысь",
+            author = "Толстая Татьяна",
+            performer = "",
+            folderPath = "/storage/emulated/0/Audiobooks/Толстая Татьяна/Кысь [Алексей Дубровский]",
+            chapters = emptyList(),
+            matchedTopicId = null,
+        )
+        assertEquals(
+            untaggedWithBracketReader,
+            com.rubooks.app.data.model.LocalBookMatcher.findMatchForCatalogBook(catDubrovsky, listOf(untaggedWithBracketReader)),
+        )
+        assertNull(
+            com.rubooks.app.data.model.LocalBookMatcher.findMatchForCatalogBook(catRepina, listOf(untaggedWithBracketReader)),
+        )
+        assertNull(
+            com.rubooks.app.data.model.LocalBookMatcher.findMatchForCatalogBook(catSameFirstName, listOf(untaggedWithBracketReader)),
+        )
+
+        // Untagged external folder with unknown narrator must not hijack specific-narrator catalog cards
+        val untaggedUnknownReader = com.rubooks.app.data.model.LocalBook(
+            id = "/storage/emulated/0/Audiobooks/Толстая Татьяна/Кысь",
+            title = "Толстая Татьяна - Кысь",
+            author = "Толстая Татьяна",
+            performer = "",
+            folderPath = "/storage/emulated/0/Audiobooks/Толстая Татьяна/Кысь",
+            chapters = emptyList(),
+            matchedTopicId = null,
+        )
+        assertNull(
+            com.rubooks.app.data.model.LocalBookMatcher.findMatchForCatalogBook(catRepina, listOf(untaggedUnknownReader)),
+        )
+    }
+
+    @Test
+    fun `disambiguateExistingDirectoryIfNeeded separates different narrators and editions on disk`() {
+        val tempRoot = java.nio.file.Files.createTempDirectory("rubooks_disambig_test").toFile()
+        try {
+            val authorDir = java.io.File(tempRoot, "Толстая Татьяна").apply { mkdirs() }
+            val occupiedBare = java.io.File(authorDir, "Кысь").apply { mkdirs() }
+            java.io.File(occupiedBare, "01.mp3").writeBytes(byteArrayOf(1, 2, 3))
+
+            // Same book reuses its own folder
+            val sameDir = com.rubooks.app.data.torrents.PhoneBookPathHelper.disambiguateExistingDirectoryIfNeeded(
+                candidateDir = occupiedBare,
+                topicId = "2637286",
+                performer = "Алексей Дубровский",
+                isSameBookDirectory = { it == occupiedBare },
+            )
+            assertEquals(occupiedBare.absolutePath, sameDir.absolutePath)
+
+            // Another narrator gets [Репина Светлана]
+            val repinaDir = com.rubooks.app.data.torrents.PhoneBookPathHelper.disambiguateExistingDirectoryIfNeeded(
+                candidateDir = occupiedBare,
+                topicId = "3983640",
+                performer = "Репина Светлана",
+                isSameBookDirectory = { false },
+            )
+            assertEquals("Кысь [Репина Светлана]", repinaDir.name)
+
+            // Same narrator in a second edition gets [topicId] suffix when [Reader] folder is already occupied
+            val occupiedReaderDir = java.io.File(authorDir, "Кысь [Алексей Дубровский]").apply { mkdirs() }
+            java.io.File(occupiedReaderDir, "01.mp3").writeBytes(byteArrayOf(4, 5, 6))
+            val secondEditionDir = com.rubooks.app.data.torrents.PhoneBookPathHelper.disambiguateExistingDirectoryIfNeeded(
+                candidateDir = occupiedReaderDir,
+                topicId = "380944",
+                performer = "Алексей Дубровский",
+                isSameBookDirectory = { false },
+            )
+            assertEquals("Кысь [Алексей Дубровский] [380944]", secondEditionDir.name)
+            assertEquals(
+                "Алексей Дубровский",
+                com.rubooks.app.data.model.LocalBookMatcher.extractReaderHintFromPath(secondEditionDir.absolutePath),
+            )
+        } finally {
+            tempRoot.deleteRecursively()
+        }
+    }
+
+    @Test
     fun `remoteLibraryDraft validates UNC path and converts to SmbWatchConfig and profile`() {
         val invalid = com.rubooks.app.data.settings.RemoteLibraryDraft(
             name = "Архив",
